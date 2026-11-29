@@ -31,7 +31,7 @@ internal static class EdgeProvenance
             if (bounds.Min.X > other.Max.X + tolerance || bounds.Max.X < other.Min.X - tolerance ||
                 bounds.Min.Y > other.Max.Y + tolerance || bounds.Max.Y < other.Min.Y - tolerance ||
                 bounds.Min.Z > other.Max.Z + tolerance || bounds.Max.Z < other.Min.Z - tolerance) continue;
-            lock (SectionGeometry.CurveIntersectionGate)
+            using (SectionGeometry.CurveIntersectionGate.Enter())
             {
             using var events = Intersection.CurveCurve(curve, reference.Curve, tolerance, tolerance);
             foreach (var item in events)

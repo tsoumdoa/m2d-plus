@@ -42,6 +42,14 @@ The child waits for its private stdin containment acknowledgement before resolvi
 
 Every solve request and reply carries the complete RequestIdentity (scene/view/settings revisions and generation) plus view index. The receiver checks all of them before reconstructing results. The existing GH RequestGate/document-generation check remains the final publication authority; the whole current generation publishes together. Cancellation immediately rejects publication, independently of process cleanup. Internal native-entry signalling supports deterministic crash/cancel/memory fault tests; it is not a GH setting.
 
+Section curve-intersection gate acquisition has a separate 30-second bound. A
+timeout fails the view and retires the worker through the existing error/reap
+path, even if section error handling caught the original exception. No partial
+drawing is sent, and the gate is never replaced while a prior owner could still
+be in native code. In-process attempts fast-fail while busy and recover only after
+a different thread acquires the same monitor with tracked nesting depth zero.
+See [the monitor-leak fix](section-gate-leak.md) for the compiler cause and tests.
+
 ## Pool and admission
 
 There is one shared pool across components, with one batch reservation at a time. The CPU ceiling is `max(1, logical cores - 2)`. Expert count overrides cannot exceed it. Threaded HLD adds an admission ceiling: **one worker below 16 host logical cores, two on 16-31, four on 32+**, regardless of larger `M2DPLUS_WORKERS` values. Section work is largely single-threaded, so on 32 threads a cold four-plan set of a private 1,500-solid pipe model took 217 s with two workers, 192 s with three and 131 s with four (n=1, 2026-11-20; about 6.5 GiB peak worker memory). Individual views get somewhat slower from shared cores. The machine menu **Parallel views** replaces that Auto ceiling; a present `M2DPLUS_HLD_WORKERS` takes precedence and locks the menu. Numeric env values clamp to the CPU ceiling; invalid env text uses Auto. Without the env override, a valid persisted menu choice applies, else Auto. Actual concurrency is the minimum of both CPU ceilings, the configured count, the view count and `floor((memory budget - host reply reservation) / per-view cap)`. One whole view runs per process with threaded HLD, without tiling. Host and worker use the same required threading/requested-hidden policy.

@@ -18,6 +18,30 @@ public sealed class SectionReuseTests(RhinoHost host, ITestOutputHelper output)
     private const double Tol = .0001;
     private const string SelfIntersecting = "Self-intersecting Brep faces";
 
+    [RhinoTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GateTimeoutDoesNotRemainAFaultedVerdict(bool canonical) => host.Run(() =>
+    {
+        using var box = Box(); using var verdicts = new SectionVerdictCache();
+        var calls = 0;
+        string Local()
+        {
+            if (++calls == 1) throw new SectionIntersectionGateException("injected timeout");
+            return "";
+        }
+        GeometryBase Copy()
+        {
+            if (++calls == 1) throw new SectionIntersectionGateException("injected timeout");
+            return box.DuplicateBrep();
+        }
+        var shape = new SectionCanonical("box", 1, Copy);
+        string Read() => canonical ? verdicts.Verdict(shape, Tol) : verdicts.LocalVerdict(box, Tol, Local);
+        Assert.Throws<SectionIntersectionGateException>(() => Read());
+        Assert.Equal("", Read()); Assert.Equal(2, calls);
+        Assert.Equal("", Read()); Assert.Equal(2, calls);
+    });
+
     /// <summary>Four planar walls over a bow-tie outline. Two opposite walls cross along a vertical line, away from every shared edge.</summary>
     private static Brep BowTie()
     {

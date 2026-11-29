@@ -1,5 +1,6 @@
 using System.Text;
 using M2DPlus.Core;
+using M2DPlus.Rhino.Sections;
 
 namespace M2DPlus.Rhino.Services;
 
@@ -55,8 +56,17 @@ public static class DrawingWorkerServer
                             progress.Begin();
                             try
                             {
+                                if (Environment.GetEnvironmentVariable("M2DPLUS_WORKER_TEST_FAULT") == "section-gate")
+                                {
+                                    // Only this contained test worker owns the deliberately abandoned gate.
+                                    var owner = new Thread(() => { _ = SectionGeometry.CurveIntersectionGate.Enter(); }) { IsBackground = true };
+                                    owner.Start(); owner.Join();
+                                }
                                 using var result=NativeDrawing.SolveBorrowedAsync(scene,solve.Identity,[solve.View],
                                     solve.ToSettings(scheduler),default,progress).GetAwaiter().GetResult();
+                                // Section source/view error handling may have caught the gate exception. Never
+                                // publish that partial result or accept another request in the poisoned process.
+                                SectionGeometry.CurveIntersectionGate.ThrowIfFailed();
                                 payload=WorkerCodec.Encode(new WorkerCodec.Reply(solve.Identity,solve.ViewIndex,WorkerCodec.CaptureDrawing(result.Views[0])));
                             }
                             finally{progress.End();}
@@ -68,6 +78,7 @@ public static class DrawingWorkerServer
                 catch(Exception ex)
                 {
                     Send(ex is OutOfMemoryException ? "memory" : "error",Encoding.UTF8.GetBytes(ex.Message));
+                    if (SectionGeometry.CurveIntersectionGate.Failure is not null) return;
                 }
             }
         }
