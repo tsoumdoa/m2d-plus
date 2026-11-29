@@ -224,6 +224,21 @@ From the owner's first real use of v0.1.0-beta.1 on a ~6,000-object model.
   bakes never count (the #36 exclusion rule). Bounding boxes in an RTree, never per-face work: fast on 50k objects.
   See [UX](design/ux.md) §2.2.
 
+## Drawing tolerance (owner decision, 2026-11-29)
+
+- Drawing and section tolerance default to **max(0.1 mm, document absolute tolerance)**, converting physical
+  millimetres to document units. Only the built-in default changes; explicit positive distances remain unclamped.
+- Precedence stays Settings input > view-object `m2d.tolerance` > menu > built-in default. Explicit
+  `tolerance = document` / `auto` always uses the document's live absolute tolerance, including finer values.
+- Menu: **Default (0.1 mm; at least document)** is checked when unset; **Document (<value>)** remains a separate
+  choice alongside the physical presets and Custom. Reset menu defaults returns to the built-in policy.
+  Copy settings as text omits an unset tolerance, like other unset keys, and preserves explicit choices.
+  View-object `default` continues to inherit the menu. Saved explicit menu values remain; definitions that relied
+  on the built-in default now draw at the new tolerance.
+- Scale-band warnings stay advisory; 0.1 mm intentionally warns at 1:1–1:5.
+  Compute/cache identity and worker transport use the effective distance, so changed defaults cannot reuse finer
+  old drawings. Raster keeps its existing resolution/identity policy, which consumes the effective drawing tolerance.
+
 ## Bake layer layout (owner decision, 2026-11-16, for beta.4)
 
 - **Setting:** `bake = view-layer | layer-view | layer | view-type`, from Settings, view-object `m2d.bake` user text, or

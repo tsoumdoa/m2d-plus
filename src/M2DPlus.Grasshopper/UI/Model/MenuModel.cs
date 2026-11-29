@@ -156,7 +156,7 @@ public static class ComponentMenu
         {
             var canonical = SettingsCatalog.Canonical(key, text);
             // Input text is resolved in document units; compare physical lengths so a preset stays checked.
-            if (key == "tolerance" && canonical != "document")
+            if (key == "tolerance" && canonical is not ("document" or "default"))
                 try { return Settings.ParseDistance(canonical, settings.Context.Units).ToString("R", CultureInfo.InvariantCulture); }
                 catch (FormatException) { /* e.g. a locked field that varies by view */ }
             return canonical;

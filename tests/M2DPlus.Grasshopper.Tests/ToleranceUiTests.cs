@@ -12,14 +12,52 @@ public sealed class ToleranceUiTests
     private static MenuNode Item(SettingsPresentation presentation) => ComponentMenu.Build(new(presentation,
         new(DrawingPhase.Done), HasInfo: true)).Single(n => n.Label.StartsWith("Tolerance", StringComparison.Ordinal));
 
+    [Theory]
+    [InlineData(DocumentUnits.Millimetres, .001, .1)]
+    [InlineData(DocumentUnits.Millimetres, .5, .5)]
+    [InlineData(DocumentUnits.Metres, .001, .001)]
+    [InlineData(DocumentUnits.Metres, .000001, .0001)]
+    public void DefaultChoiceResetAndCopyKeepTheClampedPolicy(DocumentUnits units, double document, double expected)
+    {
+        var context = new UiContext([new("v", "V", ViewSourceKind.Direction, false, 10000, document)], [], units);
+        var saved = ComponentUiState.Default.With("tolerance", "0.02 mm");
+        var choice = Item(new(saved, context)).Children.Single(n => n.Label.StartsWith("Default (", StringComparison.Ordinal));
+        Assert.True(MenuCommands.TryParseSet(choice.Command!, out var key, out var text));
+        var chosen = saved.With(key, text);
+        Assert.False(chosen.HasMenuValues);
+        foreach (var state in new[] { chosen, saved.ResetMenu(), ComponentUiState.Default })
+        {
+            var presentation = new SettingsPresentation(state, context);
+            Assert.Equal(expected, presentation.Resolution!.Views[0].Tolerance, 12);
+            Assert.True(Item(presentation).Children[0].Checked);
+            var copied = Settings.CopyEditorAsText(state.ToEditorSettings(), context.Views);
+            Assert.DoesNotContain("tolerance", copied);
+            Assert.Equal(expected, Settings.Resolve(context.Views, [[copied]], units).Views[0].Tolerance, 12);
+        }
+    }
+
+    [Theory]
+    [InlineData("document")]
+    [InlineData("auto")]
+    [InlineData("0.02 mm")]
+    public void ExplicitSavedMenuValuesSurviveTheDefaultChange(string text)
+    {
+        var state = new ComponentUiState(new([KeyValuePair.Create("tolerance", text)]), true, null, null);
+        var restored = UiStateSerializer.Read(UiStateSerializer.Write(state), out var problem);
+        Assert.Null(problem);
+        Assert.Equal(text, restored.Menu.Values["tolerance"]);
+        Assert.Equal(text == "0.02 mm" ? .02 : .001, new SettingsPresentation(restored, Context()).Resolution!.Views[0].Tolerance);
+    }
+
     [Fact]
-    public void DefaultMenuShowsDocumentValueAndPhysicalPresets()
+    public void DefaultMenuShowsClampedDefaultDocumentValueAndPhysicalPresets()
     {
         var item = Item(new(ComponentUiState.Default, Context()));
-        Assert.Equal(["Document (0.001 mm)", "0.001 mm", "0.01 mm", "0.05 mm", "0.1 mm", "1 mm", "Custom…"], item.Children.Select(n => n.Label));
-        Assert.Equal([true, false, false, false, false, false, false], item.Children.Select(n => n.Checked));
-        Assert.Equal(MenuCommands.SetValue("tolerance", "document"), item.Children[0].Command);
-        Assert.Equal("tolerance = document", item.Hint);
+        Assert.Equal(["Default (0.1 mm; at least document)", "Document (0.001 mm)", "0.001 mm", "0.01 mm", "0.05 mm", "0.1 mm", "1 mm", "Custom…"], item.Children.Select(n => n.Label));
+        Assert.Equal([true, false, false, false, false, false, false, false], item.Children.Select(n => n.Checked));
+        Assert.Equal(MenuCommands.SetValue("tolerance", "default"), item.Children[0].Command);
+        Assert.Equal("tolerance = default", item.Hint);
+        Assert.Equal(.1, new SettingsPresentation(ComponentUiState.Default, Context()).Resolution!.Views[0].Tolerance);
         Assert.Contains("never changes the document", item.Tooltip);
         Assert.Contains("2 × tolerance", item.Tooltip);
     }
@@ -50,7 +88,7 @@ public sealed class ToleranceUiTests
         Assert.Equal("0.05 mm", presentation.State.Menu.Values["tolerance"]);
         Assert.Equal(expected, presentation.Resolution!.Views[0].Tolerance, 12);
         Assert.Equal("0.05 mm", Assert.Single(Item(presentation).Children.Where(n => n.Checked)).Label);
-        Assert.Equal($"Document (0.001 {suffix})", Item(presentation).Children[0].Label);
+        Assert.Equal($"Document (0.001 {suffix})", Item(presentation).Children[1].Label);
         // Input values are canonical document-unit numbers: still check the physical preset.
         var input = Item(new(ComponentUiState.Default, Context(units, "tolerance=0.05 mm")));
         Assert.Equal("0.05 mm", Assert.Single(input.Children.Where(n => n.Checked)).Label);
@@ -61,8 +99,9 @@ public sealed class ToleranceUiTests
     {
         var context = new UiContext([], [], DocumentUnits.Metres) { DocumentTolerance = .000001 };
         var item = Item(new(ComponentUiState.Default, context));
-        Assert.Equal("Document (1E-06 m)", item.Children[0].Label);
+        Assert.Equal("Document (1E-06 m)", item.Children[1].Label);
         Assert.True(item.Children[0].Checked);
+        Assert.Equal(.0001, Settings.ParseDistance(item.Children.Last().TextEntry!.Text, context.Units), 12);
     }
 
     [Theory]
@@ -109,10 +148,10 @@ public sealed class ToleranceUiTests
         var presentation = new SettingsPresentation(state, Context(DocumentUnits.Millimetres, "tolerance=" + value));
         Assert.Equal(.001, presentation.Resolution!.Views[0].Tolerance);
         Assert.False(Item(presentation).Enabled);
-        Assert.True(Item(presentation).Children[0].Checked);
+        Assert.True(Item(presentation).Children[1].Checked);
         var menu = new SettingsPresentation(state.With("tolerance", value), Context());
-        Assert.True(Item(menu).Children[0].Checked);
-        Assert.Equal(new SettingsPresentation(ComponentUiState.Default, Context()).Resolution!.Views[0].VisibilityKey(),
+        Assert.True(Item(menu).Children[1].Checked);
+        Assert.NotEqual(new SettingsPresentation(ComponentUiState.Default, Context()).Resolution!.Views[0].VisibilityKey(),
             menu.Resolution!.Views[0].VisibilityKey());
     }
 
@@ -136,7 +175,8 @@ public sealed class ToleranceUiTests
         Assert.Equal(original.Tolerance, roundtrip.Tolerance);
         Assert.False(restored.ResetMenu().HasMenuValues);
         Assert.True(Item(new(restored.ResetMenu(), context)).Children[0].Checked);
-        Assert.Equal(context.Views[0].DocumentTolerance, new SettingsPresentation(restored.ResetMenu(), context).Resolution!.Views[0].Tolerance);
+        Assert.Equal(TolerancePolicy.Default(context.Views[0].DocumentTolerance, context.Units),
+            new SettingsPresentation(restored.ResetMenu(), context).Resolution!.Views[0].Tolerance);
     }
 
     [Fact]
@@ -198,12 +238,12 @@ public sealed class ToleranceUiTests
         Assert.True(MenuCommands.TryParseSet(command!, out var key, out var value));
         Assert.Equal("document", value);
         var state = ComponentUiState.Default.With("tolerance", "0.02 mm").With(key, value);
-        Assert.False(state.HasMenuValues);
-        Assert.Equal(Settings.RunText(ComponentUiState.Default.Menu), Settings.RunText(state.Menu));
-        Assert.Equal(UiStateSerializer.Write(ComponentUiState.Default), UiStateSerializer.Write(state));
+        Assert.True(state.HasMenuValues);
+        Assert.NotEqual(Settings.RunText(ComponentUiState.Default.Menu), Settings.RunText(state.Menu));
+        Assert.Equal("document", state.Menu.Values["tolerance"]);
         var presentation = new SettingsPresentation(state, Context(DocumentUnits.Metres));
         Assert.Equal(.001, presentation.Resolution!.Views[0].Tolerance);
-        Assert.True(Item(presentation).Children[0].Checked);
+        Assert.True(Item(presentation).Children[1].Checked);
     }
 
     [Fact]

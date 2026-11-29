@@ -102,7 +102,7 @@ public sealed class SettingsTests
         Assert.Null(result.Views[1].Beyond); Assert.True(s.Crop); Assert.False(result.Views[1].Crop);
         Assert.True(s.Hidden); Assert.False(s.Fade); Assert.Equal(100, s.Scale); Assert.Equal(30, s.FadeLimit);
         Assert.Equal(SettingSource.Auto, s["depth"].Source); Assert.Equal(SettingSource.Default, s["hidden"].Source);
-        Assert.Equal(SettingSource.Auto, s["tolerance"].Source); Assert.Equal(.001, s.Tolerance);
+        Assert.Equal(SettingSource.Auto, s["tolerance"].Source); Assert.Equal(.1, s.Tolerance);
         var wide = Settings.Resolve([View() with { SceneDepth = 10000 }], [], DocumentUnits.Millimetres).Views[0];
         Assert.Equal(3000, wide.Beyond);
     }
@@ -114,9 +114,10 @@ public sealed class SettingsTests
     [InlineData("auto", SettingSource.EditorView)]
     [InlineData("document", SettingSource.EditorAll)]
     [InlineData("auto", SettingSource.EditorAll)]
-    public void DocumentToleranceIsLateBoundAtEverySourceAndKeysLikeUnset(string text, SettingSource source)
+    public void DocumentToleranceIsLateBoundAtEverySourceAndKeysByEffectiveDistance(string text, SettingSource source)
     {
-        var views = new[] { View(), View("B", "b") with { DocumentTolerance = .0001 } };
+        var views = new[] { View(), View("B", "b") with { DocumentTolerance = .0001 },
+            View("C", "c") with { DocumentTolerance = .000001 } };
         var menu = Row(("tolerance", source == SettingSource.EditorAll ? text : "0.05 mm"));
         var objects = source == SettingSource.EditorView
             ? views.Select(v => KeyValuePair.Create(v.Identity, Row(("tolerance", text)))) : [];
@@ -128,7 +129,7 @@ public sealed class SettingsTests
         {
             var effective = result.Views[i];
             Assert.Equal(views[i].DocumentTolerance, effective.Tolerance);
-            Assert.Equal(defaults.Views[i].VisibilityKey(), effective.VisibilityKey());
+            Assert.Equal(views[i].DocumentTolerance >= .0001, defaults.Views[i].VisibilityKey() == effective.VisibilityKey());
             Assert.Equal("document", effective["tolerance"].Text);
             Assert.Equal(SettingSource.Auto, effective["tolerance"].Source);
             Assert.Equal(source, effective["tolerance"].AssignedBy);
