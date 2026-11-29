@@ -170,14 +170,15 @@ public static partial class Settings
         var authored = candidate.Value;
         object? value = authored;
         var automatic = authored is DistanceSetting { Mode: DistanceMode.Auto } || key == "crop" && authored is CropMode.Auto ||
-            key == "name" && (string)authored == "auto" || key == "tolerance" && candidate.Source == SettingSource.Default;
+            key == "name" && (string)authored == "auto" || key == "tolerance" && authored is "default";
         if (key == "depth") value = authored is DistanceSetting { Mode: DistanceMode.Value } d ? d.Value
             : view.Source is ViewSourceKind.Box or ViewSourceKind.ClippingPlane ? view.SourceDepth ?? view.SceneDepth : view.SceneDepth;
         if (key == "beyond") value = authored is DistanceSetting { Mode: DistanceMode.Value } b ? b.Value
             : authored is DistanceSetting { Mode: DistanceMode.Auto } && view.IsCut ? 3 / MetresPerUnit(units) : null;
         if (key == "crop") value = view.Source is ViewSourceKind.Rectangle or ViewSourceKind.Box || view.Source == ViewSourceKind.NamedView && authored is CropMode.Auto;
         if (key == "name" && automatic) value = view.AutomaticName ?? view.Name;
-        if (key == "tolerance" && automatic) value = view.DocumentTolerance;
+        if (key == "tolerance" && automatic) value = authored is "default"
+            ? TolerancePolicy.Default(view.DocumentTolerance, units) : view.DocumentTolerance;
         return new(value, authored, FormatEffective(key, authored), automatic ? SettingSource.Auto : candidate.Source, candidate.Source);
     }
 

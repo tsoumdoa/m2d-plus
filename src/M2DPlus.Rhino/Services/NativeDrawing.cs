@@ -87,7 +87,7 @@ public sealed class ViewDrawing : IDisposable
     public int SubToleranceBoundsGaps { get; internal set; }
     public int UncertainSectionComponents { get; internal set; }
     public string? ToleranceWarning => ToleranceDroppedPieces + SubToleranceSourceEdges + SubToleranceBoundsGaps + UncertainSectionComponents == 0 ? null :
-        $"Detail may be lost or uncertain at tolerance {Tolerance:G6} document units: {ToleranceDroppedPieces} adapter tolerance drops; {SubToleranceSourceEdges} source edges at or below 2 x tolerance; {SubToleranceBoundsGaps} close source-bound gaps; {UncertainSectionComponents} uncertain section components. See Info; use a finer document tolerance or tolerance = override when needed.";
+        $"Detail may be lost or uncertain at tolerance {Tolerance:G6} document units: {ToleranceDroppedPieces} adapter tolerance drops; {SubToleranceSourceEdges} source edges at or below 2 x tolerance; {SubToleranceBoundsGaps} close source-bound gaps; {UncertainSectionComponents} uncertain section components. See Info; use a finer tolerance = override when needed.";
     public double Seconds { get; internal set; }
     /// <summary>The min visible threshold applied (document units; 0 = off), and what it ignored.</summary>
     public double MinVisible { get; internal set; }

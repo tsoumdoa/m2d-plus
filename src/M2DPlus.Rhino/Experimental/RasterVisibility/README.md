@@ -34,12 +34,16 @@ no extrapolated pixel-centre plane, slope bias or face-ID visibility shortcut:
 wrapping/folded faces can hide their own rear candidates. Triangles are two-sided.
 
 Precision policy `RasterPolicy.Identity` is versioned and keyed only for Raster.
-The adaptive long dimension is `scene diagonal / (64 * document tolerance)`,
+The adaptive long dimension is `scene diagonal / (64 * effective drawing tolerance)`,
 clamped to 64..8192 pixels; the actual grid is clamped by aspect ratio, a 512 MiB
 image ceiling and the projection memory budget. Brep tessellation explicitly requests double-precision mesh vertices; float rounding
 at survey coordinates can otherwise fragment grazing silhouettes. Mesh distance tolerance is
-`max(document tolerance, nominal pixel / 32)`; depth allowance is
-`2 * document tolerance + mesh tolerance`. Samples are at most 0.4 actual pixel
+`max(effective drawing tolerance, nominal pixel / 32)`; depth allowance is
+`2 * effective drawing tolerance + mesh tolerance`. The tolerance has always been the
+resolved per-view drawing tolerance, including explicit overrides; it is not independently
+read from the document. The built-in default is now max(0.1 mm, document absolute tolerance).
+This can reduce requested resolution on small models; the resolution policy and identity
+are unchanged. Samples are at most 0.4 actual pixel
 apart along exact projected candidates; transitions receive eight bisections.
 Native meshes are approximate, and the allowance is not a certified error bound.
 Short visibility events can be missed between samples. Exact candidate trims,

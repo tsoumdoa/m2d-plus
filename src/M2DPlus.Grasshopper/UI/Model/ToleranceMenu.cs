@@ -24,7 +24,7 @@ public sealed record ToleranceTextEntry(string Text, DocumentUnits Units) : IMen
 /// <summary>Scale advice and the custom entry on the shared Choice menu; all numerical advice comes from Core.</summary>
 public static class ToleranceMenu
 {
-    public const string EntryHint = "Enter to apply; bare numbers use document units. Units such as 0.02 mm are accepted; document resets the default.";
+    public const string EntryHint = "Enter to apply; bare numbers use document units. Units such as 0.02 mm are accepted; document uses the live document tolerance; default restores max(0.1 mm, document tolerance).";
     private static string N(double value) => value.ToString("G6", CultureInfo.InvariantCulture);
     private static string Scale(double value) => "1:" + N(value);
 
@@ -45,7 +45,8 @@ public static class ToleranceMenu
         var children = menu.Children.Select(child =>
         {
             if (child.Command is null || !MenuCommands.TryParseSet(child.Command, out _, out var value) || value == "document") return child;
-            var mm = Settings.ParseDistance(value, DocumentUnits.Millimetres);
+            var mm = value == "default" ? TolerancePolicy.Default(settings.Context.DocumentTolerance, units) * Settings.MetresPerUnit(units) * 1000
+                : Settings.ParseDistance(value, DocumentUnits.Millimetres);
             var suits = TolerancePolicy.ScaleWarning(mm, detail, DocumentUnits.Millimetres) is null ? "Suits every scale (1:1 and coarser)."
                 : TolerancePolicy.ScaleWarning(mm, detail + 1, DocumentUnits.Millimetres) is null ? $"Suits scales above {Scale(detail)} (for example 1:10, 1:20) and coarser."
                 : $"Suits {Scale(coarse)} and coarser.";
@@ -54,7 +55,8 @@ public static class ToleranceMenu
         }).ToList();
         var values = effective.Select(v => v.Tolerance).Distinct().ToArray();
         var text = values.Length == 1 ? values[0].ToString("R", CultureInfo.InvariantCulture)
-            : values.Length == 0 ? settings.Context.DocumentTolerance.ToString("R", CultureInfo.InvariantCulture) : "varies";
+            : values.Length == 0 ? Settings.Resolve([new("probe", "Probe", ViewSourceKind.Plane, false, 1, settings.Context.DocumentTolerance)], [],
+                units, settings.State.ToEditorSettings()).Views[0].Tolerance.ToString("R", CultureInfo.InvariantCulture) : "varies";
         // Presets remain editable under view-object overrides, like other Choice fields. Custom entry is stricter.
         children.Add(new("Custom…", Enabled: field.InputViews == 0 && field.ObjectViews == 0 && !field.Locked,
             Hint: EntryHint, TextEntry: new ToleranceTextEntry(text, units)));

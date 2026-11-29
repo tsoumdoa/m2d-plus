@@ -1,8 +1,13 @@
 namespace M2DPlus.Core;
 
-/// <summary>Drawing advice only. Never changes the selected document/override tolerance.</summary>
+/// <summary>Built-in drawing tolerance and advisory scale bands. Explicit overrides are never clamped.</summary>
 public static class TolerancePolicy
 {
+    public const double DefaultMillimetres = .1;
+    public static double Default(double documentTolerance, DocumentUnits units) =>
+        Math.Max(documentTolerance, DefaultMillimetres * (Settings.MetresPerUnit(DocumentUnits.Millimetres) / Settings.MetresPerUnit(units)));
+
+
     public const double DetailScaleMaximum = 5, CoarseScaleMinimum = 50;
     // Intermediate scales use the more demanding band until the next threshold.
     public static double RecommendedMillimetres(double scale) => scale <= DetailScaleMaximum ? .01 : scale < CoarseScaleMinimum ? .1 : 1;
