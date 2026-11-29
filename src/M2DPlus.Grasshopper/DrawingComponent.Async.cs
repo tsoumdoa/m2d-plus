@@ -379,16 +379,25 @@ public sealed partial class DrawingComponent
 
     private IReadOnlyList<ViewRequest> ScopeViews(BoundingBox bounds)
     {
-        var contexts = _context.Views.Select((c, i) => c with { SceneDepth = SceneDepth(_views[i], bounds) }).ToArray();
-        var resolution = Settings.Resolve(contexts, _context.InputBranches, _context.Units, Ui.State.ToEditorSettings(_context.ViewRows), _context.Depth);
+        var resolution = ResolveViewSettings(bounds);
         return _views.Select((v, i) => v with { Settings = resolution.Views[i] }).ToArray();
+    }
+
+    private SettingsResolution ResolveViewSettings(BoundingBox bounds)
+    {
+        var editor = Ui.State.ToEditorSettings(_context.ViewRows);
+        // Tolerance can come from the menu, view object or input. Resolve that inheritance
+        // before framing: auto depth must measure from the same front plane as native HLD.
+        var preliminary = Settings.Resolve(_context.Views, _context.InputBranches, _context.Units, editor, _context.Depth);
+        var contexts = _context.Views.Select((c, i) => c with
+        { SceneDepth = _views[i].SceneDepth(bounds, preliminary.Views[i].Tolerance) }).ToArray();
+        return Settings.Resolve(contexts, _context.InputBranches, _context.Units, editor, _context.Depth);
     }
 
     /// <summary>Resolve every key on the host; the engine receives immutable values only.</summary>
     private void ResolveSettings(BoundingBox bounds)
     {
-        var contexts = _context.Views.Select((c, i) => c with { SceneDepth = SceneDepth(_views[i], bounds) }).ToArray();
-        var resolution = Settings.Resolve(contexts, _context.InputBranches, _context.Units, Ui.State.ToEditorSettings(_context.ViewRows), _context.Depth);
+        var resolution = ResolveViewSettings(bounds);
         foreach (var diagnostic in resolution.Diagnostics)
         {
             var where = diagnostic.ViewIndex is int v && v < _views.Length ? $"{_views[v].Name}: " : "";
@@ -399,14 +408,6 @@ public sealed partial class DrawingComponent
         _effective = resolution.Views.Select(s => s.Describe()).ToArray();
         for (var i = 0; i < _views.Length; i++) _views[i] = _views[i] with { Settings = resolution.Views[i] };
         Previews(bounds);
-    }
-
-    private double SceneDepth(ViewRequest view, BoundingBox bounds)
-    {
-        if (!bounds.IsValid) return 0;
-        if (view.Cut is { } cut) return Math.Max(0, -bounds.GetCorners().Min(cut.Plane.DistanceTo)) + _tolerance * 10;
-        var plane = view.Resolve(bounds, _tolerance).Plane;
-        return Math.Max(0, -bounds.GetCorners().Min(plane.DistanceTo)) + _tolerance * 10;
     }
 
     /// <summary>Keeps the view's name across step reports that don't repeat it.</summary>
