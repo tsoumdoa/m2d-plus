@@ -399,7 +399,7 @@ frame rectangle and that reaches behind the frame plane (what is in front of the
 
 - **Cuts** uses the same rule as the front-face colour (above): a cuttable object's bounding box straddles the
   front-face plane and overlaps the frame. Curves and points never make a plan or a section.
-- **Margin:** 1 % of the diagonal of the bounding box of what is inside the frame, at least 10 × the tolerance.
+- **Margin:** 1 % of the diagonal of the bounding box of what is inside the frame, at least 10 × max(0.1 mm in document units, document tolerance, known effective drawing tolerance). This applies only when authoring new Auto boxes; existing boxes retain their depth. Model-facing and overlap decisions still use document tolerance. If an existing box’s back face is within one drawing tolerance of geometry and clipping refuses it, Info suggests deepening the box, `tolerance=document`, or `farclip=none`.
 - **What counts:** what document mode would draw. Hidden objects and objects on layers that are off (or under a parent
   that is off) don't count; view boxes, anything on `$M2D Views` and M2D+ baked geometry never count (§3.1); the run's
   own view objects don't either. Objects beside the frame, however far back, don't count.

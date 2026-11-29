@@ -126,7 +126,7 @@ public static class ViewBoxDepth
     /// <summary>A horizontal frame looking down: its Z (toward the viewer) points up.</summary>
     public static bool LooksDown(Plane3 plane) => plane.Z.Z >= HorizontalCosine;
 
-    public static AutoDepth Auto(FrontFace face, IEnumerable<DepthItem> items, double tolerance, double metresPerDocumentUnit)
+    public static AutoDepth Auto(FrontFace face, IEnumerable<DepthItem> items, double tolerance, double metresPerDocumentUnit, double? drawingTolerance = null)
     {
         var storey = Storey(metresPerDocumentUnit);
         var plane = face.Plane;
@@ -159,7 +159,11 @@ public static class ViewBoxDepth
         }
         var kind = !cuts ? ViewBoxKind.Elevation : LooksDown(plane) ? ViewBoxKind.Plan : ViewBoxKind.Section;
         if (union is not { } all) return new(Math.Max(face.Width, face.Height), kind, AutoDepthRule.FrameSide, 0);
-        var margin = Math.Max(tolerance * 10, (all.Max - all.Min).Length * .01);
+        // Author only new boxes with clearance for the drawing policy. Keep the document
+        // tolerance above for model-facing, overlap and view-kind decisions.
+        var effective = TolerancePolicy.DefaultForUnitScale(tolerance, metresPerDocumentUnit);
+        if (drawingTolerance is > 0 and var known && double.IsFinite(known)) effective = Math.Max(effective, known);
+        var margin = Math.Max(effective * 10, (all.Max - all.Min).Length * .01);
         if (kind == ViewBoxKind.Plan)
             return withinStorey ? new(storey, kind, AutoDepthRule.Storey, count)
                 : new(Math.Max(storey, back + margin), kind, AutoDepthRule.StoreyExtended, count);

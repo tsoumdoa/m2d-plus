@@ -66,5 +66,7 @@ public sealed class PhysicalClipResult : IDisposable
     public List<SectionDiagnostic> Diagnostics { get; } = new();
     public bool Succeeded => !Diagnostics.Any(d => d.Status is SectionStatus.Uncertain or SectionStatus.Unsupported);
     public bool SectionOnly { get; internal set; }
+    // Transient advisory provenance only; never changes admission or crosses the worker codec.
+    internal bool FarPlaneUncertain { get; set; }
     public void Dispose() { foreach (var piece in Pieces) piece.Dispose(); foreach (var feature in ContactFeatures) feature.Dispose(); }
 }

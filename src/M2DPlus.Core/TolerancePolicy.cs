@@ -5,7 +5,15 @@ public static class TolerancePolicy
 {
     public const double DefaultMillimetres = .1;
     public static double Default(double documentTolerance, DocumentUnits units) =>
-        Math.Max(documentTolerance, DefaultMillimetres * (Settings.MetresPerUnit(DocumentUnits.Millimetres) / Settings.MetresPerUnit(units)));
+        DefaultForUnitScale(documentTolerance, Settings.MetresPerUnit(units));
+
+    /// <summary>The built-in floor in document units when the host supplies metres per unit.</summary>
+    public static double DefaultForUnitScale(double documentTolerance, double metresPerDocumentUnit)
+    {
+        if (!double.IsFinite(metresPerDocumentUnit) || metresPerDocumentUnit <= 0)
+            throw new ArgumentOutOfRangeException(nameof(metresPerDocumentUnit));
+        return Math.Max(documentTolerance, DefaultMillimetres * (.001 / metresPerDocumentUnit));
+    }
 
 
     public const double DetailScaleMaximum = 5, CoarseScaleMinimum = 50;

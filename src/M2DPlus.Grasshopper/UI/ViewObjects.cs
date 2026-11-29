@@ -111,7 +111,11 @@ public static class ViewObjects
         var results = refused.Select(r => new ViewObjectResult(r.Id, Label(document, r.Id), false, false,
             $"comes through a {r.Goo.TypeName} wire, which can't hold a view box. Reference it on V instead (right-click V ▸ Pick views in Rhino…), or through a Brep, Geometry or Model Object parameter.")).ToList();
         var converting = references.Except(refused).Select(r => r.Id).ToArray();
-        var outcome = prompt is null ? ViewBoxes.Validate(document, converting) : ViewBoxes.Validate(document, converting, prompt);
+        // Resolve once for the whole command, rather than all settings again per box.
+        var tolerances = param.AuthoringTolerances(document);
+        double? Tolerance(Guid id) => tolerances.TryGetValue(DrawingUi.Identity(id), out var value) ? value : null;
+        var outcome = prompt is null ? ViewBoxes.Validate(document, converting, drawingTolerance: Tolerance)
+            : ViewBoxes.Validate(document, converting, prompt, drawingTolerance: Tolerance);
         if (outcome.Any(r => r.Cancelled)) return outcome;
         results.AddRange(outcome);
         var converted = results.Where(r => r.Ok && r.Changed).Select(r => r.Id).ToHashSet();
@@ -140,7 +144,8 @@ public static class ViewObjects
     public static ViewObjectResult CreateFrom(ViewParam param, RhinoDoc document, ViewportInfo viewport, DepthPrompt? prompt = null)
     {
         var excluded = References(param, document).Select(r => r.Id).ToArray();
-        var result = prompt is null ? ViewBoxes.Create(document, viewport, excluded) : ViewBoxes.Create(document, viewport, excluded, prompt);
+        var result = prompt is null ? ViewBoxes.Create(document, viewport, excluded, drawingTolerance: param.AuthoringTolerance(document))
+            : ViewBoxes.Create(document, viewport, excluded, prompt, param.AuthoringTolerance(document));
         if (!result.Ok) return result;
         if (param.SourceCount > 0) return result with { Message = result.Message + " V is wired, so wire it in yourself." };
         param.AddReferences([document.Objects.FindId(result.Id)!], "M2D+ create view");

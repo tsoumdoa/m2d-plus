@@ -26,9 +26,33 @@ public sealed class ViewParam : Param_GenericObject
     /// <summary>The text values currently stored on the param (other persistent goo is kept untouched).</summary>
     public IReadOnlyList<string> CurrentTexts => PersistentData.AllData(true).OfType<GH_String>().Select(s => s.Value).ToArray();
 
-    /// <summary>The DrawingUi of the component this param belongs to, if any (for reports).</summary>
-    private DrawingUi? OwnerUi => (Attributes?.GetTopLevel?.DocObject ?? OnPingDocument()?.Objects.OfType<DrawingComponent>()
-        .FirstOrDefault(c => c.Params.Input.Contains(this))) is DrawingComponent component ? component.Ui : null;
+    /// <summary>The component this parameter belongs to, if any.</summary>
+    private DrawingComponent? Owner => (Attributes?.GetTopLevel?.DocObject ?? OnPingDocument()?.Objects.OfType<DrawingComponent>()
+        .FirstOrDefault(c => c.Params.Input.Contains(this))) as DrawingComponent;
+    private DrawingUi? OwnerUi => Owner?.Ui;
+
+    // Resolve authoring settings before changing the referenced geometry. This includes
+    // persistent inputs before the first solve and preserves per-view precedence.
+    internal IReadOnlyDictionary<string, double> AuthoringTolerances(RhinoDoc document)
+    {
+        if (Owner is not { } owner) return new Dictionary<string, double>();
+        var ui = owner.Ui;
+        // Read live input/attribute rows: the last solved context can be stale while
+        // automatic drawing is paused or a view reference has just been changed.
+        var context = DrawingUi.FallbackContext(owner, document);
+        if (context.Views.Count == 0)
+            context = context with { Views = [new("authoring", "New view", M2DPlus.Core.ViewSourceKind.Box,
+                false, 0, context.DocumentTolerance)] };
+        var resolution = new SettingsPresentation(ui.State, context).Resolution;
+        return resolution is null ? new Dictionary<string, double>() : resolution.Views
+            .GroupBy(v => v.View.Identity).ToDictionary(g => g.Key, g => g.Max(v => v.Tolerance));
+    }
+
+    internal double? AuthoringTolerance(RhinoDoc document)
+    {
+        var tolerances = AuthoringTolerances(document);
+        return tolerances.Count == 0 ? null : tolerances.Values.Max();
+    }
 
     public override void AppendAdditionalMenuItems(ToolStripDropDown menu)
     {

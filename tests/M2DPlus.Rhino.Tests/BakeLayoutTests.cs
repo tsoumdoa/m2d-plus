@@ -436,12 +436,14 @@ public sealed class BakeLayoutTests(RhinoHost host, ITestOutputHelper output)
             () => { if (gh.ScheduleDelay >= 0) gh.NewSolution(false, GH_SolutionMode.Silent); });
         Guid[] Owned() => doc.Objects.Where(o => o.Attributes.GetUserString(BakeTags.Bake) == BakeTags.Owner(component.InstanceGuid, "Plan")).Select(o => o.Id).ToArray();
         string[] Layers(Guid[] ids) => ids.Select(id => doc.Layers[doc.Objects.FindId(id).Attributes.LayerIndex].FullPath).Distinct().Order(StringComparer.Ordinal).ToArray();
+        // Compare this solve with its own baseline; earlier tests may already have called HLD.
+        var hldBefore = NativeDrawing.HldCalls;
         try
         {
             gh.NewSolution(true, GH_SolutionMode.Silent);
             Pump(() => Field("_drawing") is not null);
             var drawing = Field("_drawing"); var hld = NativeDrawing.HldCalls; var solves = NativeDrawing.VisibilitySolves;
-            Assert.True(hld > 0, "a sphere needs native HLD");
+            Assert.True(hld > hldBefore, "this sphere must reach native HLD");
             Assert.Contains("bake = view-layer (default)", Info());
             ui.Execute("bake", false);
             var baked = Owned(); Assert.NotEmpty(baked);

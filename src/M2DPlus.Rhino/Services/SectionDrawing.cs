@@ -19,6 +19,22 @@ public sealed record DrawingRegion(SectionRegion Region, int[] SourcePath)
 /// <summary>One route C solve. Certified clips remain owned through native extraction, including points.</summary>
 internal static class SectionDrawing
 {
+    private static bool BackFaceWithinTolerance(GeometryBase geometry, Plane far, double tolerance)
+    {
+        // Measure in the far plane's coordinates: a rotated world-axis box can
+        // cross the plane even when the source itself has a small positive gap.
+        var bounds = geometry.GetBoundingBox(Transform.PlaneToPlane(far, Plane.WorldXY));
+        if (!bounds.IsValid) return false;
+        var nearest = bounds.Max.Z;
+        var world = geometry.GetBoundingBox(true);
+        var scale = new[] { 1d, bounds.Min.MaximumCoordinate, bounds.Max.MaximumCoordinate,
+            world.Min.MaximumCoordinate, world.Max.MaximumCoordinate, far.Origin.MaximumCoordinate }.Max();
+        var roundoff = 64 * 2.2204460492503131e-16 * scale;
+        // Match the classifier's symmetric tolerance band, including a small
+        // protrusion through the back face. This is advisory, never admission.
+        return Math.Abs(nearest) <= tolerance + roundoff;
+    }
+
     private sealed record Candidate(PreparedLeaf Source, bool Far = false);
 
     internal static ViewDrawing Solve(PreparedScene scene, IReadOnlyList<PreparedLeaf> sources,
@@ -68,6 +84,12 @@ internal static class SectionDrawing
             result.UncertainSectionComponents = sections.Components.Count(c => c.Status == SectionStatus.Uncertain);
             if (view.Settings?.CutOnly != true && range.Regime == DepthRegime.Volume)
                 failedClipFootprints.AddRange(SectionPreparation.FailedClipFootprints(bodies, sections, cut.Plane, result));
+            // Diagnose only an actual far-halfspace Uncertain refusal, excluding
+            // near-plane/style failures. Bounds never replace or weaken a certificate.
+            if (view.Kind == ViewSourceKind.Box && far is { } backPlane && bodies.Any(s =>
+                sections.Visibility.TryGetValue(s.Identity, out var clip) && !clip.Succeeded && clip.FarPlaneUncertain &&
+                BackFaceWithinTolerance(s.Geometry, backPlane, tol)))
+                result._diagnostics.Add(ViewNotices.CloseBackFace);
             result._diagnostics.Add($"Admission: {scene.Cost.GeometryBytes} geometry bytes; {scene.Cost.BrepFaces} faces; {scene.Cost.MeshTriangles} triangles; {scene.SourceCount} sources.");
             result._diagnostics.Add($"Route C; depth={range.Depth:R}; farclip={range.FarClip}; regime={range.Regime}; cuts={request.Cuts}; hatch={request.Hatch}; no native clipping planes.");
             result._diagnostics.AddRange(sections.Diagnostics.Select(d => $"{d.SourceId}: {d.Status}: {d.Message}"));

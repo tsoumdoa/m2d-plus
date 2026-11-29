@@ -98,7 +98,7 @@ public sealed partial class ViewObjectTests(RhinoHost host, ITestOutputHelper ou
         AssertVector(-Vector3d.YAxis, faced.Plane.ZAxis);
         AssertVector(Vector3d.XAxis, faced.Plane.XAxis); // looking north with Z up, right is east
         AssertPoint(new Point3d(-2, -5, 0), faced.Plane.Origin);
-        // Auto depth (an elevation): the model's back face is at y = 1, 6 behind the frame, plus 1 % of its diagonal.
+        // Auto depth (an elevation): the model's back face is at y = 1, 6 behind the frame, plus max(1 % of its diagonal, ten default drawing tolerances).
         using var depthDoc = RhinoDoc.CreateHeadless(null);
         depthDoc.ModelAbsoluteTolerance = Tol;
         depthDoc.Objects.AddBrep(ModelBox());
@@ -106,7 +106,7 @@ public sealed partial class ViewObjectTests(RhinoHost host, ITestOutputHelper ou
         var auto = depthScene.Auto(faced);
         Assert.Equal(M2DPlus.Core.Views.ViewBoxKind.Elevation, auto.Kind);
         var depth = auto.Depth;
-        Assert.Equal(6 + scene.Diagonal.Length * .01, depth, 9);
+        Assert.Equal(6 + Math.Max(1, scene.Diagonal.Length * .01), depth, 9);
 
         using var box = ViewBoxes.Build(faced, depth);
         Assert.True(box.IsValid);
@@ -193,11 +193,11 @@ public sealed partial class ViewObjectTests(RhinoHost host, ITestOutputHelper ou
         Assert.Null(request.Error);
         Assert.Equal(surfaceId, request.ObjectId);
         Assert.Equal(M2DPlus.Core.ViewSourceKind.Box, request.Kind);
-        // Auto depth reaches the back of the drawable scene plus 1 % of its diagonal. Every object V references is a
+        // Auto depth reaches the back of the drawable scene plus max(1 % of its diagonal, ten default drawing tolerances). Every object V references is a
         // view object, not scene (the refused parallelogram too), so the scene is the box and the unreferenced surface.
         var scene = BoundingBox.Empty;
         foreach (var other in doc.Objects.Where(o => o.Id != surfaceId && o.Id != badId)) scene.Union(other.Geometry.GetBoundingBox(false));
-        Assert.Equal(scene.Max.Y + 5 + scene.Diagonal.Length * .01, request.Cut!.SourceDepth!.Value, 6);
+        Assert.Equal(scene.Max.Y + 5 + Math.Max(1, scene.Diagonal.Length * .01), request.Cut!.SourceDepth!.Value, 6);
 
         // One Rhino undo restores the surface and its attributes together.
         Assert.True(doc.Undo());
@@ -295,9 +295,10 @@ public sealed partial class ViewObjectTests(RhinoHost host, ITestOutputHelper ou
         viewport.SetCameraLocation(new Point3d(0, -20, 1)); viewport.SetCameraDirection(Vector3d.YAxis); viewport.SetCameraUp(Vector3d.ZAxis);
         viewport.SetFrustum(-5, 5, -3, 3, 1, 100);
         var scene = ModelBox().GetBoundingBox(true);
-        var frame = ViewBoxes.FrameFromViewport(viewport, scene, Tol);
+        var frame = ViewBoxes.FrameFromViewport(viewport, scene, Tol, .1);
         Assert.True(frame.IsValid, frame.Reason);
-        var margin = scene.Diagonal.Length * .01;
+        // New viewport boxes reserve ten effective default tolerances at both faces.
+        var margin = Math.Max(1, scene.Diagonal.Length * .01);
         // Front face just in front of the model (y = −1 − margin), depth through to just behind it.
         Assert.Equal(-1 - margin, frame.Frame!.Value.Plane.Origin.Y, 9);
         Assert.Equal(2 + 2 * margin, frame.Depth!.Value, 9);

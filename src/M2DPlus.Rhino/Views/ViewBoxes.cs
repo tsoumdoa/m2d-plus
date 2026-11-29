@@ -292,21 +292,21 @@ public static class ViewBoxes
     /// keeping its id, writes default user text to every view box and moves every view box onto <see cref="LayerName"/>.
     /// One undo record for the whole call. Non-interactive: every new box gets <paramref name="depth"/> (Auto by default,
     /// each box its own <see cref="ViewDepthScene.Auto"/>). Existing view boxes keep their depth.</summary>
-    public static IReadOnlyList<ViewObjectResult> Validate(RhinoDoc document, IEnumerable<Guid> ids, DepthChoice depth = default, BoundingBox? scene = null) =>
-        Validate(document, ids, _ => depth, scene);
+    public static IReadOnlyList<ViewObjectResult> Validate(RhinoDoc document, IEnumerable<Guid> ids, DepthChoice depth = default, BoundingBox? scene = null, Func<Guid, double?>? drawingTolerance = null) =>
+        Validate(document, ids, _ => depth, scene, drawingTolerance);
 
     /// <summary>Convert to view boxes, asking for the depth once for the whole run (the "View box depth" dialog) when it
     /// converts at least one new object. Everything is checked first and nothing changes before the answer; a null
     /// answer (Cancel) returns a single <see cref="ViewObjectResult.Cancelled"/> result with no change and no undo
     /// record. Re-converting existing view boxes never asks.</summary>
-    public static IReadOnlyList<ViewObjectResult> Validate(RhinoDoc document, IEnumerable<Guid> ids, DepthPrompt prompt, BoundingBox? scene = null)
+    public static IReadOnlyList<ViewObjectResult> Validate(RhinoDoc document, IEnumerable<Guid> ids, DepthPrompt prompt, BoundingBox? scene = null, Func<Guid, double?>? drawingTolerance = null)
     {
         var list = ids.Distinct().ToArray();
         using var depthScene = ViewDepthScene.Collect(document, list);
         var bounds = scene ?? depthScene.Bounds;
         var planned = new Dictionary<Guid, (Rectangle3d Frame, AutoDepth Auto)>();
         foreach (var id in list)
-            if (Plan(document, id, bounds) is { } frame) planned[id] = (frame, depthScene.Auto(frame));
+            if (Plan(document, id, bounds) is { } frame) planned[id] = (frame, depthScene.Auto(frame, drawingTolerance?.Invoke(id) ?? AuthoredTolerance(document, id)));
         var choice = DepthChoice.Auto;
         if (planned.Count > 0)
         {
@@ -324,6 +324,18 @@ public static class ViewBoxes
         }
         finally { if (record != 0) document.EndUndoRecord(record); }
         return results;
+    }
+
+    // A standalone conversion can already know the view object's tolerance. Component
+    // callers supply the fully resolved value so Settings > object > menu precedence holds.
+    private static double? AuthoredTolerance(RhinoDoc document, Guid id)
+    {
+        var text = document.Objects.FindId(id)?.Attributes.GetUserString("m2d.tolerance");
+        if (string.IsNullOrWhiteSpace(text) || text.Equals("default", StringComparison.OrdinalIgnoreCase)) return null;
+        if (text.Equals("document", StringComparison.OrdinalIgnoreCase) || text.Equals("auto", StringComparison.OrdinalIgnoreCase))
+            return document.ModelAbsoluteTolerance;
+        try { var value = Settings.ParseDistance(text, MetresPerUnit(document)); return value > 0 ? value : null; }
+        catch (FormatException) { return null; } // Invalid settings are reported by the ordinary resolver at solve time.
     }
 
     /// <summary>The result for a run the user cancelled in the depth dialog.</summary>
@@ -424,7 +436,7 @@ public static class ViewBoxes
     /// <summary>The frame for a parallel viewport's visible rectangle, with its front face just in front of the scene;
     /// <see cref="ViewFrameCheck.Depth"/> runs to just behind the whole scene (Create uses Auto depth instead). An
     /// empty scene uses the camera target and the frame's longer side.</summary>
-    public static ViewFrameCheck FrameFromViewport(ViewportInfo viewport, BoundingBox scene, double tolerance)
+    public static ViewFrameCheck FrameFromViewport(ViewportInfo viewport, BoundingBox scene, double tolerance, double? drawingTolerance = null)
     {
         if (!viewport.IsParallelProjection)
             return ViewFrameCheck.Fail("M2D+ draws parallel views only. Switch the viewport to Parallel and try again.");
@@ -435,7 +447,7 @@ public static class ViewBoxes
         if (scene.IsValid)
         {
             var distances = scene.GetCorners().Select(p => (p - camera.Origin) * camera.ZAxis).ToArray();
-            var margin = Math.Max(tolerance * 10, scene.Diagonal.Length * .01);
+            var margin = Math.Max(Math.Max(tolerance, drawingTolerance ?? tolerance) * 10, scene.Diagonal.Length * .01);
             front = distances.Max() + margin; depth = distances.Max() - distances.Min() + 2 * margin;
         }
         else { front = (viewport.TargetPoint - camera.Origin) * camera.ZAxis; depth = Math.Max(right - left, top - bottom); }
@@ -446,17 +458,21 @@ public static class ViewBoxes
     /// <summary>Create view from current viewport, non-interactive: bakes a named view box on the <see cref="LayerName"/>
     /// layer (one undo record), front face just in front of the scene, depth <paramref name="depth"/> (Auto: to the back
     /// of what is inside the frame). <paramref name="excluded"/>: view objects that are not scene.</summary>
-    public static ViewObjectResult Create(RhinoDoc document, ViewportInfo viewport, IReadOnlyCollection<Guid>? excluded = null, DepthChoice depth = default) =>
-        Create(document, viewport, excluded, _ => depth);
+    public static ViewObjectResult Create(RhinoDoc document, ViewportInfo viewport, IReadOnlyCollection<Guid>? excluded = null, DepthChoice depth = default, double? drawingTolerance = null) =>
+        Create(document, viewport, excluded, _ => depth, drawingTolerance);
 
     /// <summary>Create view from current viewport, asking for the depth first (the "View box depth" dialog). A null
     /// answer (Cancel) adds nothing and leaves no undo record.</summary>
-    public static ViewObjectResult Create(RhinoDoc document, ViewportInfo viewport, IReadOnlyCollection<Guid>? excluded, DepthPrompt prompt)
+    public static ViewObjectResult Create(RhinoDoc document, ViewportInfo viewport, IReadOnlyCollection<Guid>? excluded, DepthPrompt prompt, double? drawingTolerance = null)
     {
         using var depthScene = ViewDepthScene.Collect(document, excluded ?? []);
-        var frame = FrameFromViewport(viewport, depthScene.Bounds, document.ModelAbsoluteTolerance);
+        // Both newly authored faces need clearance; moving only the back face can
+        // still leave a viewport-created front face within the drawing tolerance.
+        var effective = Math.Max(TolerancePolicy.DefaultForUnitScale(document.ModelAbsoluteTolerance, depthScene.MetresPerUnit),
+            drawingTolerance ?? 0);
+        var frame = FrameFromViewport(viewport, depthScene.Bounds, document.ModelAbsoluteTolerance, effective);
         if (!frame.IsValid) return new(Guid.Empty, "Create view", false, false, frame.Reason!);
-        var auto = depthScene.Auto(frame.Frame!.Value);
+        var auto = depthScene.Auto(frame.Frame!.Value, drawingTolerance);
         var answer = prompt(new ViewDepthPrompt([auto], depthScene.MetresPerUnit, depthScene.Tolerance));
         if (answer is not { } choice) return Cancelled("Create view");
         var value = choice.Resolve(auto);

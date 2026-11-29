@@ -236,9 +236,11 @@ public sealed class DrawingUi
     /// <summary>Best-effort contexts from the View, Settings and Depth inputs, used until the component supplies real
     /// ones. Identities: "object:" + id for referenced Rhino objects (with their m2d.* rows), "text:" + lower-case
     /// text for text views, "index:" + list index otherwise.</summary>
-    public static UiContext FallbackContext(GH_Component owner)
+    public static UiContext FallbackContext(GH_Component owner) => FallbackContext(owner, RhinoDoc.ActiveDoc);
+
+    /// <summary>Authoring commands use their supplied document, which need not be the active document.</summary>
+    public static UiContext FallbackContext(GH_Component owner, RhinoDoc? document)
     {
-        var document = RhinoDoc.ActiveDoc;
         var tolerance = document?.ModelAbsoluteTolerance is > 0 and var t ? t : .001;
         var views = new List<ViewSettingsContext>();
         var rows = new Dictionary<string, SettingsRow>(StringComparer.Ordinal);

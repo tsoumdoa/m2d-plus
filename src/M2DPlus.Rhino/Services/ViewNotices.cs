@@ -7,6 +7,7 @@ namespace M2DPlus.Rhino.Services;
 public static class ViewNotices
 {
     private const string LayerNotFound = "Layer not found '";
+    internal const string CloseBackFace = "The view box's back face is closer to the geometry than the drawing tolerance. Deepen the box, use tolerance=document, or use farclip=none.";
     internal const string ZeroDepth = "Zero depth: section-only view; projection skipped";
     internal const string ThinDepth = "Positive depth is within tolerance: no certified projection volume; sections only";
     internal const string CutOnlyEmpty = "Cut only: this view cuts nothing";
@@ -40,7 +41,7 @@ public static class ViewNotices
                 notices.Add(new(NoticeLevel.Warning, view.Name + ": " + diagnostic));
             foreach (var diagnostic in view.Diagnostics.Where(d => d.StartsWith("pipes engine:", StringComparison.Ordinal) || d.StartsWith("raster engine:", StringComparison.Ordinal)))
                 notices.Add(new(NoticeLevel.Remark, view.Name + ": " + diagnostic));
-            foreach (var notice in new[] { ZeroDepth, ThinDepth })
+            foreach (var notice in new[] { ZeroDepth, ThinDepth, CloseBackFace })
                 if (view.Diagnostics.Contains(notice)) notices.Add(new(NoticeLevel.Remark, view.Name + ": " + notice));
             if (view.Diagnostics.Contains(CutOnlyEmpty)) notices.Add(new(NoticeLevel.Remark, view.Name + ": " + CutOnlyEmpty));
         }

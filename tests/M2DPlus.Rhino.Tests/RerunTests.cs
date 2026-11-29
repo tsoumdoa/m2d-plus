@@ -78,9 +78,14 @@ public sealed class RerunTests(RhinoHost host, ITestOutputHelper output)
         ((Param_GenericObject)component.Params.Input[1]).PersistentData.Append(view);
         gh.NewSolution(true, GH_SolutionMode.Silent);
         var rig = new Rig { Rhino = rhino, Gh = gh, Component = component, Drawn = drawn, Other = otherId, ViewBox = frame, Walls = walls, OtherLayer = other, Empty = empty, Building = building };
-        Pump(rig, () => rig.Infos == 1);
-        Assert.True(component.Params.Output[0].VolatileDataCount > 0, component.Message);
-        return rig;
+        // A failed initial drawing must release its document/watch before another test runs.
+        try
+        {
+            Pump(rig, () => rig.Infos == 1);
+            Assert.True(component.Params.Output[0].VolatileDataCount > 0, component.Message);
+            return rig;
+        }
+        catch { rig.Dispose(); throw; }
     }
 
     private static void Pump(Rig rig, Func<bool> until, double seconds = 20)
