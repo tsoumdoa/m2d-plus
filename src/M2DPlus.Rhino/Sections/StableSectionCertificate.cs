@@ -30,7 +30,7 @@ internal static class StableSectionCertificate
             using var normalized = source.DuplicateBrep();
             normalized.Faces.StandardizeFaceSurfaces();
             if (!normalized.IsValid || normalized.Faces.Any(f => f.OrientationIsReversed))
-                throw new SectionFailure("D: cannot standardize outward face orientation.");
+                throw new SectionFailure("D: cannot standardize outward face orientation.", reusable: false);
             source = normalized;
             // Bounding the whole slab also bounds curvature-induced changes between samples.
             var slope = SlabSlope(source, request, delta, out var poleRecovery);
@@ -43,10 +43,10 @@ internal static class StableSectionCertificate
                 for (var i = 0; i < 3; i++)
                 {
                     if (!Intersection.BrepPlane(source, planes[i], request.Tolerance, out var segments, out var points))
-                        throw new SectionFailure("D: intersection failed in perturbation slab.");
+                        throw new SectionFailure("D: intersection failed in perturbation slab.", reusable: false);
                     try { sets[i] = SectionGeometry.JoinIntersectionLoops(segments, planes[i], request.Tolerance); }
                     finally { foreach (var segment in segments) segment.Dispose(); }
-                    if (points.Length != 0 || sets[i].Length == 0) throw new SectionFailure("D: isolated contact or empty perturbation intersection.");
+                    if (points.Length != 0 || sets[i].Length == 0) throw new SectionFailure("D: isolated contact or empty perturbation intersection.", reusable: true);
                 }
                 var descriptors = new List<Loop[]>();
                 for (var i = 0; i < 3; i++)
@@ -75,7 +75,7 @@ internal static class StableSectionCertificate
         for (var i = 0; i < curves.Length; i++)
         {
             using var mass = AreaMassProperties.Compute(curves[i]);
-            if (mass is null) throw new SectionFailure("D: loop moments failed.");
+            if (mass is null) throw new SectionFailure("D: loop moments failed.", reusable: false);
             areas[i] = mass.Area; centres[i] = mass.Centroid;
         }
         var nesting = RegionTopology.Nest(areas, (i, j) => { using (SectionGeometry.CurveIntersectionGate.Enter()) return Curve.PlanarClosedCurveRelationship(curves[i], curves[j], plane, tolerance) == RegionContainment.BInsideA; });
@@ -84,29 +84,29 @@ internal static class StableSectionCertificate
 
     private static void Compare(Loop[] centre, Loop[] offset, SectionRequest request, double delta, double slope)
     {
-        if (centre.Length != offset.Length) throw new SectionFailure("D: perturbation changed loop count.");
+        if (centre.Length != offset.Length) throw new SectionFailure("D: perturbation changed loop count.", reusable: true);
         var map = new int[centre.Length]; var used = new HashSet<int>();
         for (var i = 0; i < centre.Length; i++)
         {
             var p = request.Plane.ClosestPoint(centre[i].Centre);
             var candidates = Enumerable.Range(0, offset.Length).Where(j => !used.Contains(j) && centre[i].Hole == offset[j].Hole)
                 .OrderBy(j => p.DistanceTo(request.Plane.ClosestPoint(offset[j].Centre))).ToArray();
-            if (candidates.Length == 0) throw new SectionFailure("D: perturbation changed hole parity.");
+            if (candidates.Length == 0) throw new SectionFailure("D: perturbation changed hole parity.", reusable: true);
             var match = candidates[0]; map[i] = match; used.Add(match);
             var bound = Math.Max(centre[i].Perimeter, offset[match].Perimeter) * delta * (1 + slope);
             if (Math.Abs(centre[i].Area - offset[match].Area) > bound + 16 * request.Tolerance * request.Tolerance ||
                 p.DistanceTo(request.Plane.ClosestPoint(offset[match].Centre)) > delta * (1 + slope) * 4)
-                throw new SectionFailure("D: perturbation area/displacement exceeds slab slope bound.");
+                throw new SectionFailure("D: perturbation area/displacement exceeds slab slope bound.", reusable: true);
         }
         for (var i = 0; i < centre.Length; i++)
             if (centre[i].Parent is { } parent ? offset[map[i]].Parent != map[parent] : offset[map[i]].Parent.HasValue)
-                throw new SectionFailure("D: perturbation changed nesting topology.");
+                throw new SectionFailure("D: perturbation changed nesting topology.", reusable: true);
     }
 
     private static void Winding(Brep source, Curve loop, bool hole, SectionRequest request)
     {
         var orientation = loop.ClosedCurveOrientation(request.Plane);
-        if (orientation == CurveOrientation.Undefined) throw new SectionFailure("D: undefined loop orientation.");
+        if (orientation == CurveOrientation.Undefined) throw new SectionFailure("D: undefined loop orientation.", reusable: true);
         var expected = (orientation == CurveOrientation.CounterClockwise ? -1 : 1) * (hole ? -1 : 1);
         for (var span = 0; span < loop.SpanCount; span++)
         foreach (var fraction in new[] { .125, .375, .625, .875 })
@@ -124,10 +124,10 @@ internal static class StableSectionCertificate
                 var normal = face.NormalAt(u, v); if (face.OrientationIsReversed) normal.Reverse();
                 var dot = tangent * Vector3d.CrossProduct(normal, request.Plane.Normal);
                 if (Math.Abs(dot) < .01) continue;
-                if (Math.Sign(dot) != expected) throw new SectionFailure($"D: outward winding disagrees with nesting (hole={hole}, orientation={orientation}, face={face.FaceIndex}, reversed={face.OrientationIsReversed}, dot={dot:G6}).");
+                if (Math.Sign(dot) != expected) throw new SectionFailure($"D: outward winding disagrees with nesting (hole={hole}, orientation={orientation}, face={face.FaceIndex}, reversed={face.OrientationIsReversed}, dot={dot:G6}).", reusable: true);
                 witnessed = true;
             }
-            if (!witnessed) throw new SectionFailure($"D: cannot associate loop direction with an oriented face; nearest trimmed-face distance={closest:G8}, limit={2 * request.Tolerance:G8}.");
+            if (!witnessed) throw new SectionFailure($"D: cannot associate loop direction with an oriented face; nearest trimmed-face distance={closest:G8}, limit={2 * request.Tolerance:G8}.", reusable: true);
         }
     }
 
@@ -158,7 +158,7 @@ internal static class StableSectionCertificate
                     var distance = Math.Abs(request.Plane.DistanceTo(sphere.Center)) + delta + request.Tolerance + roundoff;
                     var radialSquared = (sphere.Radius - distance) * (sphere.Radius + distance);
                     if (radialSquared <= 0 || Math.Sqrt(radialSquared) <= .02 * sphere.Radius)
-                        throw new SectionFailure("D: spherical slab reaches geometric tangency.");
+                        throw new SectionFailure("D: spherical slab reaches geometric tangency.", reusable: true);
                     slope = Math.Max(slope, distance / Math.Sqrt(radialSquared));
                     continue;
                 }
@@ -172,11 +172,11 @@ internal static class StableSectionCertificate
                     if (surface.KnotsU[u + surface.OrderU - 2] >= surface.KnotsU[u + surface.OrderU - 1] ||
                         surface.KnotsV[v + surface.OrderV - 2] >= surface.KnotsV[v + surface.OrderV - 1]) continue;
                     using var patch = surface.ConvertSpanToBezier(u, v);
-                    if (patch is null) throw new SectionFailure("D: Bezier span conversion failed.");
+                    if (patch is null) throw new SectionFailure("D: Bezier span conversion failed.", reusable: false);
                     var uDomain = new Interval(surface.KnotsU[u + surface.OrderU - 2], surface.KnotsU[u + surface.OrderU - 1]);
                     var vDomain = new Interval(surface.KnotsV[v + surface.OrderV - 2], surface.KnotsV[v + surface.OrderV - 1]);
                     try { Bound(patch, delta + request.Tolerance, 0, ref budget, ref slope, face, uDomain, vDomain); }
-                    catch (SectionFailure ex) { throw new SectionFailure($"{ex.Message} face={face.FaceIndex}, span={u}/{v}."); }
+                    catch (SectionFailure ex) { throw new SectionFailure($"{ex.Message} face={face.FaceIndex}, span={u}/{v}.", ex.Reusable); }
                 }
             }
             return slope;
@@ -190,14 +190,14 @@ internal static class StableSectionCertificate
     private static void Bound(BezierSurface patch, double slab, int depth, ref int budget, ref double slope,
         BrepFace face, Interval uDomain, Interval vDomain)
     {
-        if (--budget < 0) throw new SectionFailure("D: Bezier slab subdivision budget exceeded.");
+        if (--budget < 0) throw new SectionFailure("D: Bezier slab subdivision budget exceeded.", reusable: true);
         using var s = patch.ToNurbsSurface();
         var nu = s.Points.CountU; var nv = s.Points.CountV;
         var points = new ControlPoint[nu, nv]; var min = double.PositiveInfinity; var max = double.NegativeInfinity;
         for (var i = 0; i < nu; i++) for (var j = 0; j < nv; j++)
         {
             var p = s.Points.GetControlPoint(i, j); points[i, j] = p;
-            if (!double.IsFinite(p.Weight) || p.Weight <= 0) throw new SectionFailure("D: nonpositive rational weight.");
+            if (!double.IsFinite(p.Weight) || p.Weight <= 0) throw new SectionFailure("D: nonpositive rational weight.", reusable: true);
             min = Math.Min(min, p.Location.Z); max = Math.Max(max, p.Location.Z);
         }
         var fuzz = 128 * 2.2204460492503131e-16 * Math.Max(1, Math.Max(Math.Abs(min), Math.Abs(max)));
@@ -231,8 +231,8 @@ internal static class StableSectionCertificate
         // NURBS faces preserve the Bezier span's parameterization identically.
         // Prove the entire parameter rectangle exterior, never just its samples.
         if (face.UnderlyingSurface() is NurbsSurface && ExteriorRectangle(face, uDomain, vDomain)) return;
-        if (depth >= 16) throw new SectionFailure("D: transversality cannot be bounded away from tangency.");
-        if (!patch.Split(depth % 2, .5, out var first, out var second)) throw new SectionFailure("D: Bezier subdivision failed.");
+        if (depth >= 16) throw new SectionFailure("D: transversality cannot be bounded away from tangency.", reusable: true);
+        if (!patch.Split(depth % 2, .5, out var first, out var second)) throw new SectionFailure("D: Bezier subdivision failed.", reusable: false);
         using (first) using (second)
         {
             Bound(first, slab, depth + 1, ref budget, ref slope, face,

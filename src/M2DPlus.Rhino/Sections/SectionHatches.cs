@@ -35,7 +35,7 @@ public static class SectionHatches
             if (hatch is not null) hatch.BasePoint = (patternPlane ?? plane).PointAt(style.PatternOrigin.X, style.PatternOrigin.Y);
         }
         finally { foreach (var curve in curves) curve.Dispose(); }
-        if (hatch is null || !hatch.IsValid) { hatch?.Dispose(); throw new SectionFailure("Hatch construction failed."); }
+        if (hatch is null || !hatch.IsValid) { hatch?.Dispose(); throw new SectionFailure("Hatch construction failed.", reusable: false); }
         // A compute hatch has a placeholder index. Definition-by-value travels in SectionRegion.Style.
         return hatch;
     }

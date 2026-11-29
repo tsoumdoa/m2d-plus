@@ -50,7 +50,7 @@ internal static class SectionPreparation
         var toWorld = Transform.Translation(origin.X, origin.Y, origin.Z);
         var local = SectionCoordinates.LocalRequest(request, origin);
         var plane = local.Plane;
-        if (!input.Transform(toLocal)) throw new SectionFailure("Cannot translate refused section marker.");
+        if (!input.Transform(toLocal)) throw new SectionFailure("Cannot translate refused section marker.", reusable: false);
         var markers = new List<Curve>();
         try
         {
@@ -79,7 +79,7 @@ internal static class SectionPreparation
                 token.ThrowIfCancellationRequested();
             }
             catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
-            { foreach (var curve in markers) curve.Dispose(); markers.Clear(); }
+            { ReuseScope.Failed(); foreach (var curve in markers) curve.Dispose(); markers.Clear(); }
             bool footprint = markers.Count == 0;
             if (footprint)
             {
@@ -107,7 +107,7 @@ internal static class SectionPreparation
                     try
                     {
                         token.ThrowIfCancellationRequested();
-                        if (!part.Transform(toWorld)) throw new SectionFailure("Cannot restore refused section marker.");
+                        if (!part.Transform(toWorld)) throw new SectionFailure("Cannot restore refused section marker.", reusable: false);
                         result.Pieces.Add(new(part,source,LineClass.Unresolved));
                     }
                     catch { part.Dispose(); throw; }
@@ -130,7 +130,7 @@ internal static class SectionPreparation
                         try
                         {
                             token.ThrowIfCancellationRequested();
-                            if (!part.Transform(toWorld)) throw new SectionFailure("Cannot restore refused footprint marker.");
+                            if (!part.Transform(toWorld)) throw new SectionFailure("Cannot restore refused footprint marker.", reusable: false);
                             result.Pieces.Add(new(part,source,LineClass.Unresolved));
                         }
                         catch { part.Dispose();throw; }

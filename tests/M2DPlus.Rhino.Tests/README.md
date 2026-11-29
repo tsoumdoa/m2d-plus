@@ -152,3 +152,10 @@ worker latching. `RhinoHost` fails any action whose static gate has failed. The 
 `WorkerTests.OrphanedSectionGateFailsViewAndRetiresWorkerBeforeRequestDeadline`
 abandons only its own contained worker's gate and confirms bounded failure and
 process death. See [the cause and verification](../../docs/design/section-gate-leak.md).
+
+`--filter FullyQualifiedName~PerViewReuseTests` exercises previous-completed-set
+reuse, including single-thread piece/region archive and locus parity, style repair,
+Raster transient fallback, duplicate slots, cancellation/Clear/presentation races,
+worker crash/retry and realization reuse across host/worker routes. Run in Debug
+and Release on both hosting runtimes. These tests own at most one worker plus
+their host; no owner models are needed. See [the reuse design](../../docs/design/cross-edit-reuse.md#3a--per-view-results-implemented).

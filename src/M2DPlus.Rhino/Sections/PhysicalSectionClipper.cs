@@ -29,7 +29,7 @@ public static class PhysicalSectionClipper
         }
         try
         {
-            if (source.Geometry is Mesh { IsClosed: false }) throw new SectionFailure("Open mesh visibility trim/cap is unsupported; do not use it as a closed occluder.");
+            if (source.Geometry is Mesh { IsClosed: false }) throw new SectionFailure("Open mesh visibility trim/cap is unsupported; do not use it as a closed occluder.", reusable: true);
             var components = shared.Components(); // Borrowed: shared with the region pass.
             {
                 for (var index = 0; index < components.Count; index++)
@@ -81,7 +81,7 @@ public static class PhysicalSectionClipper
                                     if (recoveredEdges && !result.Diagnostics.Any(d => d.Message.StartsWith(RecoveredEdges, StringComparison.Ordinal)))
                                         result.Diagnostics.Add(new(source.Id, SectionStatus.Crossing, $"{RecoveredEdges}; native line confidence requires a separate proof."));
                                     if (edges.FirstOrDefault(e => e.Origin == EdgeOrigin.None) is { } missing)
-                                        throw new SectionFailure($"Unattributed visibility trim edge; source quarantined. start={missing.Curve.PointAtStart}; end={missing.Curve.PointAtEnd}; length={missing.Curve.GetLength():R}.");
+                                        throw new SectionFailure($"Unattributed visibility trim edge; source quarantined. start={missing.Curve.PointAtStart}; end={missing.Curve.PointAtEnd}; length={missing.Curve.GetLength():R}.", reusable: true);
                                     result.Pieces.Add(new(source.Id, piece, edges));
                                     current.Remove(piece); // Ownership transferred to result.
                                 }
@@ -95,7 +95,10 @@ public static class PhysicalSectionClipper
             }
         }
         catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
-        { result.Diagnostics.Add(new(source.Id, SectionStatus.Unsupported, ex.Message)); }
+        {
+            Services.ReuseScope.Caught(ex);
+            result.Diagnostics.Add(new(source.Id, SectionStatus.Unsupported, ex.Message));
+        }
         // A partially prepared source must never be used as complete occlusion.
         if (!result.Succeeded)
         {
@@ -153,7 +156,7 @@ public static class PhysicalSectionClipper
         var result = new List<Brep>();
         try
         {
-            if (pieces.Length == 0) throw new SectionFailure("Certified crossing produced no trimmed geometry.");
+            if (pieces.Length == 0) throw new SectionFailure("Certified crossing produced no trimmed geometry.", reusable: false);
             var retainedPieces = new List<Brep>();
             if (source.IsSolid)
             {
@@ -169,22 +172,28 @@ public static class PhysicalSectionClipper
                 finally { foreach (var loop in loops) loop.Dispose(); }
             }
             else retainedPieces.AddRange(pieces.Select(p => p.DuplicateBrep()));
-            if (retainedPieces.Count == 0) throw new SectionFailure("Trim/cap join failed.");
             foreach (var retained in retainedPieces) result.Add(retained);
+            VerifyRetained(result, source.IsSolid);
             foreach (var retained in result)
             {
-                if (!retained.IsValid || source.IsSolid && !retained.IsSolid)
-                    throw new SectionFailure("Trim/cap failed; uncut geometry is never substituted.");
                 if (retained.IsSolid && retained.SolidOrientation == BrepSolidOrientation.Inward) retained.Flip();
                 var bounds = retained.GetBoundingBox(Transform.PlaneToPlane(request.Plane, Plane.WorldXY));
                 if (bounds.Max.Z > request.Tolerance || bounds.Min.Z >= -Roundoff(source) ||
                     source.IsSolid && Math.Abs(retained.GetVolume()) <= request.Tolerance * request.Tolerance * request.Tolerance)
-                    throw new SectionFailure("Degenerate or wrong-side trim/cap result.");
+                    throw new SectionFailure("Degenerate or wrong-side trim/cap result.", reusable: true);
             }
             return result;
         }
         catch { foreach (var piece in result) piece.Dispose(); throw; }
         finally { foreach (var piece in pieces) piece.Dispose(); }
+    }
+
+    internal static void VerifyRetained(IReadOnlyList<Brep> completed, bool sourceIsSolid)
+    {
+        if (completed.Count == 0) throw new SectionFailure("Trim/cap join failed.", reusable: false);
+        foreach (var retained in completed)
+            if (!retained.IsValid || sourceIsSolid && !retained.IsSolid)
+                throw new SectionFailure("Trim/cap failed; uncut geometry is never substituted.", reusable: true);
     }
 
     // Rhino 8.36's infinite-plane Trim returns no pieces for valid curved RHS sweeps.
@@ -207,7 +216,7 @@ public static class PhysicalSectionClipper
                 var box = piece.GetBoundingBox(Transform.PlaneToPlane(request.Plane, Plane.WorldXY));
                 if (box.Max.Z <= request.Tolerance && box.Min.Z < -request.Tolerance) kept.Add(piece);
                 else if (!(box.Min.Z >= -request.Tolerance && box.Max.Z > request.Tolerance))
-                    throw new SectionFailure("Split halfspace has an ambiguous or straddling piece.");
+                    throw new SectionFailure("Split halfspace has an ambiguous or straddling piece.", reusable: true);
             }
             return kept.ToArray();
         }

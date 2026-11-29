@@ -108,7 +108,7 @@ public sealed class CutOnlyTests(RhinoHost host)
         using var pool = new DrawingWorkerPool(new()
         {
             Count = 1, Directory = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
-                "../../../../../src/M2DPlus.Worker/bin/Debug/net" + Environment.Version.Major + ".0-windows"))
+                "../../../../../src/M2DPlus.Worker/bin", new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name, "net" + Environment.Version.Major + ".0-windows"))
         });
         using var worker = pool.SolveAsync(scene.Value, Identity(scene.Value), [view, View(true, "Top")], new(), default).GetAwaiter().GetResult();
         OnlySections(worker.Views[0]);

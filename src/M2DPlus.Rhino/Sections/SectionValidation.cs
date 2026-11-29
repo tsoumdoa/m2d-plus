@@ -16,10 +16,10 @@ internal sealed record SectionValidation(Plane Near, Plane? Far, double Margin)
     {
         var near = Near;
         var far = Far;
-        if (!near.Transform(transform)) throw new SectionFailure("Cannot transform section validation plane.");
+        if (!near.Transform(transform)) throw new SectionFailure("Cannot transform section validation plane.", reusable: false);
         if (far is { } plane)
         {
-            if (!plane.Transform(transform)) throw new SectionFailure("Cannot transform section validation plane.");
+            if (!plane.Transform(transform)) throw new SectionFailure("Cannot transform section validation plane.", reusable: false);
             far = plane;
         }
         // All callers use rigid transforms: canonical geometry is already scaled

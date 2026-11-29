@@ -45,7 +45,7 @@ internal sealed class MeshViewCrop : IDisposable
                 Mesh? reduced;
                 // A failed reduction is local: draw that mesh whole, as before.
                 try { reduced = Reduce(mesh, transform, rectangle, tolerance, token); }
-                catch (Exception ex) when (ex is not OperationCanceledException) { reduced = null; }
+                catch (Exception ex) when (ex is not OperationCanceledException) { ReuseScope.Failed(); reduced = null; }
                 if (reduced is null) { result.Add(source); continue; }
                 _owned.Add(reduced);
                 DroppedFaces += mesh.Faces.Count - reduced.Faces.Count;

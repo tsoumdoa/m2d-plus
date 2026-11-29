@@ -69,7 +69,7 @@ internal static class HldProjection
                 flat = null; depth = null; output.NativeFragments++;
             }
             catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException)
-            { Drop(output, "Native segment dropped: " + ex.Message); }
+            { output.Reuse = DrawingReuse.NonReusable; Drop(output, "Native segment dropped: " + ex.Message); }
             finally { flat?.Dispose(); depth?.Dispose(); }
         }
         output.NativeEdges = output.CurvedCandidateEdges = parents.Count;
@@ -92,7 +92,7 @@ internal static class HldProjection
         token.ThrowIfCancellationRequested();
         try { if (add(input)) return true; }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException)
-        { output._diagnostics.Add($"{SkippedSource}{input.Source.Identity}; {ex.Message}"); output.RoutingInvalid++; return false; }
+        { output.Reuse = DrawingReuse.NonReusable; output._diagnostics.Add($"{SkippedSource}{input.Source.Identity}; {ex.Message}"); output.RoutingInvalid++; return false; }
         output._diagnostics.Add($"{SkippedSource}{input.Source.Identity}; AddGeometry rejected the source; other sources continue.");
         output.RoutingInvalid++; return false;
     }
@@ -114,7 +114,7 @@ internal static class HldProjection
             return new(kind, input, position, position.IsValid ? null : $"{input.Source.Identity}: invalid native point suppressed.");
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException)
-        { return new(HiddenLineDrawingPoint.Visibility.Unset, null, Point3d.Unset, "Native point suppressed: " + ex.Message); }
+        { ReuseScope.Failed(); return new(HiddenLineDrawingPoint.Visibility.Unset, null, Point3d.Unset, "Native point suppressed: " + ex.Message); }
     }
 
     /// <summary>Consumes the detached world curve on every path. Unset never spreads to neighbouring records.</summary>
@@ -128,7 +128,7 @@ internal static class HldProjection
             output.Pieces.Add(new(flat, input.Source, LineClass.Unresolved, world) { FarCandidate = input.Far });
             flat = null; transferred = true; return true;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException) { return false; }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException) { output.Reuse = DrawingReuse.NonReusable; return false; }
         finally { flat?.Dispose(); if (!transferred) world.Dispose(); }
     }
     private static void Drop(ViewDrawing output, string diagnostic) { output.RoutingInvalid++; output._diagnostics.Add(diagnostic); }
@@ -138,6 +138,7 @@ internal static class HldProjection
         inverse = Transform.Unset;
         if (drawing is not null && drawing.WorldToHiddenLine.TryGetInverse(out inverse)) return true;
         output.RoutingQuarantine = true;
+        output.Reuse = DrawingReuse.NonReusable;
         Drop(output, "HLD solve failed: null drawing or unavailable frame; projection quarantined.");
         ApplyFailure(output, true, [], output.Tolerance, default);
         return false;
@@ -147,6 +148,7 @@ internal static class HldProjection
     internal static void ApplyFailure(ViewDrawing output, bool quarantine, IReadOnlyList<BoundingBox> failedClips,
         double tolerance, CancellationToken token)
     {
+        if (quarantine) output.Reuse = DrawingReuse.NonReusable;
         foreach (var piece in output.Pieces.ToArray())
         {
             token.ThrowIfCancellationRequested();

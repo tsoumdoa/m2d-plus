@@ -35,13 +35,13 @@ internal static class PipeProjection
         if (reason is not null) return new(reason, sources);
         try { return PipeBoxDepth.Admit(sources, view, view.Settings?.Tolerance ?? scene.Tolerance, token); }
         catch (OperationCanceledException) { throw; }
-        catch (Exception error) { return new("box depth admission failed: " + error.Message, sources); }
+        catch (Exception error) { ReuseScope.Failed(); return new("box depth admission failed: " + error.Message, sources); }
     }
 
     internal static ViewDrawing Solve(PreparedScene scene, IReadOnlyList<PreparedLeaf> sources, ViewRequest view,
         CancellationToken token, double tolerance)
     {
-        var result = new ViewDrawing { Name = view.Name, Settings = view.Settings, Tolerance = tolerance,
+        var result = new ViewDrawing { Reuse = DrawingReuse.Reusable, Name = view.Name, Settings = view.Settings, Tolerance = tolerance,
             Frame = view.Resolve(scene.Bounds, tolerance) };
         var strokes = new List<PipeGeometry.Stroke>();
         var dots = new List<PipeGeometry.Dot>();
@@ -107,10 +107,10 @@ internal static class PipeProjection
             result.Seconds = timer.Elapsed.TotalSeconds;
             return result;
         }
-        catch (OperationCanceledException) { result.Dispose(); throw; }
+        catch (OperationCanceledException) { result.Reuse = DrawingReuse.NonReusable; result.Dispose(); throw; }
         catch (Exception error)
         {
-            result.Dispose(); result.Error = "pipes engine: " + error.Message;
+            result.Reuse = DrawingReuse.NonReusable; result.Dispose(); result.Error = "pipes engine: " + error.Message;
             result.Report = new("pipes (experimental)", 0, 0, scene.Unsupported, scene.Conversions, false,
                 "Experimental surface classifier failed; no projection published");
             result.Seconds = timer.Elapsed.TotalSeconds;

@@ -62,9 +62,9 @@ public sealed class DrawingWorkerPool : IDisposable
                 try{resident+=slot.Client?.ResidentBytes??0;retained|=slot.Client is not null;}finally{slot.Gate.Release();}
             }
             memory=memory with{AvailableBytes=Math.Min(memory.PhysicalBytes,checked(memory.AvailableBytes+resident))};
-            long extra=views.Any(v=>v.Settings?.Visibility==VisibilityMode.Raster && v.Settings.CutOnly==false) ? RasterPolicy.WorkerExtra(cost) : 0;
+            long extra=settings.AdmissionRaster || views.Any(v=>v.Settings?.Visibility==VisibilityMode.Raster && v.Settings.CutOnly==false) ? RasterPolicy.WorkerExtra(cost) : 0;
             var admittedWorkers=Math.Min(_options.Count,_options.CurrentHldWorkerLimit);
-            var plan=WorkerMemoryPolicy.Size(cost,views.Count,admittedWorkers,memory,_options.MemoryBytes,extra);
+            var plan=WorkerMemoryPolicy.Size(cost,Math.Max(views.Count,settings.AdmissionViewCount),admittedWorkers,memory,_options.MemoryBytes,extra);
             if(plan.Count==0 && retained)
             {
                 // Working-set credit cannot restore paged-out private commit. Reap only our idle clients,
@@ -72,7 +72,7 @@ public sealed class DrawingWorkerPool : IDisposable
                 await CloseAll().ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 memory=_options.ReadMemory();
-                plan=WorkerMemoryPolicy.Size(cost,views.Count,admittedWorkers,memory,_options.MemoryBytes,extra);
+                plan=WorkerMemoryPolicy.Size(cost,Math.Max(views.Count,settings.AdmissionViewCount),admittedWorkers,memory,_options.MemoryBytes,extra);
             }
             // A Raster solve may genuinely need a larger cap. Keep that owned cap
             // for a following HLD batch when the same worker count still fits;
@@ -83,7 +83,7 @@ public sealed class DrawingWorkerPool : IDisposable
                 var caps=_slots.Take(plan.Count).Select(s=>s.Client?.MemoryCapBytes).Distinct().ToArray();
                 if(caps is [long retainedCap] && retainedCap>plan.CapBytes)
                 {
-                    var reuse=WorkerMemoryPolicy.Size(cost,views.Count,admittedWorkers,memory,retainedCap,extra);
+                    var reuse=WorkerMemoryPolicy.Size(cost,Math.Max(views.Count,settings.AdmissionViewCount),admittedWorkers,memory,retainedCap,extra);
                     if(reuse.Count==plan.Count)plan=reuse;
                 }
             }
@@ -112,7 +112,7 @@ public sealed class DrawingWorkerPool : IDisposable
             // must not strand work that a ready sibling could take from the queue.
             while(!pending.IsEmpty)
             {
-                var active=_slots.Take(plan.Count).Where(s=>!unavailable.ContainsKey(s)).ToArray();
+                var active=_slots.Take(Math.Min(plan.Count, views.Count)).Where(s=>!unavailable.ContainsKey(s)).ToArray();
                 if(active.Length==0)break;
                 await Task.WhenAll(active.Select(RunShard)).ConfigureAwait(false);
             }
@@ -294,21 +294,23 @@ public sealed class DrawingWorkerPool : IDisposable
 public static class DrawingExecution
 {
     internal static async Task<DrawingBatch> SolveBorrowedAsync(PreparedScene scene,RequestIdentity identity,IReadOnlyList<ViewRequest> views,
-        NativeSettings settings,CancellationToken token,IProgress<JobProgress>? progress,DrawingWorkerPool? workers=null)
+        NativeSettings settings,CancellationToken token,IProgress<JobProgress>? progress,DrawingWorkerPool? workers=null,IReadOnlyList<ViewRequest>? fullRequest=null)
     {
+        fullRequest ??= views;
+        settings = settings with { AdmissionViewCount = fullRequest.Count, AdmissionRaster = fullRequest.Any(v => v.Settings is { Visibility: VisibilityMode.Raster, CutOnly: false }) };
         if(!HostPlatform.IsolatedWorkers)return await SolveInProcessOnlyAsync(scene,identity,views,settings,token,progress).ConfigureAwait(false);
         var pool=workers??DrawingWorkerPool.Shared;
-        var rasterExtra=views.Any(v=>v.Settings?.Visibility==VisibilityMode.Raster && v.Settings.CutOnly==false) ? RasterPolicy.MinimumReservation(scene.Cost) : 0;
-        var hldAdmitted=scene.Cost.Admitted(views.Count,settings.Scheduler.BudgetBytes);
-        var admitted=hldAdmitted && scene.Cost.Estimate(views.Count)+rasterExtra<=settings.Scheduler.BudgetBytes;
-        if((views.Count>1 || !admitted) && pool.Installed)
+        var rasterExtra=settings.AdmissionRaster ? RasterPolicy.MinimumReservation(scene.Cost) : 0;
+        var hldAdmitted=scene.Cost.Admitted(fullRequest.Count,settings.Scheduler.BudgetBytes);
+        var admitted=hldAdmitted && scene.Cost.Estimate(fullRequest.Count)+rasterExtra<=settings.Scheduler.BudgetBytes;
+        if((fullRequest.Count>1 || !admitted) && pool.Installed)
         {
             try{return await pool.SolveAsync(scene,identity,views,settings,token,progress).ConfigureAwait(false);}
             catch(WorkerUnavailableException ex)
             {
                 if(!hldAdmitted)throw new InvalidOperationException(SceneCost.Refusal+"; "+ex.Message,ex);
                 var fallback=await NativeDrawing.SolveBorrowedAsync(scene,identity,views,settings,token,progress).ConfigureAwait(false);
-                foreach(var view in fallback.Views)view._diagnostics.Add(ex.Message);return fallback;
+                foreach(var view in fallback.Views){view.Reuse=DrawingReuse.NonReusable;view._diagnostics.Add(ex.Message);}return fallback;
             }
         }
         // A light scene may safely fall back as a whole to HLD: Raster's runtime admission
@@ -321,14 +323,21 @@ public static class DrawingExecution
     internal static async Task<DrawingBatch> SolveInProcessOnlyAsync(PreparedScene scene,RequestIdentity identity,IReadOnlyList<ViewRequest> views,
         NativeSettings settings,CancellationToken token,IProgress<JobProgress>? progress,Func<MachineMemory>? readMemory=null)
     {
-        views=views.ToArray();var count=views.Count;
-        var read=readMemory??HostPlatform.SafeMemory;
-        var memory=read();
+        views=views.ToArray();var count=Math.Max(views.Count,settings.AdmissionViewCount);
+        var probe=readMemory??HostPlatform.SafeMemory;
+        MachineMemory read() => probe();
+        MachineMemory memory = default;
+        string? CurrentRefusal()
+        {
+            memory = read();
+            var refusal = InProcessPolicy.Refusal(scene.Cost, count, memory);
+            return refusal;
+        }
         // Refuse at once without queueing, then again with live memory once the native slot is held.
-        if(InProcessPolicy.Refusal(scene.Cost,count,memory) is {} refusal)throw new InvalidOperationException(refusal);
-        settings=settings with{AdmitInSlot=()=>{memory=read();return InProcessPolicy.Refusal(scene.Cost,count,memory);}};
+        if(CurrentRefusal() is {} refusal)throw new InvalidOperationException(refusal);
+        settings=settings with{AdmitInSlot=CurrentRefusal};
         var batch=await NativeDrawing.SolveBorrowedAsync(scene,identity,views,settings,token,progress).ConfigureAwait(false);
-        var disclosure=InProcessPolicy.Disclosure(scene.Cost,views.Count,memory);
+        var disclosure=InProcessPolicy.Disclosure(scene.Cost,count,memory);
         foreach(var view in batch.Views)view._diagnostics.Add(disclosure);
         return batch;
     }

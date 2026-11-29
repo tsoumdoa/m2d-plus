@@ -7,87 +7,90 @@ using Rhino.Geometry.Intersect;
 
 namespace M2DPlus.Rhino.Services;
 
-/// <summary>One retained visibility result. Leases protect presentation from concurrent clear/removal.</summary>
+/// <summary>Previous-completed-set reuse per component, sharing a process-wide retention budget.</summary>
 public sealed class DrawingCache : IDisposable
 {
     private readonly SemaphoreSlim _solve = new(1);
-    private readonly object _sync = new();
-    private string? _key;
-    private LeaseEntry<DrawingBatch>? _entry;
-    private long _generation;
-    public void Clear() { lock (_sync) { _generation++; _entry?.Dispose(); _entry = null; _key = null; } }
-    public void Dispose() => Clear();
+    private readonly CompletedSetCache<ViewDrawing> _cache;
+    public DrawingCache() : this(DrawingMemory.Budget) { }
+    internal DrawingCache(CompletedSetBudget<ViewDrawing> budget) => _cache = new(budget);
+    internal int LastMissCount { get; private set; }
+    internal DrawingWorkerPool? Workers { get; init; }
+    public void Clear() => _cache.Clear();
+    public void Dispose() => _cache.Dispose();
 
     public Task<DrawingBatch> SolveAsync(LeaseEntry<PreparedScene>.Lease scene, RequestIdentity identity,
         IReadOnlyList<ViewRequest> views, NativeSettings settings, IReadOnlyList<Plane> targets,
         CancellationToken token, IProgress<JobProgress>? progress = null, IReadOnlyList<Plane>? sources = null)
     {
         var requests = views.ToArray(); var planes = targets.ToArray(); var sourcePlanes = sources?.ToArray();
-        // Cache hits can still rebuild section fills/merge; keep that work off the UI thread too.
-        return Task.Run(() => SolveOwnedAsync(scene, identity, requests, settings, planes, token, progress, sourcePlanes));
+        var epoch = _cache.Epoch;
+        return Task.Run(() => SolveOwnedAsync(scene, identity, requests, settings, planes, token, progress, sourcePlanes, epoch));
     }
 
     private async Task<DrawingBatch> SolveOwnedAsync(LeaseEntry<PreparedScene>.Lease scene, RequestIdentity identity,
         IReadOnlyList<ViewRequest> views, NativeSettings settings, IReadOnlyList<Plane> targets,
-        CancellationToken token, IProgress<JobProgress>? progress = null, IReadOnlyList<Plane>? sources = null)
+        CancellationToken token, IProgress<JobProgress>? progress, IReadOnlyList<Plane>? sources, long epoch)
     {
-        // Own the incoming scene even if cancellation occurs while waiting for another native solve.
         using (scene)
         {
             await _solve.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                // Kind participates in trial admission: identical cut frames can
-                // route differently when authored as Box versus Rectangle/Plane.
-                var key = WorkerCodec.Fingerprint() + "/" + HldProjection.Policy + "/" + scene.Value.VisibilityRevision + "/cull=" + settings.CullSources + "/" + string.Join("|", views.Select(v => (v with { Cut = v.Cut is { } cut ? cut with { SectionerStyle = null } : null }).Revision + "/" + v.Kind + "/" + v.Settings?.VisibilityKey()));
-                if (views.Any(v => v.Settings?.Visibility == VisibilityMode.Raster))
-                    key += "/raster-units=" + scene.Value.MillimetresPerUnit.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
-                if (views.Any(v => v.Cut is not null)) key += "/" + SectionValidation.Policy;
-                LeaseEntry<DrawingBatch>.Lease? lease;
-                long generation;
-                lock (_sync) { generation = _generation; lease = key == _key ? _entry?.Acquire() : null; }
-                if (lease is null)
+                var keys = views.Select(v => ViewReuseKey.Create(scene.Value, v, settings)).ToArray();
+                using var raw = _cache.Begin(keys, epoch);
+                var misses = Enumerable.Range(0, views.Count).Where(i => !raw.IsHit(i)).ToArray();
+                LastMissCount = misses.Length;
+                if (misses.Length != 0)
                 {
-                    // The supplied scene lease stays alive throughout native work.
-                    // Preserve requested HLD flags.
-                    var solveViews = views;
-                    var raw = await DrawingExecution.SolveBorrowedAsync(scene.Value, identity, solveViews, settings, token, progress).ConfigureAwait(false);
-                    var owner = new LeaseEntry<DrawingBatch>(raw); lease = owner.Acquire();
-                    lock (_sync)
-                    {
-                        // Authored view errors are stable under this key; execution failures must retry.
-                        if (generation == _generation && raw.Complete &&
-                            raw.Views.Select((v, i) => !v.Report.Quarantined && (v.Error is null || views[i].Error is not null)).All(reusable => reusable))
-                        { _entry?.Dispose(); _entry = owner; _key = key; }
-                        else owner.Dispose();
-                    }
-                }
-                using (lease)
-                {
+                    // Route/admission see the full request, including experimental engines. Advisory reclamation
+                    // precedes fresh native admission; pinned latest sets cannot be discarded by memory pressure.
+                    DrawingMemory.Budget.EvictAll();
+                    using var fresh = await DrawingExecution.SolveBorrowedAsync(scene.Value, identity,
+                        misses.Select(i => views[i]).ToArray(), settings, token, progress, Workers, views).ConfigureAwait(false);
                     token.ThrowIfCancellationRequested();
-                    progress?.Report(new(JobPhase.Output, 0, 0));
-                    return DrawingPresentation.ApplySnapshot(lease.Value, identity, views, targets, scene.Value.SourceMetadata, sources);
+                    var bytes = fresh.Views.Select(DrawingMemory.Estimate).ToArray();
+                    fresh.TransferTo(raw, misses, bytes);
                 }
+                token.ThrowIfCancellationRequested();
+                progress?.Report(new(JobPhase.Output, 0, 0));
+                var values = Enumerable.Range(0, views.Count).Select(i => raw[i]).ToArray();
+                if (values.Sum(DrawingMemory.Estimate) > HostPlatform.SafeMemory().AvailableBytes)
+                    DrawingMemory.Budget.EvictAll(); // Advisory only: presentation must not introduce a new admission failure.
+                DrawingBatch? presented = null;
+                try
+                {
+                    presented = DrawingPresentation.ApplySnapshot(values, identity, views, targets, scene.Value.SourceMetadata, sources,
+                        Enumerable.Range(0, views.Count).Select(raw.IsHit).ToArray());
+                    token.ThrowIfCancellationRequested();
+                    raw.Commit(v => v.Reuse == DrawingReuse.Reusable, token);
+                    return presented;
+                }
+                catch { presented?.Dispose(); throw; }
             }
             finally { _solve.Release(); }
         }
     }
 }
-
 public static class DrawingPresentation
 {
+    private static bool ExecutionDiagnostic(string text) => new[] { "Worker", "Admission:", "Compute:", "Raster threading:", "Section work:", "In-process", "Route:" }.Any(p => text.StartsWith(p, StringComparison.Ordinal));
     public static Plane3 Plain(Plane p) => new(new(p.OriginX, p.OriginY, p.OriginZ),
         new(p.XAxis.X, p.XAxis.Y, p.XAxis.Z), new(p.YAxis.X, p.YAxis.Y, p.YAxis.Z));
     public static Plane RhinoPlane(Plane3 p) => new(new Point3d(p.Origin.X, p.Origin.Y, p.Origin.Z),
         new Vector3d(p.X.X, p.X.Y, p.X.Z), new Vector3d(p.Y.X, p.Y.Y, p.Y.Z));
 
     public static DrawingBatch Apply(DrawingBatch raw, RequestIdentity identity, IReadOnlyList<ViewRequest> views, IReadOnlyList<Plane> targets, IReadOnlyList<Plane>? sources = null)
-        => ApplySnapshot(raw, identity, views, targets, null, sources);
+        => ApplySnapshot(raw.Views, identity, views, targets, null, sources);
 
     internal static DrawingBatch ApplySnapshot(DrawingBatch raw, RequestIdentity identity, IReadOnlyList<ViewRequest> views, IReadOnlyList<Plane> targets,
         IReadOnlyDictionary<string, SourceSection>? metadata, IReadOnlyList<Plane>? sources = null)
+        => ApplySnapshot(raw.Views, identity, views, targets, metadata, sources);
+
+    internal static DrawingBatch ApplySnapshot(IReadOnlyList<ViewDrawing> raw, RequestIdentity identity, IReadOnlyList<ViewRequest> views, IReadOnlyList<Plane> targets,
+        IReadOnlyDictionary<string, SourceSection>? metadata, IReadOnlyList<Plane>? sources = null, IReadOnlyList<bool>? reused = null)
     {
-        var placements = raw.Views.Select((v, i) =>
+        var placements = raw.Select((v, i) =>
         {
             var frame = v.Frame.IsValid ? v.Frame : new Rectangle3d(Plane.WorldXY, 1, 1);
             var plane = frame.Plane;
@@ -101,14 +104,16 @@ public static class DrawingPresentation
         var results = new List<ViewDrawing>();
         try
         {
-            for (var i = 0; i < raw.Views.Count; i++)
+            for (var i = 0; i < raw.Count; i++)
             {
-                var original = raw.Views[i]; var settings = views[i].Settings;
+                using var presentationReuse = new ReuseScope();
+                var original = raw[i]; var settings = views[i].Settings;
                 var target = plan.Views[i]; var transform = Transform.PlaneToPlane(RhinoPlane(target.Transform.Source), RhinoPlane(target.Transform.Target));
-                var result = new ViewDrawing { Name = original.Name, Error = original.Error, Frame = original.Frame,
+                var reusedView = reused?[i] == true;
+                var result = new ViewDrawing { Name = views[i].Name, Error = original.Error, Frame = original.Frame, Reuse = original.Reuse, Reused = reusedView, Realization = original.Realization,
                     RasterRan = original.RasterRan, RasterPixel = original.RasterPixel, RasterTriangles = original.RasterTriangles,
                     RasterCandidates = original.RasterCandidates, RasterEstimatedBytes = original.RasterEstimatedBytes,
-                    Report = original.Report, Settings = settings, Seconds = original.Seconds, Tolerance = original.Tolerance,
+                    Report = original.Report, Settings = settings, Seconds = reusedView ? 0 : original.Seconds, Tolerance = original.Tolerance,
                     NativeEdges = original.NativeEdges, NativeCalls = original.NativeCalls,
                     FastNativeSources = original.FastNativeSources,
                     CurvedCandidateEdges = original.CurvedCandidateEdges, NativeFragments = original.NativeFragments,
@@ -117,9 +122,10 @@ public static class DrawingPresentation
                     ToleranceDroppedPieces = original.ToleranceDroppedPieces, SubToleranceSourceEdges = original.SubToleranceSourceEdges,
                     SubToleranceBoundsGaps = original.SubToleranceBoundsGaps,
                     UncertainSectionComponents = original.UncertainSectionComponents };
-                result.Phases.Include(original.Phases);
+                if (!reusedView) result.Phases.Include(original.Phases);
                 using var phase = result.Phases.Start("Beyond/fade splitting");
-                results.Add(result); result._diagnostics.AddRange(original.Diagnostics.Where(d => metadata is null || !d.StartsWith("Style ", StringComparison.Ordinal)));
+                results.Add(result); result._diagnostics.AddRange(original.Diagnostics.Where(d => (metadata is null || !d.StartsWith("Style ", StringComparison.Ordinal)) && (!reusedView || !ExecutionDiagnostic(d))));
+                if (reusedView) result._diagnostics.Add($"Reused visibility from the previous completed set ({original.Realization}); engine counters describe the retained realization. Current work is presentation only.");
                 var frame = original.Frame; frame.Transform(transform); result.Frame = frame;
                 if (settings is not null) result._diagnostics.Add(settings.Describe());
                 if (plan.Remark is { } remark) result._diagnostics.Add(remark);
@@ -183,6 +189,7 @@ public static class DrawingPresentation
 
                     void Add(GeometryBase part, GeometryBase depths)
                     {
+                        GeometryBase? ownedDepth = null;
                         try
                         {
                             var box = depths.GetBoundingBox(Transform.PlaneToPlane(original.Frame.Plane, Plane.WorldXY));
@@ -192,10 +199,12 @@ public static class DrawingPresentation
                             if (part is Curve && kind == LineClass.Visible && range?.Classify(representative, false) == RangeClassification.Beyond) kind = LineClass.Beyond;
                             if (minVisible > 0) Note(result.Pieces.Count, part, kind, item.SourceIdentity);
                             if (!part.Transform(transform)) throw new InvalidOperationException("Placement failed.");
-                            result.Pieces.Add(new(part, new PreparedLeaf(item.SourceIdentity, item.SourcePath, part) { Section = metadata?.GetValueOrDefault(item.SourceIdentity) ?? item.Source, SourceItem = item.SourceItem }, kind, depths.Duplicate())
+                            ownedDepth = depths.Duplicate();
+                            result.Pieces.Add(new(part, new PreparedLeaf(item.SourceIdentity, item.SourcePath, part) { Section = metadata?.GetValueOrDefault(item.SourceIdentity) ?? item.Source, SourceItem = item.SourceItem }, kind, ownedDepth)
                             { Profile = item.Profile, Depths = span, Intensity = range?.Intensity(span, kind) ?? 1 });
+                            ownedDepth = null;
                         }
-                        catch { part.Dispose(); throw; }
+                        catch { part.Dispose(); ownedDepth?.Dispose(); throw; }
                     }
                 }
                 if (droppedUnresolved != 0) result.Report = original.Report with { UncertainCount = original.Report.UncertainCount - droppedUnresolved };
@@ -252,10 +261,17 @@ public static class DrawingPresentation
                         result.UncertainSectionComponents++;
                         continue;
                     }
-                    var loops = region.Loops.Select(l => new SectionLoop(Move(l.Curve), l.IsHole,
-                        l.Edges.Select(e => new SectionEdge(Move(e.Curve), e.Origin)).ToArray())).ToArray();
-                    var hatch = (Hatch?)region.Hatch?.Duplicate(); hatch?.Transform(transform);
-                    result.Regions.Add(new(region with { Loops = loops, Hatch = hatch }, (int[])entry.SourcePath.Clone()) { Source = metadata?.GetValueOrDefault(entry.Region.SourceIds[0]) ?? entry.Source, SourceItem = entry.SourceItem });
+                    SectionRegion? copy = SectionCoordinates.CopyRegion(region, transform);
+                    Hatch? hatch = null;
+                    try
+                    {
+                        hatch = (Hatch?)region.Hatch?.Duplicate();
+                        if (hatch is not null && !hatch.Transform(transform)) throw new InvalidOperationException("Hatch placement failed.");
+                        result.Regions.Add(new(copy with { Hatch = hatch }, (int[])entry.SourcePath.Clone())
+                        { Source = metadata?.GetValueOrDefault(entry.Region.SourceIds[0]) ?? entry.Source, SourceItem = entry.SourceItem });
+                        copy = null; hatch = null;
+                    }
+                    finally { copy?.Dispose(); hatch?.Dispose(); }
                 }
                 // One rule line per curve piece, in drawing-plane coordinates. Drawn pieces at least as long as the
                 // threshold keep their object and need no outline; hidden ones only need their 2D extent.
@@ -284,6 +300,7 @@ public static class DrawingPresentation
                 }
                 Point2 At(Point3d p) { plane2d.ClosestParameter(p, out var u, out var v); return new(u, v); }
                 Curve Move(Curve c) { var copy = c.DuplicateCurve(); if (!copy.Transform(transform)) { copy.Dispose(); throw new InvalidOperationException("Region placement failed."); } return copy; }
+                if (!presentationReuse.Reusable) result.Reuse = DrawingReuse.NonReusable;
             }
             return new DrawingBatch(identity, results);
         }

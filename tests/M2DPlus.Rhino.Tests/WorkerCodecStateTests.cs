@@ -36,6 +36,7 @@ public sealed class WorkerCodecStateTests(RhinoHost host)
             {
                 object value=property.PropertyType==typeof(int)?++seed:property.PropertyType==typeof(double)?++seed+.125:
                     property.PropertyType==typeof(long)?(long)++seed * 1234567:property.PropertyType==typeof(bool)?true:property.PropertyType==typeof(string)?"wire/"+property.Name:
+                    property.PropertyType==typeof(DrawingReuse)?DrawingReuse.Reusable:
                     property.PropertyType==typeof(LineClass)?LineClass.Ignored:property.PropertyType==typeof(Rectangle3d)?new Rectangle3d(new Plane(new Point3d(2,3,4),Vector3d.XAxis,Vector3d.YAxis),new Interval(-4,8),new Interval(1,13)):
                     property.PropertyType==typeof(DepthInterval)?new DepthInterval(2,9):property.PropertyType==typeof(EffectiveSettings)?settings:
                     property.PropertyType==typeof(QualityReport)?new QualityReport("wire",3,4,new Dictionary<string,int>{{"type",5}},["normalised"],true,"wire domain"):

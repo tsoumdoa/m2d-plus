@@ -193,7 +193,8 @@ public sealed record CutFrame(Plane Plane, Rectangle3d? Crop, double? SourceDept
         SourceDepth, ScopeEnabled, Exclusion, Objects, Layers, SectionerStyle, FarClip });
     internal bool Participates(PreparedLeaf source) => !ScopeEnabled ||
         (source.Section.ObjectIds.Any(Objects.Contains) || source.Section.LayerIds.Any(Layers.Contains)) != Exclusion;
-    internal SectionStyleSnapshot Style(PreparedLeaf source) => source.Section.FromSectioner && SectionerStyle is { HasStyle: true } style
-        ? style with { ObjectColour = source.Section.Style.ObjectColour, ObjectPrintColour = source.Section.Style.ObjectPrintColour }
-        : source.Section.Style;
+    internal SectionStyleSnapshot Style(PreparedLeaf source) => Style(source.Section);
+    internal SectionStyleSnapshot Style(SourceSection source) => source.FromSectioner && SectionerStyle is { HasStyle: true } style
+        ? style with { ObjectColour = source.Style.ObjectColour, ObjectPrintColour = source.Style.ObjectPrintColour }
+        : source.Style;
 }
