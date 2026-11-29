@@ -32,9 +32,10 @@ internal static class RasterBench
         if (resolutions.Any(r => r < 64 || r > 16384)) throw new ArgumentOutOfRangeException(nameof(args));
         Directory.CreateDirectory(folder);
         using var mutex = new Mutex(false, @"Local\M2DPlusLocalModelSuiteRhino");
-        Console.WriteLine("Waiting for shared model-suite timing mutex");
+        var gateOnly = Environment.GetEnvironmentVariable("M2D_RASTER_GATE_ONLY") == "1";
+        Console.WriteLine(gateOnly ? "Untimed exact gate; no timing mutex" : "Waiting for shared model-suite timing mutex");
         var wait = Stopwatch.StartNew();
-        try { mutex.WaitOne(); } catch (AbandonedMutexException) { }
+        if (!gateOnly) { try { mutex.WaitOne(); } catch (AbandonedMutexException) { } }
         var admissionSeconds = wait.Elapsed.TotalSeconds;
         var timingReference = args.FirstOrDefault(a => a.StartsWith("--timing-only=", StringComparison.Ordinal))?[14..];
         var reuseReference = args.FirstOrDefault(a => a.StartsWith("--reference=", StringComparison.Ordinal))?[12..];
@@ -42,7 +43,7 @@ internal static class RasterBench
         var viewRequest = args.FirstOrDefault(a => a.StartsWith("--view-request=", StringComparison.Ordinal))?[15..];
         try { Measure(model, label, viewName, folder, resolutions, args.Contains("mesh"), admissionSeconds, timingReference, reuseReference, viewRequest, args.Contains("--also-threaded"), excludeLayerFile, args.Contains("--product-only"), args.Contains("--native-timing"), args.Contains("--reservation-only")); }
         catch (Exception ex) { Write(Path.Combine(folder, "failure.json"), new { Label = label, View = viewName, Error = ex.ToString() }); throw; }
-        finally { mutex.ReleaseMutex(); }
+        finally { if (!gateOnly) mutex.ReleaseMutex(); }
     }
     internal static string Model(string root, string label)
     {
@@ -55,10 +56,65 @@ internal static class RasterBench
         {
             "perf-M" => Path.Combine(root, "buildings", "perf-M-blocks.3dm"),
             "curved-S" => Path.Combine(root, "curved", "curved-perf-S-blocks.3dm"),
+            "japanese-house-v2" => Path.Combine(root, "public", "japanese-house-v2.3dm"),
             "brep_box" or "brep_curved_sphere" or "brep_trimmed_planar_annulus" or "mesh_closed_tri" or "mesh_closed_quad" or "mesh_open_quad" or "chs_hollow" or "column_through_slab" or "block_nested_mirrored" or "subd_rounded_cube"
                 => Path.GetFullPath(Path.Combine("tests", "fixtures", label + ".3dm")),
-            _ => throw new NotSupportedException("Use owner labels, perf-M, curved-S or a listed small fixture")
+            _ => throw new NotSupportedException("Use owner labels, perf-M, curved-S, japanese-house-v2 or a listed small fixture")
         };
+    }
+    internal static void CompareStage2(string baseline, string candidate, string output)
+    {
+        if (Environment.GetEnvironmentVariable("M2D_RHINO_TESTS") != "1") throw new InvalidOperationException("Set M2D_RHINO_TESTS=1");
+        if (File.Exists(output)) throw new IOException("Preserve existing comparison");
+        using var before = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(baseline, "native-timing.json")));
+        using var after = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(candidate, "native-timing.json")));
+        foreach (var key in new[] { "InputDigest", "SceneSources", "PreparedSources", "RegisteredSources", "Registrations", "ResolvedDepth", "Tolerance", "MillimetresPerUnit" })
+            if (before.RootElement.GetProperty(key).GetRawText() != after.RootElement.GetProperty(key).GetRawText())
+                throw new InvalidDataException("Stage 2 comparison input mismatch: " + key);
+        using var core = new Rhino.Runtime.InProcess.RhinoCore(["/nosplash", "/notemplate"], Rhino.Runtime.InProcess.WindowStyle.NoWindow);
+        // Compare archived geometry from different implementation builds without
+        // admitting either result into product cache/worker state. The ordinary
+        // RestoreDrawing guard must continue rejecting compute-fingerprint changes.
+        var current = WorkerCodec.Fingerprint();
+        ViewDrawing Read(string path)
+        {
+            using var json = JsonDocument.Parse(File.ReadAllBytes(path)); var root = json.RootElement;
+            var original = root.GetProperty("Fingerprint").Deserialize<WorkerFingerprint>(WorkerCodec.Json)!;
+            if (root.GetProperty("Schema").GetInt32() != WorkerCodec.Schema || original.RuntimeMajor != current.RuntimeMajor ||
+                original.RuntimeVersion != current.RuntimeVersion || original.Architecture != current.Architecture ||
+                original.RhinoBuild != current.RhinoBuild || original.RhinoRevision != current.RhinoRevision ||
+                original.RhinoCommonSha256 != current.RhinoCommonSha256)
+                throw new InvalidDataException("Stage 2 archive comparison requires identical schema, runtime and native Rhino");
+            var drawing = new ViewDrawing { Frame = root.GetProperty("Values").GetProperty("Frame").Deserialize<Rectangle3d>(WorkerCodec.Json) };
+            try
+            {
+                foreach (var p in root.GetProperty("Pieces").EnumerateArray())
+                {
+                    var geometry = WorkerCodec.Restore(p.GetProperty("Geometry").GetString()!);
+                    try
+                    {
+                        var source = new PreparedLeaf(p.GetProperty("SourceIdentity").GetString()!,p.GetProperty("SourcePath").Deserialize<int[]>()!,geometry)
+                            { Section = p.GetProperty("Source").Deserialize<SourceSection>(WorkerCodec.Json)! };
+                        drawing.Pieces.Add(new(geometry,source,(LineClass)p.GetProperty("Class").GetInt32()));
+                    }
+                    catch { geometry.Dispose(); throw; }
+                }
+                return drawing;
+            }
+            catch { drawing.Dispose(); throw; }
+        }
+        var baselineArchive = Path.Combine(baseline,"raster.json"); var candidateArchive = Path.Combine(candidate,"raster.json");
+        using var a = Read(baselineArchive); using var b = Read(candidateArchive);
+        if (!a.Frame.Equals(b.Frame)) throw new InvalidDataException("Stage 2 frame mismatch");
+        var scale = before.RootElement.GetProperty("MillimetresPerUnit").GetDouble();
+        using var aMm = Millimetres(a, scale); using var bMm = Millimetres(b, scale);
+        Write(output, new { Baseline = baseline, Candidate = candidate, MillimetresPerUnit = scale,
+            BaselineArchiveHash = WorkerCodec.Hash(File.ReadAllBytes(baselineArchive)),
+            CandidateArchiveHash = WorkerCodec.Hash(File.ReadAllBytes(candidateArchive)), ScoringFingerprint = current,
+            Method = "Geometry-only historical comparison; no product cache/worker import; same native Rhino/runtime/schema",
+            DrawingComparison.SpacingMm, DrawingComparison.DistanceMm, Comparison = DrawingComparison.Compare(bMm, aMm) });
+        Overlay(Path.ChangeExtension(output,"baseline.png"),aMm,[]);
+        Overlay(Path.ChangeExtension(output,"candidate.png"),bMm,[]);
     }
     internal static ViewRequest ReadView(RhinoDoc doc, string name, string? descriptor = null)
     {
@@ -68,6 +124,17 @@ internal static class RasterBench
             var node = root["View"] ?? root;
             node["Settings"] = null; // Read authored geometry/depth; resolve current settings explicitly below.
             return WorkerCodec.Decode<ViewRequest>(System.Text.Encoding.UTF8.GetBytes(node.ToJsonString())) with { Name = name };
+        }
+        if (name == "jh-top") return ViewRequest.Parse("Top",doc) with { Name = name };
+        if (name == "jh-iso") return ViewRequest.Parse(new Vector3d(-11200,13400,-2300),doc) with { Name = name };
+        if (name == "jh-plan")
+        {
+            var bounds = BoundingBox.Empty;
+            foreach (var obj in doc.Objects.GetObjectList(ObjectType.AnyObject))
+                if (SceneCapture.IsDrawable(doc,obj)) bounds.Union(obj.Geometry.GetBoundingBox(false));
+            if (!bounds.IsValid) throw new InvalidDataException("Public house has no drawable site bounds");
+            var box = new Box(Plane.WorldXY,new Interval(bounds.Min.X,bounds.Max.X),new Interval(bounds.Min.Y,bounds.Max.Y),new Interval(-100,1600));
+            return ViewRequest.Parse(box,doc) with { Name = name };
         }
         var view = ViewRequest.Parse(name, doc);
         if (view.Error is null) return view;
@@ -145,16 +212,29 @@ internal static class RasterBench
                 throw new InvalidDataException("Prepared/captured/registered source census mismatch");
             if (resolvedView.Cut is null && view.Named is not { Crop: true } && sourceCount != preparedCount)
                 throw new InvalidDataException("Unbounded uncut view lost a prepared source");
-            if (nativeTiming)
+            if (nativeTiming || Environment.GetEnvironmentVariable("M2D_RASTER_STAGE2") == "1")
             {
+                var stage2 = !nativeTiming;
+                var resolution = stage2 ? Math.Clamp((int)Math.Min(RasterPolicy.MaximumResolution,
+                    scene.Bounds.Diagonal.Length / (tolerance * 64)), 64, RasterPolicy.MaximumResolution) : resolutions.Single();
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
                 using var memory = new MemorySample();
                 using var result = RasterProjection.Solve(registered, resolvedView, frame, tolerance, doc.ModelAngleToleranceRadians,
-                    resolutions.Single(), Math.Min(16, Environment.ProcessorCount), parallelNative: false);
+                    resolution, Math.Min(16, Environment.ProcessorCount), parallelNative: stage2);
                 memory.Stop();
+                if (NativeDrawing.HldCalls != before) throw new InvalidDataException("Raster stage-2 trial called HLD");
                 Write(Path.Combine(folder, "native-timing.json"), new { Label = label, View = viewName, scene.Cost,
                     result.Timings, result.Drawing.RasterEstimatedBytes, PeakPrivateBytes = memory.PeakPrivate,
-                    NativeParallel = false, ManagedThreads = Math.Min(16, Environment.ProcessorCount), HldCallDelta = NativeDrawing.HldCalls - before });
-                Console.WriteLine($"Serial native Raster: {result.Timings.Total:F3}s; mesh={result.Timings.Tessellate:F3}s; edges={result.Timings.Edges:F3}s; silhouettes={result.Timings.Silhouette:F3}s");
+                    PeakWorkingSetBytes = memory.PeakWorking, InputDigest = inputDigest, SceneSources = scene.SourceCount,
+                    PreparedSources = preparedCount, RegisteredSources = sourceCount, Registrations = registered.Count,
+                    AuthoredSourceDepth = authoredDepth, ResolvedDepth = resolvedView.Cut?.SourceDepth, Tolerance = tolerance,
+                    MillimetresPerUnit = scale, Fingerprint = WorkerCodec.Fingerprint(),
+                    ModelHash = WorkerCodec.Hash(File.ReadAllBytes(model)), Utc = DateTime.UtcNow,
+                    Runtime = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,
+                    TimingValid = Environment.GetEnvironmentVariable("M2D_RASTER_GATE_ONLY") != "1",
+                    NativeParallel = stage2, ManagedThreads = Math.Min(16, Environment.ProcessorCount), HldCallDelta = NativeDrawing.HldCalls - before });
+                if (stage2) File.WriteAllBytes(Path.Combine(folder, "raster.json"), WorkerCodec.CaptureDrawing(result.Drawing));
+                Console.WriteLine($"Raster: {result.Timings.Total:F3}s; mesh={result.Timings.Tessellate:F3}s; build={result.Timings.Raster:F3}s; classify={result.Timings.Classify:F3}s; edges={result.Timings.Edges:F3}s; silhouettes={result.Timings.Silhouette:F3}s");
                 return;
             }
             using var reference = timingReference is not null || reuseReference is not null
@@ -259,7 +339,7 @@ internal static class RasterBench
                 using var memory = new MemorySample();
                 var calls = NativeDrawing.HldCalls;
                 using var result = RasterProjection.Solve(registered, resolvedView, frame, tolerance, doc.ModelAngleToleranceRadians,
-                    resolution, Math.Min(16, Environment.ProcessorCount), mesh, parallelNative: true);
+                    resolution, Math.Min(16, Environment.ProcessorCount), mesh, parallelNative: true, diagnosticFeatures: true);
                 memory.Stop();
                 if (calls != NativeDrawing.HldCalls) throw new InvalidDataException("Raster called HLD");
                 var sub = Path.Combine(folder, resolution.ToString()); Directory.CreateDirectory(sub);

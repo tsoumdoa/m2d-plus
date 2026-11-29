@@ -26,17 +26,38 @@ seams honor their requested flags. Profile marks a tangent candidate, not HLD's
 scene-profile ownership. Hidden-off omits hidden strokes; min-visible follows the
 ordinary hidden-off rule. Duplicate/coincident strokes can remain.
 
-Core's `RasterBuffer` builds double-depth/front-ID pixels plus deterministic 32x32
-triangle bins. The image is only the broad phase. Each candidate sample intersects
+Core's `RasterBuffer` builds deterministic 32x32 triangle bins in flat CSR arrays,
+with a conservative maximum Z per cell. Each candidate sample intersects
 its own parallel view ray with actual triangles in that tile, with barycentric
 inside-triangle checks. Subpixel triangles need not cover a pixel centre. There is
 no extrapolated pixel-centre plane, slope bias or face-ID visibility shortcut:
 wrapping/folded faces can hide their own rear candidates. Triangles are two-sided.
+The cell maximum provides a conservative early-out. For large query workloads,
+bins are sorted front-to-back by triangle maximum Z; scanning stops as soon as
+the sorted tail cannot pass the original maximum-Z rejection. Small or sparse
+query workloads use the simpler unsorted build and keep testing each remaining
+triangle after a maximum-Z rejection. Dense grids (at least one tessellated
+triangle per actual pixel) retain the original pixel-centre front-ID hint,
+followed by the same full triangle-ray fallback. The depth array is temporary
+during hint construction and is not retained. The five original controls have
+0.096..0.344 triangles/pixel; the public house views have 3.50..7.94. A density
+rule supports dense grids of any image size and avoids an image-size-only cutoff.
+Tile membership, barycentric arithmetic and
+sampling resolution retain the stage 1 rules, including tolerance at tile edges.
+Ordering is an empirical cost choice: at least 100,000 triangles and at most
+512 triangles per extracted candidate. The measured dense cases have 34..223
+triangles/candidate, versus 1,572 for the sparse curved case. The small case has
+66,724 triangles. These thresholds affect traversal cost only. Optional sorting
+finishes before concurrent classification starts and is charged to build time.
 
 Precision policy `RasterPolicy.Identity` is versioned and keyed only for Raster.
 The adaptive long dimension is `scene diagonal / (64 * effective drawing tolerance)`,
 clamped to 64..8192 pixels; the actual grid is clamped by aspect ratio, a 512 MiB
-image ceiling and the projection memory budget. Brep tessellation explicitly requests double-precision mesh vertices; float rounding
+virtual image ceiling and the projection memory budget. The legacy 12-byte-per-pixel
+admission calculation is deliberately retained to keep sample spacing identical
+under the same reservation. Actual memory reports count CSR arrays and triangle
+maximum Z, plus front-ID storage when selected. Peak admission includes the
+temporary depth array in that case. Brep tessellation explicitly requests double-precision mesh vertices; float rounding
 at survey coordinates can otherwise fragment grazing silhouettes. Mesh distance tolerance is
 `max(effective drawing tolerance, nominal pixel / 32)`; depth allowance is
 `2 * effective drawing tolerance + mesh tolerance`. The tolerance has always been the
@@ -50,8 +71,18 @@ Short visibility events can be missed between samples. Exact candidate trims,
 source/path/depth/Profile/FarCandidate go through ordinary crop, Cut precedence,
 min-visible, tree/Key, placement, preview and Bake.
 
-Memory admission estimates native/managed meshes, triangle list/array storage,
-bins, candidate/output headroom and the image. Windows dispatch and worker caps
+Mesh vertices are copied in bulk; each shared vertex is transformed
+once, and disjoint source ranges fill one preallocated triangle array. A shared bulk
+face-index array counts and emits every stored face, including invalid faces, with
+the legacy C != D quad split. Native reads
+remain serial in-process and may run concurrently only in an owned worker. Feature
+labels that need per-edge planarity checks are computed only when the diagnostic
+harness requests them.
+Concurrent bulk-copy scratch allocations are checked against the projection
+budget before allocation, including meshes with many unused vertices.
+
+Memory admission estimates native/managed meshes, triangle storage,
+bins and candidate/output headroom. Windows dispatch and worker caps
 reserve an additional raster estimate; unavailable heavy workers never trigger a
 heavy in-process solve. The runtime checks actual tessellation counts and bin
 allocations against the remaining scheduler budget, clamping the image or refusing
