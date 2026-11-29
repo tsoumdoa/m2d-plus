@@ -4,7 +4,7 @@ param(
     [string]$Resolver = $env:M2D_RHINO_INSIDE,
     [string]$Filter = '',
     [string]$RhinoSystem = 'C:/Program Files/Rhino 8/System',
-    [string]$BuildingFixture = 'C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/fixtures/repeated_building_305.3dm'
+    [string]$BuildingFixture = "$HOME/.t3/scratch/m2d-plus-research-20261114/fixtures/repeated_building_305.3dm"
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Resolver -or -not (Test-Path -LiteralPath $Resolver -PathType Leaf)) {

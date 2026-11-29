@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][int]$Iteration,
     [Parameter(Mandatory)][string]$Summary,
     [string]$EngineAssembly = '',
-    [string]$Resolver = 'C:/Users/tomosandego/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Lib/site-packages/rhinoinside/Rhino.Inside_v8_net8.0.dll'
+    [string]$Resolver = "$HOME/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Lib/site-packages/rhinoinside/Rhino.Inside_v8_net8.0.dll"
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent

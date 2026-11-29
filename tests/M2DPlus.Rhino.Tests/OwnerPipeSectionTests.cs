@@ -7,9 +7,7 @@ namespace M2DPlus.Rhino.Tests;
 
 public sealed class OwnerPipeTheoryAttribute : TheoryAttribute
 {
-    internal static string Model => Path.Combine(Environment.GetEnvironmentVariable("M2D_MODELS") ??
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".t3", "m2d-plus-models"),
-        "owner", "pipes-node-gdas.3dm");
+    internal static string Model => OwnerModels.Resolve("owner-1");
 
     public OwnerPipeTheoryAttribute()
     {

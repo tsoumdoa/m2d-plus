@@ -169,7 +169,7 @@ Construction/validation helpers retain fail-fast admission; run them serially.
 From the repository root in PowerShell, on the research machine:
 
 ```powershell
-$py = 'C:/Users/tomosandego/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Scripts/python.exe'
+$py = "$HOME/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Scripts/python.exe"
 & $py -B -u tools/models/generate.py --features --tiers XS,S,M,L,XL,XXL
 & $py -B -u tools/models/validate.py --features
 & $py -B -u tools/models/validate_pairs.py --tiers XS,S,M,L,XL,XXL

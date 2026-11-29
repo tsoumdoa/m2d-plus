@@ -660,7 +660,7 @@ That is stricter than the contract needs and on the safe side.
 Not done (low items): an R-tree in the removal plan (the box test is linear and has not shown up in timings),
 recognition on a translated copy far from the origin, and a fingerprint guard on the recognition cache.
 
-### The owner's pipe node (`owner/pipes-node-gdas.3dm`)
+### The owner's pipe node (`owner-1`)
 
 Millimetres, tolerance 0.001, about 65 m from the origin. Five closed CHS 216.3 x 6.
 

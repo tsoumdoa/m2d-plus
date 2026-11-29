@@ -79,7 +79,7 @@ rounding budget. Honor Unresolved before constructing canonical drawing loci.
 ```powershell
 dotnet build tools/hc-perf -c Release
 dotnet build tools/hc-perf/reader -c Release
-$py = 'C:/Users/tomosandego/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Scripts/python.exe'
+$py = "$HOME/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Scripts/python.exe"
 & $py -B -u tools/hc-perf/run.py --iteration 0
 # Kernel-only diagnostic; native gates remain explicitly failed:
 & $py -B -u tools/hc-perf/run.py --iteration 0 --licence-free
