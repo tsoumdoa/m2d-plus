@@ -40,7 +40,15 @@ public sealed class ContactDrawingTests(RhinoHost host)
         using var batch=NativeDrawing.SolveBorrowedAsync(lease.Value,new("s","contacts","f",1),[section],new(),default,null).GetAwaiter().GetResult();
         var view=batch.Views[0];Assert.Null(view.Error);Assert.False(view.Report.Quarantined);
         Assert.Equal(3,view.Regions.Count);Assert.All(view.Regions,r=>{Assert.NotNull(r.Region.Hatch);Assert.Single(r.Region.Loops);Assert.True(r.Region.Loops[0].Curve.IsClosed);});
-        Assert.Equal(new[]{4d,4d,6d},view.Regions.Select(r=>r.Region.Area).Order());
+        // Native area integration is floating point, including for planar contact
+        // regions. Bound only integration noise, scaled by each analytic area.
+        var expectedAreas = new[] { 4d, 4d, 6d };
+        var actualAreas = view.Regions.Select(r => r.Region.Area).Order().ToArray();
+        for (var i = 0; i < expectedAreas.Length; i++)
+        {
+            var areaBound = Math.Max(16 * doc.ModelAbsoluteTolerance * doc.ModelAbsoluteTolerance, expectedAreas[i] * 1e-10);
+            Assert.InRange(Math.Abs(actualAreas[i] - expectedAreas[i]), 0, areaBound);
+        }
         // The touching horizontal faces are contacts, not crossings and cannot acquire Cut/Hatch.
         using var contact=NativeDrawing.SolveBorrowedAsync(lease.Value,new("s","contacts","f",2),[EngineNativeTests.View("",Plane.WorldXY)],new(),default,null).GetAwaiter().GetResult();
         Assert.Empty(contact.Views[0].Regions);
