@@ -63,8 +63,13 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot read source commit.' }
 
 & dotnet build (Join-Path $repo 'M2DPlus.sln') -c Release --nologo
 if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
-& dotnet test (Join-Path $repo 'tests/M2DPlus.Core.Tests/M2DPlus.Core.Tests.csproj') -c Release --no-build --nologo
-if ($LASTEXITCODE -ne 0) { throw 'Release tests failed.' }
+$savedIlRequirement = [Environment]::GetEnvironmentVariable('M2DPLUS_REQUIRE_RELEASE_IL', 'Process')
+try {
+    $env:M2DPLUS_REQUIRE_RELEASE_IL = '1'
+    Write-Output 'Release tests include the mandatory Core/Rhino/GH filter/finally IL scan.'
+    & dotnet test (Join-Path $repo 'tests/M2DPlus.Core.Tests/M2DPlus.Core.Tests.csproj') -c Release --no-build --nologo
+    if ($LASTEXITCODE -ne 0) { throw 'Release tests or filter/finally IL scan failed.' }
+} finally { [Environment]::SetEnvironmentVariable('M2DPLUS_REQUIRE_RELEASE_IL', $savedIlRequirement, 'Process') }
 
 $output = Join-Path $repo 'artifacts/yak'
 $stageName = if ($Platform -eq 'win') { 'stage' } else { "stage-$Platform" }

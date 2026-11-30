@@ -416,7 +416,7 @@ public static class SectionRegionEngine
             if (crop is not null)
             {
                 double[] parameters;
-                lock (SectionGeometry.CurveIntersectionGate)
+                using (SectionGeometry.CurveIntersectionGate.Enter())
                 {
                     using var events = Intersection.CurveCurve(curve, crop, request.Tolerance, request.Tolerance);
                     parameters = events.SelectMany(e => e.IsOverlap ? new[] { e.OverlapA.T0, e.OverlapA.T1 } : new[] { e.ParameterA }).ToArray();

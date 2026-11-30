@@ -47,11 +47,12 @@ internal sealed class SectionVerdictCache : IDisposable
         var local = canonical.LocalValidation(validation);
         var key = canonical.Key + "|scale=" + canonical.Scale.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
             "|tolerance=" + tolerance.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "|" + (local?.Key ?? "whole");
-        return _verdicts.GetOrAdd(key, _ => new Lazy<string>(() =>
+        var pending = _verdicts.GetOrAdd(key, _ => new Lazy<string>(() =>
         {
             Interlocked.Increment(ref _computations);
             return SectionGeometry.CanonicalVerdict(canonical, tolerance, this, local, intersections);
-        }, LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+        }, LazyThreadSafetyMode.ExecutionAndPublication));
+        return Completed(_verdicts, key, pending);
     }
 
     // Exact complete archives only: translated copies of an exploded building element
@@ -61,11 +62,24 @@ internal sealed class SectionVerdictCache : IDisposable
         if (_disposed) throw new ObjectDisposedException(nameof(SectionVerdictCache));
         var key = Services.GeometryFingerprint.Compute(local) + "|tolerance=" + tolerance.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
             "|" + (validation?.Key ?? "whole");
-        return _localVerdicts.GetOrAdd(key, _ => new Lazy<string>(() =>
+        var pending = _localVerdicts.GetOrAdd(key, _ => new Lazy<string>(() =>
         {
             Interlocked.Increment(ref _localComputations);
             return compute();
-        }, LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+        }, LazyThreadSafetyMode.ExecutionAndPublication));
+        return Completed(_localVerdicts, key, pending);
+    }
+
+    private static string Completed(ConcurrentDictionary<string, Lazy<string>> entries, string key, Lazy<string> pending)
+    {
+        try { return pending.Value; }
+        catch (SectionIntersectionGateException)
+        {
+            // A timed-out execution is not a source verdict. Do not prevent a later in-process
+            // attempt from reaching the gate after its finite owner has released it.
+            ((ICollection<KeyValuePair<string, Lazy<string>>>)entries).Remove(new(key, pending));
+            throw;
+        }
     }
 
     public void Dispose() { _disposed = true; _verdicts.Clear(); _localVerdicts.Clear(); }

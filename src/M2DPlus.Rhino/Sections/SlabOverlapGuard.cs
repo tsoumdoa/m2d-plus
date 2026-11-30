@@ -140,7 +140,7 @@ internal class SlabOverlapGuard : IDisposable
                 foreach (var cb in second.Curves)
                 {
                     if (--budget < 0) return false;
-                    lock (SectionGeometry.CurveIntersectionGate)
+                    using (SectionGeometry.CurveIntersectionGate.Enter())
                     {
                         using var events = Intersection.CurveCurve(ca, cb, _tolerance, _tolerance);
                         if (events is null) return false;
@@ -168,7 +168,10 @@ internal class SlabOverlapGuard : IDisposable
             outcome = "passed";
             return true;
         }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return false; }
+        // Typed catches avoid a Release compiler slot-reuse bug: a pattern filter's Boolean
+        // temporary can overwrite an inner lockTaken before its finally releases the monitor.
+        catch (ArgumentException) { return false; }
+        catch (InvalidOperationException) { return false; }
         finally { SectionWork.Guard(timer.Elapsed.TotalSeconds, outcome); }
     }
     public void Dispose()

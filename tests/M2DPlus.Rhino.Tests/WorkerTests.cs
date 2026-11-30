@@ -12,7 +12,7 @@ public sealed class WorkerTests(RhinoHost host)
 {
     private static WorkerOptions Options(int count=1,string? fault=null) => new()
     {
-        Count=count,Directory=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../src/M2DPlus.Worker/bin/Debug/net"+Environment.Version.Major+".0-windows")),
+        Count=count,Directory=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../../../src/M2DPlus.Worker/bin",new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name,"net"+Environment.Version.Major+".0-windows")),
         TestFault=fault,IdleTimeout=TimeSpan.FromMinutes(2)
     };
     private static LeaseEntry<PreparedScene>.Lease Capture(RhinoDoc doc,SceneCache cache)
@@ -177,6 +177,19 @@ public sealed class WorkerTests(RhinoHost host)
         using var batch=pool.SolveAsync(lease.Value,Identity(lease.Value),[Views[0],new("invalid",default,"authored view error")],new(),default).GetAwaiter().GetResult();
         Assert.True(batch.Complete);Assert.Contains("deadline",batch.Views[0].Error);Assert.True(batch.Views[0].Report.Quarantined);
         Assert.Equal("authored view error",batch.Views[1].Error);
+    });
+    [RhinoFact] public void OrphanedSectionGateFailsViewAndRetiresWorkerBeforeRequestDeadline()=>host.Run(()=>
+    {
+        using var doc=RhinoDoc.CreateHeadless(null);Populate(doc);using var cache=new SceneCache();using var lease=Capture(doc,cache);
+        using var pool=new DrawingWorkerPool(Options(fault:"section-gate") with{SolveTimeout=TimeSpan.FromMinutes(2)});
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        var pid=0;pool.AttemptingView=(_,_,_)=>pid=Assert.Single(pool.ProcessIds);
+        using var batch=pool.SolveAsync(lease.Value,Identity(lease.Value),[Views[2]],new(),default).GetAwaiter().GetResult();
+        Assert.True(clock.Elapsed<TimeSpan.FromSeconds(60),"An orphaned gate waited for the worker request deadline.");
+        Assert.True(batch.Complete);Assert.Contains("section intersection gate",batch.Views[0].Error);
+        Assert.True(batch.Views[0].Report.Quarantined);Assert.Empty(batch.Views[0].Items);Assert.Empty(batch.Views[0].Regions);
+        Assert.Empty(pool.ProcessIds);Assert.True(pid>0);
+        Assert.Throws<ArgumentException>(()=>System.Diagnostics.Process.GetProcessById(pid));
     });
     [RhinoFact] public void SlowStartupDoesNotClaimAViewOrDelayHealthySiblingCompletion()=>host.Run(()=>
     {

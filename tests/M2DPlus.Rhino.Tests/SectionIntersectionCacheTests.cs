@@ -10,6 +10,20 @@ namespace M2DPlus.Rhino.Tests;
 [Collection("Rhino")]
 public sealed class SectionIntersectionCacheTests(RhinoHost host)
 {
+    [RhinoTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RejectedFailuresReleaseCacheMonitor(bool cancelled) => host.Run(() =>
+    {
+        using var first = Face(Plane.WorldXY); using var second = Face(Plane.WorldYZ);
+        using var cache = new SectionIntersectionCache();
+        FacePairIntersections Fail() => cancelled ? throw new OperationCanceledException() : throw new SectionFailure("injected");
+        if (cancelled) Assert.Throws<OperationCanceledException>(() => cache.Get(first, second, .001, Fail));
+        else Assert.Throws<SectionFailure>(() => cache.Get(first, second, .001, Fail));
+        var other = Task.Run(() => cache.Count);
+        Assert.True(other.Wait(TimeSpan.FromSeconds(2)), "Cache monitor remained held after an escaping failure.");
+        Assert.Equal(0, other.Result);
+    });
     private static Brep Face(Plane plane)
     { using var surface = new PlaneSurface(plane, new Interval(-2, 2), new Interval(-3, 3)); return surface.ToBrep(); }
 

@@ -17,7 +17,7 @@ if ! dotnet build "$root/M2DPlus.sln" -c Debug -v q -nologo; then
   echo "pre-commit: build failed (warnings are errors). Commit aborted." >&2
   exit 1
 fi
-echo "pre-commit: dotnet test (Core only; no Rhino licence) ..."
+echo "pre-commit: dotnet test (Core + available Release IL scan; no Rhino licence) ..."
 if ! dotnet test "$root/tests/M2DPlus.Core.Tests/M2DPlus.Core.Tests.csproj" -c Debug --no-build -v q -nologo; then
   echo "pre-commit: Core tests failed. Commit aborted." >&2
   exit 1

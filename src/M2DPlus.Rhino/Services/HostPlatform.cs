@@ -14,6 +14,8 @@ public static class HostPlatform
     public static HostOs Os => _override ?? Detected;
     public static HostRouteCapabilities Route => HostRouteCapabilities.For(Os);
     public static bool IsolatedWorkers => Route.IsolatedWorkers;
+    // The pool's existing private bootstrap indicator, set before the child loads the engine.
+    internal static bool IsDrawingWorker => IsolatedWorkers && Environment.GetEnvironmentVariable("M2DPLUS_WORKER_BUDGET") is not null;
 
     private static readonly Lazy<NativeScheduler> InProcessOnly = new(() => new(InProcessPolicy.Ceiling(SafeMemory().PhysicalBytes)));
     /// <summary>True while a native drawing holds or waits for the one global slot.</summary>

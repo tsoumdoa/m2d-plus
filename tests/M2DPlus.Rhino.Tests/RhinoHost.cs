@@ -62,9 +62,21 @@ public sealed class RhinoHost : IDisposable
     public void Run(Action action)
     {
         Exception? failure = null; using var complete = new ManualResetEventSlim();
-        _queue.Add(() => { try { action(); } catch (Exception ex) { failure = ex; } finally { complete.Set(); } });
+        _queue.Add(() =>
+        {
+            try { AssertGateHealthy(); action(); }
+            catch (Exception ex) { failure = ex; }
+            finally
+            {
+                try { AssertGateHealthy(); }
+                catch (Exception ex) { failure = failure is null ? ex : new AggregateException(failure, ex); }
+                complete.Set();
+            }
+        });
         Assert.True(complete.Wait(TimeSpan.FromSeconds(90)), "Rhino test timed out");
         if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
     }
+    private static void AssertGateHealthy() => Assert.True(Sections.SectionGeometry.CurveIntersectionGate.Failure is null,
+        "The shared section gate failed; refusing to poison later Rhino tests: " + Sections.SectionGeometry.CurveIntersectionGate.Failure);
     public void Dispose() { _queue.CompleteAdding(); _thread?.Join(); _queue.Dispose(); }
 }

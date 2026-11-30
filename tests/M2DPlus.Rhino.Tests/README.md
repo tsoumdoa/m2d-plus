@@ -139,3 +139,16 @@ Fresh HLD solves are compared by ordered inputs/policy/fingerprints and declared
 fixture geometry properties. Lossless single-result codec round trips remain exact.
 Do not assert independent solve byte equality. Preserve discrepancy manifests rather
 than widening fixture tolerances. `archive/exact-engine` at `0cfc171` is the old engine.
+
+Section gate regressions must also run against the **Release** assembly; Debug
+does not reproduce the optimized compiler's lock/filter local-slot alias.
+Core's `ReleaseIlTests` checks Release Core/Rhino/GH filter/finally Boolean
+lifetimes through PE metadata without loading Rhino; the hook runs it when
+Release outputs exist and Pack-Yak requires it. `SectionExceptionFilterTests`
+injects a real phase-lock failure. `SlabOverlapGuardTests` exercises escaping and
+caught extraction failures. `SectionIntersectionGateTests` needs no licence and
+checks nested scopes, dead owners, finite-owner recovery, same-owner refusal and
+worker latching. `RhinoHost` fails any action whose static gate has failed. The licensed
+`WorkerTests.OrphanedSectionGateFailsViewAndRetiresWorkerBeforeRequestDeadline`
+abandons only its own contained worker's gate and confirms bounded failure and
+process death. See [the cause and verification](../../docs/design/section-gate-leak.md).

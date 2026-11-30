@@ -33,6 +33,44 @@ public sealed class SlabOverlapGuardTests(RhinoHost host, ITestOutputHelper outp
         internal int Calls { get; private set; }
         internal override Curve? Extract(Curve curve, Interval interval, Point3d start, Point3d end, Curve other) { Calls++; return null; }
     }
+    private sealed class ThrowingExtraction(SectionValidation slab, BoundingBox bounds, string kind) : SlabOverlapGuard(slab, bounds, Tol)
+    {
+        internal override FaceSection Section(BrepFace face, Plane plane) => new(true,
+            [new LineCurve(new Point3d(-1, 0, 0), new Point3d(1, 0, 0))], []);
+        internal override Curve? Extract(Curve curve, Interval interval, Point3d start, Point3d end, Curve other) => kind switch
+        {
+            "argument" => throw new ArgumentException("injected extraction failure"),
+            "invalid" => throw new InvalidOperationException("injected extraction failure"),
+            "refusal" => throw new SectionFailure("injected extraction refusal"),
+            _ => throw new FormatException("injected unexpected failure")
+        };
+    }
+
+    [RhinoTheory]
+    [InlineData("argument")]
+    [InlineData("invalid")]
+    [InlineData("refusal")]
+    [InlineData("unexpected")]
+    public void ExtractionExceptionsReleaseGateBeforeCatchOrPropagation(string kind) => host.Run(() =>
+    {
+        using var shape = Brep.CreateFromBox(new BoundingBox(new Point3d(-1, -1, -1), new Point3d(1, 1, 1)));
+        var bounds = shape.GetBoundingBox(true);
+        using var guard = new ThrowingExtraction(Slabs(), bounds, kind);
+        try
+        {
+            if (kind == "refusal") Assert.Equal("injected extraction refusal", Assert.Throws<SectionFailure>(() => guard.Check(shape.Faces[0], shape.Faces[1], [], [])).Message);
+            else if (kind == "unexpected") Assert.Throws<FormatException>(() => guard.Check(shape.Faces[0], shape.Faces[1], [], []));
+            else Assert.False(guard.Check(shape.Faces[0], shape.Faces[1], [], []));
+            Assert.False(SectionGeometry.CurveIntersectionGate.IsEntered);
+            var other = Task.Run(() => { using var scope = SectionGeometry.CurveIntersectionGate.Enter(); });
+            Assert.True(other.Wait(TimeSpan.FromSeconds(2)), "A later drawing thread could not acquire the gate.");
+        }
+        finally
+        {
+            // Check the global gate even if another assertion failed before the normal release check.
+            Assert.False(SectionGeometry.CurveIntersectionGate.IsEntered);
+        }
+    });
     private static string Pair(Brep shape, int a, int b, SectionValidation? slab, SlabOverlapGuard guard)
     {
         try { SectionGeometry.ValidateFacePair(shape.Faces[a], shape.Faces[b], Tol, slab, guard); return ""; }

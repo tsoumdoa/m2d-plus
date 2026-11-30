@@ -1,0 +1,69 @@
+{
+  "Name": "SlabOverlapGuard.Check",
+  "Code": "c\u002BIHAAYKBg4EfUYDAAQGAn1HAwAEBgV9SAMABAYDfUoDAAQGBH1LAwAEKBoEAAoLBnI\u002BPwBwfUkDAAQSAiAAAAQAfUwDAAQWDTiDAwAAAgZ7SgMABAko7wIABhMEAgZ7SwMABAko7wIABhMFEQRvywcABjnDAAAAEQVvywcABjm3AAAAEQRvzQcABn5CAwAEJS0XJn5AAwAE/gbeBwAGc1EDAAolgEIDAAQoUgAAKzqHAAAAEQVvzQcABn5DAwAEJS0XJn5AAwAE/gbfBwAGc1EDAAolgEMDAAQoUgAAKy1aEQRvzwcABn5EAwAEJS0XJn5AAwAE/gbgBwAGczMDAAolgEQDAAQokwAAKy0tEQVvzwcABn5FAwAEJS0XJn5AAwAE/gbhBwAGczMDAAolgEUDAAQokwAAKywIFhMG3fwCAAARBG/NBwAGEwcWEwg4TQIAABEHEQiaEwkRBW/NBwAGEwoWEws4JAIAABEKEQuaEwwIe0wDAAQXWRMNEgIRDX1MAwAEEQ0WLwgWEwbdrAIAAH5fAAAEEw4WEw8RDhIPKJoCAAoRCREMAnvEAAAEAnvEAAAEKJsCAAoTEBEQLQgWEwbddgIAABEQb5wCAAoTETh9AQAAERFvnQIAChMSCHtMAwAEF1kTDRICEQ19TAMABBENFjJSERJvpQQACi0JERJvngIACixAERJvpgQAChMVEhUopwQACiwuERJvqAQAChMVEhUopwQACiwcERJvqQQACigZAQAKLA4REm\u002BqBAAKKBkBAAotCBYTBt3tAQAAERJvpQQACiwxBhESb6YEAApv4wcABiwSBhESb6gEAApv4wcABjrYAAAABnJUPwBwb\u002BQHAAY4yAAAABESb6sEAAoTFRIVKKcEAAosEhESb6wEAAoTFRIVKKcEAAotCBYTBt2HAQAAAhEJERJvnwIAChESb6YEAAoREm\u002BrBAAKEQxv7gIABhMTAhEMERJvrQQAChESb6gEAAoREm\u002BsBAAKEQlv7gIABhMUERMsFhEULBIRE28jAQAKLAkRFG8jAQAKLQgWEwbdIwEAAAYRE2/lBwAGLAoGERRv5QcABi0IFhMG3QcBAADeDBEULAcRFG84AAAK3N4MERMsBxETbzgAAArcERFvNgAACjp3/v//3gwRESwHERFvOAAACtzeDBEQLAcREG84AAAK3N4MEQ8sBxEOKKQCAArcEQsXWBMLEQsRCo5pP9H9//8RCBdYEwgRCBEHjmk/qP3//wYRBBEFEgJv5gcABiwOBhEFEQQSAm/mBwAGLQUWEwbecgkXWA0JAnvDAAAEjmk/b/z//wZyMD0AcH1JAwAEFxMG3lB1TgAAASUtBCYWKyETFhEWdToAAAEtCREWdVEBAAEsBRcTDysDFhMPEQ8W/gP\u002BESYWEwbeGwdvHgQAChMXEhcoHwQACgZ7SQMABCjmAgAG3BEGKg==",
+  "Booleans": [
+    6,
+    15
+  ],
+  "Regions": [
+    {
+      "Kind": 2,
+      "TryOffset": 762,
+      "TryLength": 64,
+      "HandlerOffset": 826,
+      "HandlerLength": 12,
+      "FilterOffset": -1
+    },
+    {
+      "Kind": 2,
+      "TryOffset": 729,
+      "TryLength": 111,
+      "HandlerOffset": 840,
+      "HandlerLength": 12,
+      "FilterOffset": -1
+    },
+    {
+      "Kind": 2,
+      "TryOffset": 466,
+      "TryLength": 400,
+      "HandlerOffset": 866,
+      "HandlerLength": 12,
+      "FilterOffset": -1
+    },
+    {
+      "Kind": 2,
+      "TryOffset": 445,
+      "TryLength": 435,
+      "HandlerOffset": 880,
+      "HandlerLength": 12,
+      "FilterOffset": -1
+    },
+    {
+      "Kind": 2,
+      "TryOffset": 413,
+      "TryLength": 481,
+      "HandlerOffset": 894,
+      "HandlerLength": 12,
+      "FilterOffset": -1
+    },
+    {
+      "Kind": 1,
+      "TryOffset": 59,
+      "TryLength": 948,
+      "HandlerOffset": 1054,
+      "HandlerLength": 6,
+      "FilterOffset": 1007
+    },
+    {
+      "Kind": 2,
+      "TryOffset": 59,
+      "TryLength": 1001,
+      "HandlerOffset": 1060,
+      "HandlerLength": 27,
+      "FilterOffset": -1
+    }
+  ],
+  "SourceCommit": "2a9adb8",
+  "AssemblySha256": "8A7CF1A20A4FDEE57E3C01A0022247BC354A35FD93460E0EFAE1BFFEFEB13E86",
+  "MethodIlSha256": "E192B0D732B0185E46D809A21282CF8A956954327E5BA16D1CB91C2672F06305"
+}

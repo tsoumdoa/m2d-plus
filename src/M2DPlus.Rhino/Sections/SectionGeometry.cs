@@ -11,7 +11,7 @@ internal static class SectionGeometry
     /// a closed edge tested against itself lost part of its overlap in 15 % of concurrent calls and in none of the
     /// serial ones. Every curve-curve, self-intersection and loop-relationship call in the section code holds this gate.
     /// </summary>
-    internal static readonly object CurveIntersectionGate = new();
+    internal static readonly SectionIntersectionGate CurveIntersectionGate = new();
 
     public static void Validate(SectionRequest request)
     {
@@ -413,7 +413,7 @@ internal static class SectionGeometry
             if (!loop.IsValid || !loop.IsClosed || !loop.IsInPlane(request.Plane, request.Tolerance))
                 throw new SectionFailure("Intersection is not a valid closed planar loop.");
             int selfIntersections;
-            lock (CurveIntersectionGate) { using var self = Intersection.CurveSelf(loop, request.Tolerance); selfIntersections = self.Count; }
+            using (CurveIntersectionGate.Enter()) { using var self = Intersection.CurveSelf(loop, request.Tolerance); selfIntersections = self.Count; }
             using var mass = AreaMassProperties.Compute(loop);
             if (selfIntersections != 0 || mass is null || mass.Area <= request.Tolerance * request.Tolerance)
                 throw new SectionFailure("Self-intersecting or degenerate section loop.");
@@ -424,7 +424,7 @@ internal static class SectionGeometry
         for (var j = i + 1; j < loops.Count; j++)
         {
             RegionContainment relation;
-            lock (CurveIntersectionGate) relation = Curve.PlanarClosedCurveRelationship(loops[i], loops[j], request.Plane, request.Tolerance);
+            using (CurveIntersectionGate.Enter()) relation = Curve.PlanarClosedCurveRelationship(loops[i], loops[j], request.Plane, request.Tolerance);
             if (relation == RegionContainment.MutualIntersection) throw new SectionFailure("Section loops intersect or touch ambiguously.");
             contains[i, j] = relation == RegionContainment.BInsideA;
             contains[j, i] = relation == RegionContainment.AInsideB;
