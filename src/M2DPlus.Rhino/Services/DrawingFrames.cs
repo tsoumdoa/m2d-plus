@@ -7,6 +7,10 @@ internal static class DrawingFrames
 {
     /// <summary>Project volume-restricted INPUT boxes, including edge/plane intersections. Never inspect output bounds.</summary>
     internal static Rectangle3d Resolve(ViewRequest view, IReadOnlyList<PreparedLeaf> sources, BoundingBox scene, double tolerance)
+        => Resolve(view, sources.Select(s => (s.Geometry.GetBoundingBox(true), s.Section)), scene, tolerance);
+
+    internal static Rectangle3d Resolve(ViewRequest view, IEnumerable<(BoundingBox Bounds, SourceSection Section)> sources,
+        BoundingBox scene, double tolerance)
     {
         var frame = view.Resolve(scene, tolerance);
         if (view.Cut?.Crop is not null || view.Named is { Crop: true } || view.Settings is null) return frame;
@@ -14,8 +18,8 @@ internal static class DrawingFrames
         var range = new ViewRange(view.Settings);
         foreach (var source in sources)
         {
-            var corners = source.Geometry.GetBoundingBox(true).GetCorners();
-            var participates = view.Cut?.Participates(source) ?? true;
+            var corners = source.Bounds.GetCorners();
+            var participates = view.Cut?.Participates(source.Section) ?? true;
             if (!participates) { points.AddRange(corners); continue; }
             bool Inside(Point3d p) => plane.DistanceTo(p) <= tolerance && (!range.ClipsFar || -plane.DistanceTo(p) <= range.Depth + tolerance);
             points.AddRange(corners.Where(Inside));

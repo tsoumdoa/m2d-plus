@@ -39,13 +39,27 @@ public sealed record ViewPreview(string Name, Rectangle3d Frame, double Depth)
     /// <summary>The preview of a resolved view. A box or cropped view needs no scene; other views use the scene bounds
     /// for their frame and auto depth, as the engine does. Null when there is nothing meaningful to show yet.</summary>
     public static ViewPreview? For(ViewRequest view, BoundingBox scene, double tolerance)
+        => For(view, scene, tolerance, null);
+
+    /// <summary>Captured input bounds let uncropped depth-limited named views use the drawing's inferred frame,
+    /// without preparing/copying geometry or inspecting drawing outputs.</summary>
+    public static ViewPreview? For(ViewRequest view, PreparedScene scene) => view.Named is null
+        ? For(view, scene.Bounds, scene.Tolerance)
+        : For(view, scene.Bounds, scene.Tolerance, resolved => DrawingFrames.Resolve(resolved,
+            scene.TransportLeaves.Select(leaf =>
+                (leaf.Geometry.Value.Bounds(PreparedScene.Combined(leaf.Chain)), leaf.Section)),
+            scene.Bounds, resolved.Settings?.Tolerance ?? scene.Tolerance));
+
+    private static ViewPreview? For(ViewRequest view, BoundingBox scene, double tolerance,
+        Func<ViewRequest, Rectangle3d>? resolveFrame)
     {
         if (view.Error is not null) return null;
+        view = ViewSourceCull.ResolveView(view, scene, tolerance);
         tolerance = view.Settings?.Tolerance ?? tolerance;
         if (view.Cut is { } cut)
         {
             if (cut.Crop is null && !scene.IsValid) return null;
-            var frame = view.Resolve(scene, tolerance);
+            var frame = resolveFrame?.Invoke(view) ?? view.Resolve(scene, tolerance);
             var depth = view.Settings?.Depth ?? cut.SourceDepth ?? view.SceneDepth(scene, tolerance);
             return new(view.Name, frame, depth);
         }

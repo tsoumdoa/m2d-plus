@@ -23,7 +23,8 @@ public sealed partial class DrawingComponent
 
     /// <summary>Recomputed when views parse (boxes and cropped views, no scene needed) and again after capture.</summary>
     private void Previews(BoundingBox scene) =>
-        _previews = _views.Select(v => ViewPreview.For(v, scene, _tolerance)).OfType<ViewPreview>().ToArray();
+        _previews = _views.Select(v => scene.IsValid && _scene is { } captured
+            ? ViewPreview.For(v, captured.Value) : ViewPreview.For(v, scene, _tolerance)).OfType<ViewPreview>().ToArray();
 
     private bool ShowViewPreviews => !Hidden && Ui.State.Preview.Contains(PreviewLayers.Views) && _previews.Count > 0;
 
