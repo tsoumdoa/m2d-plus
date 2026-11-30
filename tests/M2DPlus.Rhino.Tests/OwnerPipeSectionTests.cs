@@ -24,15 +24,19 @@ public sealed class OwnerPipeSectionTests(RhinoHost host)
     // Closed/valid topology alone does not make the approximate pipe
     // junctions trustworthy at .001 mm. Keep local geometric certification strict.
     [OwnerPipeTheory]
-    [InlineData("3368e2f7-d2b7-41c8-ad54-3c6d62d5c04a", null, 0)]
-    [InlineData("5dfd542b-34fd-45bf-8ac1-bb45346dad19", null, 0)]
-    [InlineData("417ea64b-b422-423c-b001-88e33fb04f1b", "cannot associate loop direction", 0)]
-    [InlineData("6aaf0a84-4883-44f7-b37f-7df6f7120a9b", null, 42080.415346)]
-    [InlineData("7072d67a-02b9-4c39-aa8e-1181aaa9cee8", "cannot associate loop direction", 0)]
-    public void JunctionCutRetainsOnlyGeometricallyCertifiedBodies(string id, string? refusal, double expectedArea) => host.Run(() =>
+    [InlineData(1, null, 0)]
+    [InlineData(4, null, 0)]
+    [InlineData(2, "cannot associate loop direction", 0)]
+    [InlineData(0, null, 42080.415346)]
+    [InlineData(3, "cannot associate loop direction", 0)]
+    // Bodies are addressed by their Brep index in file order, so no private object IDs are committed.
+    public void JunctionCutRetainsOnlyGeometricallyCertifiedBodies(int body, string? refusal, double expectedArea) => host.Run(() =>
     {
         using var file = global::Rhino.FileIO.File3dm.Read(OwnerPipeTheoryAttribute.Model);
-        var shape = Assert.IsType<Brep>(file.Objects.Single(o => o.Attributes.ObjectId == Guid.Parse(id)).Geometry);
+        var bodies = file.Objects.Where(o => o.Geometry is Brep).ToArray();
+        Assert.Equal(5, bodies.Length);
+        var id = $"body-{body}";
+        var shape = Assert.IsType<Brep>(bodies[body].Geometry);
         Assert.True(shape.IsValid && shape.IsSolid);
         var plane = new Plane(new Point3d(65986, 40014, 14800), Vector3d.ZAxis);
         using var sections = SectionRegionEngine.Compute([new(id, shape, SectionStyleSnapshot.Default())],

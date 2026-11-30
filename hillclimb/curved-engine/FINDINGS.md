@@ -660,17 +660,17 @@ That is stricter than the contract needs and on the safe side.
 Not done (low items): an R-tree in the removal plan (the box test is linear and has not shown up in timings),
 recognition on a translated copy far from the origin, and a fingerprint guard on the recognition cache.
 
-### The owner's pipe node (`owner-1`)
+### The owner's pipe node (`owner-1`; body N = Brep index in file order)
 
 Millimetres, tolerance 0.001, about 65 m from the origin. Five closed CHS 216.3 x 6.
 
 | Pipe | Faces | Result | Why |
 |---|---:|---|---|
-| `3368e2f7` | 4 | recognised | tube between two oblique planes |
-| `6aaf0a84` | 4 | refused | a rim edge is further than a tolerance from the exact rim (stored edge tolerances are 0.03-0.04 mm against 0.001 mm) |
-| `417ea64b` | 11 | refused | ends coped by the other pipes' cylinders; three NURBS faces that are cylinders of radius 159.25 only at 1-10 mm |
-| `5dfd542b` | 9 | refused | coped ends; the bore itself is a NURBS face (a cylinder only at 1 mm) |
-| `7072d67a` | 12 | refused | coped ends; three NURBS faces |
+| body 1 | 4 | recognised | tube between two oblique planes |
+| body 0 | 4 | refused | a rim edge is further than a tolerance from the exact rim (stored edge tolerances are 0.03-0.04 mm against 0.001 mm) |
+| body 2 | 11 | refused | ends coped by the other pipes' cylinders; three NURBS faces that are cylinders of radius 159.25 only at 1-10 mm |
+| body 4 | 9 | refused | coped ends; the bore itself is a NURBS face (a cylinder only at 1 mm) |
+| body 3 | 12 | refused | coped ends; three NURBS faces |
 
 The one recognised pipe stays on native HLD because the refused pipes' boxes overlap it. So the drawing is unchanged by
 this class: Top 21.37 m Visible, 41.02 m Hidden, 6.50 m Unresolved, 2.0 s, before and after; SW 13.41 / 36.11 / 9.32 m.
@@ -713,8 +713,8 @@ Branch `feat/analytic-stage2`, on top of the stage 1 candidate `d8ca210` (which 
   finds no wrong Visible; in SW three samples are drawn Hidden where the check says Visible (bore-outline tips; see
   below).
 - **The node box is not there yet, and the remainder is outside this class.** Three of the five pipes reach the class
-  and are exact. The section route rejects the other two before the class sees them (`6aaf0a84`: provenance interval
-  extraction failed; `7072d67a`: self-intersecting); 17.8 m stays Unresolved for that reason. That is the native /
+  and are exact. The section route rejects the other two before the class sees them (body 0: provenance interval
+  extraction failed; body 3: self-intersecting); 17.8 m stays Unresolved for that reason. That is the native /
   section side, being changed on another branch.
 - **The mixed route is built and sound on our side, and is off by default.** Measured on the curved models it changes
   which lines native HLD gets wrong among the bodies that stay, and the composed route it switches those scenes to
