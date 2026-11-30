@@ -20,7 +20,7 @@ public sealed class PipeTrialTests(RhinoHost host, ITestOutputHelper output)
 {
     private static string Models => Environment.GetEnvironmentVariable("M2D_MODELS") ?? Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".t3", "m2d-plus-models");
-    private static string Model => Path.Combine(Models, "owner", "pipes-node-gdas.3dm");
+    private static string Model => OwnerModels.Resolve("owner-1");
     private static ViewRequest View(PreparedScene scene, string name, string engine = "pipes", object? source = null,
         string extra = "")
     {

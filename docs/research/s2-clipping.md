@@ -4,7 +4,7 @@ Research performed 2026-11-14. **Decision for M2: C for visibility — physical 
 
 Native A has a reproducible false-visible crossing curve. B's per-object occluding-section flag repairs that curve but drops points. Both native routes failed an excluded-occluder control. C is a foundation to implement with explicit contact/provenance checks, **not a claim that the MVP trim loop is production-ready**: the prototype itself loses a half-tolerance sliver and an exact contact face. The repairs and failure policy below are part of the recommendation.
 
-Only this report was written in the repository. All scripts, generated fixtures and results are in [the S2 scratch folder](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114). No commit, product-code change, installation, interactive document access, or intervention in another Rhino process was performed.
+Only this report was written in the repository. All scripts, generated fixtures and results are in [the S2 scratch folder](~/.t3/scratch/m2d-plus-s2-20261114). No commit, product-code change, installation, interactive document access, or intervention in another Rhino process was performed.
 
 ## Method and build identity
 
@@ -54,7 +54,7 @@ The independent line scorer passes C in all six scored scenes. A/B_global fail t
 
 ### Global versus per-object switches
 
-[global_modes.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/global_modes.json) tests global false/true against three actual overloads: `AddGeometry(g, tag)`, `AddGeometry(g, tag, false)`, and `AddGeometry(g, tag, true)`. On this build, toggling the global property alone changed neither the crossing-curve failure nor the points. Explicit **true** repaired the curve and returned zero points with either global setting. The solids-only flag control also dropped all points when point flags were false. Therefore the measured culprit is the **per-geometry occluding-section route**; the earlier combined-option experiment could not distinguish the two switches. Do not assume the global property substitutes for per-geometry flags.
+[global_modes.json](~/.t3/scratch/m2d-plus-s2-20261114/results/global_modes.json) tests global false/true against three actual overloads: `AddGeometry(g, tag)`, `AddGeometry(g, tag, false)`, and `AddGeometry(g, tag, true)`. On this build, toggling the global property alone changed neither the crossing-curve failure nor the points. Explicit **true** repaired the curve and returned zero points with either global setting. The solids-only flag control also dropped all points when point flags were false. Therefore the measured culprit is the **per-geometry occluding-section route**; the earlier combined-option experiment could not distinguish the two switches. Do not assume the global property substitutes for per-geometry flags.
 
 ### Separate judgments required by S2
 
@@ -227,8 +227,8 @@ All paths below are local evidence. The manifest contains full SHA-256 values fo
 Use the existing venv executable read-only:
 
 ```powershell
-$py = 'C:/Users/tomosandego/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Scripts/python.exe'
-$s2 = 'C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114'
+$py = "$HOME/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Scripts/python.exe"
+$s2 = "$HOME/.t3/scratch/m2d-plus-s2-20261114"
 & $py -B -u "$s2/scripts/api_probe.py"
 & $py -B -u "$s2/scripts/s2.py" routes
 & $py -B -u "$s2/scripts/s2.py" scope
@@ -251,62 +251,62 @@ Run groups serially. These scripts overwrite named scratch results; copy the evi
 
 <!-- S2_HASH_INVENTORY -->
 
-Full [manifest](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/manifest.json) SHA-256: `3ab40d0678efc92c0b1a0aee95b2996bbeb3a0074b452c02133f42285c3befe0`.
+Full [manifest](~/.t3/scratch/m2d-plus-s2-20261114/manifest.json) SHA-256: `3ab40d0678efc92c0b1a0aee95b2996bbeb3a0074b452c02133f42285c3befe0`.
 
 ### Scripts
 
 | Script | SHA-256 |
 |---|---|
-| [api_probe.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/scripts/api_probe.py) | `14f3f9caa1ba8c2ace7ab035d57f4835530c4b9279b96cbccf5df5e612399afb` |
-| [cp_probe.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/scripts/cp_probe.py) | `05a5273cf1149f53c0aa243ad6c1c241e5c19b5e1e94159b6ea0494343e91918` |
-| [extended.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/scripts/extended.py) | `c39fbfb61afa2ec2c50d909ee275a9ee474d28fdea5fd70486ec4620035f9eb6` |
-| [final_checks.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/scripts/final_checks.py) | `796b287c461989fd6b67e49726a8274d0bd37a97e8fd199d9051017cb4b4f032` |
-| [global_modes.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/scripts/global_modes.py) | `c53635539b82d7f990c4535712d105436917e846398e9c398e37ed2613df1cf7` |
-| [region_branches.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/scripts/region_branches.py) | `d05111758b1a2384a851fa0bebbb4817328681e1232c777012532757e9ed793d` |
-| [s2.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/scripts/s2.py) | `5f8e30518a785ddbb07747f83a190531dc8593d5f32a255a7478157b2cb0db48` |
-| [scope_resolution.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/scripts/scope_resolution.py) | `f3ea862255409edeea74c775d574038de53b34cf8d6fc21fd2129b675aa58d46` |
-| [score.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/scripts/score.py) | `73ee5af5b4cb10cd1bbc27f25f47cea9f5d2d866558dcc8e2d084b2afb69f5a3` |
-| [supplemental.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/scripts/supplemental.py) | `b2329530322c44959f14ea615c6736a5caa731c3ffc302fb71f409f27898a4f0` |
-| [verify.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/scripts/verify.py) | `ebb5957c97d6952b2ddc0170789597e3ac8dcac91cc07e55515ff19278d920f4` |
-| [write_inventory.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/scripts/write_inventory.py) | `b63ba8519a0575a73127c17450cf4f2b30e57a10e888a95ed663c36593ef0ea7` |
+| [api_probe.py](~/.t3/scratch/m2d-plus-s2-20261114/scripts/api_probe.py) | `14f3f9caa1ba8c2ace7ab035d57f4835530c4b9279b96cbccf5df5e612399afb` |
+| [cp_probe.py](~/.t3/scratch/m2d-plus-s2-20261114/scripts/cp_probe.py) | `05a5273cf1149f53c0aa243ad6c1c241e5c19b5e1e94159b6ea0494343e91918` |
+| [extended.py](~/.t3/scratch/m2d-plus-s2-20261114/scripts/extended.py) | `c39fbfb61afa2ec2c50d909ee275a9ee474d28fdea5fd70486ec4620035f9eb6` |
+| [final_checks.py](~/.t3/scratch/m2d-plus-s2-20261114/scripts/final_checks.py) | `796b287c461989fd6b67e49726a8274d0bd37a97e8fd199d9051017cb4b4f032` |
+| [global_modes.py](~/.t3/scratch/m2d-plus-s2-20261114/scripts/global_modes.py) | `c53635539b82d7f990c4535712d105436917e846398e9c398e37ed2613df1cf7` |
+| [region_branches.py](~/.t3/scratch/m2d-plus-s2-20261114/scripts/region_branches.py) | `d05111758b1a2384a851fa0bebbb4817328681e1232c777012532757e9ed793d` |
+| [s2.py](~/.t3/scratch/m2d-plus-s2-20261114/scripts/s2.py) | `5f8e30518a785ddbb07747f83a190531dc8593d5f32a255a7478157b2cb0db48` |
+| [scope_resolution.py](~/.t3/scratch/m2d-plus-s2-20261114/scripts/scope_resolution.py) | `f3ea862255409edeea74c775d574038de53b34cf8d6fc21fd2129b675aa58d46` |
+| [score.py](~/.t3/scratch/m2d-plus-s2-20261114/scripts/score.py) | `73ee5af5b4cb10cd1bbc27f25f47cea9f5d2d866558dcc8e2d084b2afb69f5a3` |
+| [supplemental.py](~/.t3/scratch/m2d-plus-s2-20261114/scripts/supplemental.py) | `b2329530322c44959f14ea615c6736a5caa731c3ffc302fb71f409f27898a4f0` |
+| [verify.py](~/.t3/scratch/m2d-plus-s2-20261114/scripts/verify.py) | `ebb5957c97d6952b2ddc0170789597e3ac8dcac91cc07e55515ff19278d920f4` |
+| [write_inventory.py](~/.t3/scratch/m2d-plus-s2-20261114/scripts/write_inventory.py) | `b63ba8519a0575a73127c17450cf4f2b30e57a10e888a95ed663c36593ef0ea7` |
 
 ### Result files
 
 | Evidence | SHA-256 |
 |---|---|
-| [api.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/api.json) | `26e72c86c45241f10f2227b08c70994849c891cd273aca780eed3b31390d5c77` |
-| [contacts.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/contacts.json) | `90954ea45289616107f6508ba1b6e287e2f8f16fed6d2e291c8dde6cd5893e9f` |
-| [controls.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/controls.json) | `c2203f26cff8ee1d1c6e0e5434a632087e93e19c1cec07c62922d27be7a786f0` |
-| [cp_probe.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/cp_probe.json) | `f63a630ae883dbd0f1aa558b601427d52f7a509526e73e9f2c16f3eb3476ea49` |
-| [depths.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/depths.json) | `f1215f009e83f64e2b05b4ac55f3348d8885b245aab4bca872a2f2215da5084a` |
-| [final_checks.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/final_checks.json) | `4ba58819f9c1d0e4af031f5277a306e64a545840d1db4aea2182d482aba8d33b` |
-| [global_modes.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/global_modes.json) | `c66a5a7d26168362a0aaac2d6106910ae2265b10d91a33125157dbf7481d312d` |
-| [region_branches.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/region_branches.json) | `1d43bfeca89d69b669f66d2b640e6fc0bbdc92de89e0bf51606ce5862cb62319` |
-| [regions.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/regions.json) | `a82803b4c53b28bb71942c3747ba1de376526ed6234e42d5b8079f555af70c1d` |
-| [routes.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/routes.json) | `b58e5724066654de12fa6a2fd80ffa2124d0b9e2f6c5b022975c06455fed4d6e` |
-| [scope.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/scope.json) | `cca90c2a29225253eee60a6ddb7ed2a2305c2637ffad3570496c4a3bb01a6826` |
-| [scope_resolution.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/scope_resolution.json) | `ea1165a28084cbe000ab71c0e55028dc6007aa6095bfc0641423a732484da2fe` |
-| [styles.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/styles.json) | `9033cdcf7f9ef4342520322c565f76ad0034386b43467c303c860584a7c75d82` |
-| [summary.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/summary.json) | `adc333003bd85bfaadaf35fefdfb3f73fdd5089823cf5d87117b75a9afa13954` |
-| [supplemental.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/supplemental.json) | `ac262dba7a231c6b4586dc117cceb317e933b96537a491c8a0d0559494339bcd` |
-| [verification.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/results/verification.json) | `6acca9c4c40b62be729fb00fda8ddc1e4d2a866c916c865509405799698d0b61` |
+| [api.json](~/.t3/scratch/m2d-plus-s2-20261114/results/api.json) | `26e72c86c45241f10f2227b08c70994849c891cd273aca780eed3b31390d5c77` |
+| [contacts.json](~/.t3/scratch/m2d-plus-s2-20261114/results/contacts.json) | `90954ea45289616107f6508ba1b6e287e2f8f16fed6d2e291c8dde6cd5893e9f` |
+| [controls.json](~/.t3/scratch/m2d-plus-s2-20261114/results/controls.json) | `c2203f26cff8ee1d1c6e0e5434a632087e93e19c1cec07c62922d27be7a786f0` |
+| [cp_probe.json](~/.t3/scratch/m2d-plus-s2-20261114/results/cp_probe.json) | `f63a630ae883dbd0f1aa558b601427d52f7a509526e73e9f2c16f3eb3476ea49` |
+| [depths.json](~/.t3/scratch/m2d-plus-s2-20261114/results/depths.json) | `f1215f009e83f64e2b05b4ac55f3348d8885b245aab4bca872a2f2215da5084a` |
+| [final_checks.json](~/.t3/scratch/m2d-plus-s2-20261114/results/final_checks.json) | `4ba58819f9c1d0e4af031f5277a306e64a545840d1db4aea2182d482aba8d33b` |
+| [global_modes.json](~/.t3/scratch/m2d-plus-s2-20261114/results/global_modes.json) | `c66a5a7d26168362a0aaac2d6106910ae2265b10d91a33125157dbf7481d312d` |
+| [region_branches.json](~/.t3/scratch/m2d-plus-s2-20261114/results/region_branches.json) | `1d43bfeca89d69b669f66d2b640e6fc0bbdc92de89e0bf51606ce5862cb62319` |
+| [regions.json](~/.t3/scratch/m2d-plus-s2-20261114/results/regions.json) | `a82803b4c53b28bb71942c3747ba1de376526ed6234e42d5b8079f555af70c1d` |
+| [routes.json](~/.t3/scratch/m2d-plus-s2-20261114/results/routes.json) | `b58e5724066654de12fa6a2fd80ffa2124d0b9e2f6c5b022975c06455fed4d6e` |
+| [scope.json](~/.t3/scratch/m2d-plus-s2-20261114/results/scope.json) | `cca90c2a29225253eee60a6ddb7ed2a2305c2637ffad3570496c4a3bb01a6826` |
+| [scope_resolution.json](~/.t3/scratch/m2d-plus-s2-20261114/results/scope_resolution.json) | `ea1165a28084cbe000ab71c0e55028dc6007aa6095bfc0641423a732484da2fe` |
+| [styles.json](~/.t3/scratch/m2d-plus-s2-20261114/results/styles.json) | `9033cdcf7f9ef4342520322c565f76ad0034386b43467c303c860584a7c75d82` |
+| [summary.json](~/.t3/scratch/m2d-plus-s2-20261114/results/summary.json) | `adc333003bd85bfaadaf35fefdfb3f73fdd5089823cf5d87117b75a9afa13954` |
+| [supplemental.json](~/.t3/scratch/m2d-plus-s2-20261114/results/supplemental.json) | `ac262dba7a231c6b4586dc117cceb317e933b96537a491c8a0d0559494339bcd` |
+| [verification.json](~/.t3/scratch/m2d-plus-s2-20261114/results/verification.json) | `6acca9c4c40b62be729fb00fda8ddc1e4d2a866c916c865509405799698d0b61` |
 
 ### New adversarial/semantic fixtures
 
 | Fixture | SHA-256 |
 |---|---|
-| [block_expanded.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/fixtures/block_expanded.3dm) | `be7a1dec826737af4f0db6cf0d53f7d0df38dacc4d50371978f2cea667a4b9ff` |
-| [block_straddle.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/fixtures/block_straddle.3dm) | `8fc7fa66a305dcc05a2815f2ce2762e2bf0e62051d6fc9ac16d383f93c955563` |
-| [crossing_curve.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/fixtures/crossing_curve.3dm) | `9029bb1c07750c41f43a1bae89080818dd20381e91e356bce69bd0aa9cb37037` |
-| [mesh_straddle.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/fixtures/mesh_straddle.3dm) | `5bc2a390f2a688258da2358c4576130fa80d6b94b487cfcf3acf08dbd36a529e` |
-| [points_cut_solid.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/fixtures/points_cut_solid.3dm) | `936ca620160462daee7716b282c5a0825ae70df875621938bb23765e9776b4c5` |
-| [region_branches.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/fixtures/region_branches.3dm) | `b20b7eaca4048523a642e9adee5b0c71c4a39ad7ab06232d80ed591195bfcb90` |
-| [removed_occluder.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/fixtures/removed_occluder.3dm) | `a3ddc948fcbf628bdbe012e74580069a845854039fda8b3844e01436b143418c` |
-| [rhs_void.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/fixtures/rhs_void.3dm) | `0dcdb54da4c2a5879f538b5657d1e6f5b239581a9e3d9cfdc16bcc39b18b9c7d` |
-| [scope_resolved.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/fixtures/scope_resolved.3dm) | `2ded059599c3409067cac28bc22ed9ee57b4adcaf633f18863b9bd959c754111` |
-| [scoped_depth.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/fixtures/scoped_depth.3dm) | `2f2376d731d3940438efabe14aac091d313c2a87fbef66033f58f8e8ef2a7cb5` |
-| [section_styles.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/fixtures/section_styles.3dm) | `a700d84c7502bc105448cefa72fbf3d729b51e30fadf8b73dc43924e25416afd` |
-| [straddle_front_removed.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/fixtures/straddle_front_removed.3dm) | `65f561ae0a81e2f8c22fcffade111a910075bbe9cf6d1041b206e67c5374aa3e` |
-| [tapered_depth.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-s2-20261114/fixtures/tapered_depth.3dm) | `ae91a8541d9ed73f46975b0cfaa5e1eb2a542b1b5399c7027b362b8a36931764` |
+| [block_expanded.3dm](~/.t3/scratch/m2d-plus-s2-20261114/fixtures/block_expanded.3dm) | `be7a1dec826737af4f0db6cf0d53f7d0df38dacc4d50371978f2cea667a4b9ff` |
+| [block_straddle.3dm](~/.t3/scratch/m2d-plus-s2-20261114/fixtures/block_straddle.3dm) | `8fc7fa66a305dcc05a2815f2ce2762e2bf0e62051d6fc9ac16d383f93c955563` |
+| [crossing_curve.3dm](~/.t3/scratch/m2d-plus-s2-20261114/fixtures/crossing_curve.3dm) | `9029bb1c07750c41f43a1bae89080818dd20381e91e356bce69bd0aa9cb37037` |
+| [mesh_straddle.3dm](~/.t3/scratch/m2d-plus-s2-20261114/fixtures/mesh_straddle.3dm) | `5bc2a390f2a688258da2358c4576130fa80d6b94b487cfcf3acf08dbd36a529e` |
+| [points_cut_solid.3dm](~/.t3/scratch/m2d-plus-s2-20261114/fixtures/points_cut_solid.3dm) | `936ca620160462daee7716b282c5a0825ae70df875621938bb23765e9776b4c5` |
+| [region_branches.3dm](~/.t3/scratch/m2d-plus-s2-20261114/fixtures/region_branches.3dm) | `b20b7eaca4048523a642e9adee5b0c71c4a39ad7ab06232d80ed591195bfcb90` |
+| [removed_occluder.3dm](~/.t3/scratch/m2d-plus-s2-20261114/fixtures/removed_occluder.3dm) | `a3ddc948fcbf628bdbe012e74580069a845854039fda8b3844e01436b143418c` |
+| [rhs_void.3dm](~/.t3/scratch/m2d-plus-s2-20261114/fixtures/rhs_void.3dm) | `0dcdb54da4c2a5879f538b5657d1e6f5b239581a9e3d9cfdc16bcc39b18b9c7d` |
+| [scope_resolved.3dm](~/.t3/scratch/m2d-plus-s2-20261114/fixtures/scope_resolved.3dm) | `2ded059599c3409067cac28bc22ed9ee57b4adcaf633f18863b9bd959c754111` |
+| [scoped_depth.3dm](~/.t3/scratch/m2d-plus-s2-20261114/fixtures/scoped_depth.3dm) | `2f2376d731d3940438efabe14aac091d313c2a87fbef66033f58f8e8ef2a7cb5` |
+| [section_styles.3dm](~/.t3/scratch/m2d-plus-s2-20261114/fixtures/section_styles.3dm) | `a700d84c7502bc105448cefa72fbf3d729b51e30fadf8b73dc43924e25416afd` |
+| [straddle_front_removed.3dm](~/.t3/scratch/m2d-plus-s2-20261114/fixtures/straddle_front_removed.3dm) | `65f561ae0a81e2f8c22fcffade111a910075bbe9cf6d1041b206e67c5374aa3e` |
+| [tapered_depth.3dm](~/.t3/scratch/m2d-plus-s2-20261114/fixtures/tapered_depth.3dm) | `ae91a8541d9ed73f46975b0cfaa5e1eb2a542b1b5399c7027b362b8a36931764` |
 
 The `bundled_*` scratch fixtures cover arc/circle/line/polyline/NURBS, box/concave/curved/trimmed/open Breps, coplanar annulus, extrusion, converted SubD, closed quad/tri and open/non-manifold meshes, terrain/building, column/slab, curved pipe, material-backed glass, RHS/CHS/I-beam, surface/point/contact and behind-occluder cases. Exact original input paths and hashes are in `manifest.inputs`; `summary.fixtures` gives the executed scene list. Expanded block originals were covered by the separate asymmetric block controls. Text/annotations and external large assets were outside this clipping-correctness spike.

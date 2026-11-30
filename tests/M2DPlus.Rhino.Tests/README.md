@@ -25,7 +25,7 @@ try {
 ```
 
 The existing resolver on the M0 research machine is at
-`C:/Users/tomosandego/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Lib/site-packages/rhinoinside/Rhino.Inside_v8_net8.0.dll`.
+`~/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Lib/site-packages/rhinoinside/Rhino.Inside_v8_net8.0.dll`.
 No resolver binary or licence is redistributed. The smoke test constructs a solid
 box, independently checks its volume, and reads the frozen `brep_box.3dm` fixture.
 M1a adds lifecycle races during a real HLD progress callback, independent analytic
@@ -80,7 +80,8 @@ coexist; never run curved-M or campus. No timing mutex is needed for correctness
 `TrimmedSlabTests` generates an exact saddle with a through-hole: its removed
 surface tangency must not block the transverse material cut (analytic area 7.18).
 Interior and trim-boundary tangencies must still be refused. `OwnerPipeSectionTests`
-optionally reads `owner/pipes-node-gdas.3dm` under `M2D_MODELS` (default
+optionally reads private model `owner-1` (resolved by label through the local
+`owner/manifest.json`) under `M2D_MODELS` (default
 `~/.t3/m2d-plus-models`) and skips if absent. That model currently retains three
 certified bodies and two honest refusals for loop direction/face association.
 Closed/valid Brep topology alone is insufficient.

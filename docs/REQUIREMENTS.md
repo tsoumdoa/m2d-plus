@@ -2,7 +2,7 @@
 
 Agreed with the owner on 2026-11-14. M2D+ is an MIT, open-source Grasshopper plugin for Rhino 8 (Windows, .NET 8) that makes 2D drawings from 3D models better than Rhino's Make2D: faster, more reliable, and much simpler to use.
 
-The Frame2D MVP (`C:/Users/tomosandego/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/output/frame2d-mvp`) is reference material only. Its engine pieces are ported selectively, after review and tests. Its UX (3 components, about 30 inputs) is rejected.
+The Frame2D MVP (`~/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/output/frame2d-mvp`) is reference material only. Its engine pieces are ported selectively, after review and tests. Its UX (3 components, about 30 inputs) is rejected.
 
 ## Principles
 

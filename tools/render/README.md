@@ -67,7 +67,7 @@ not interactive Rhino viewport screenshots.
 
 ```powershell
 ./tools/render/Render.ps1 -Engine m3 -Output artifacts/render/m3 -Models @(
-  'C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/fixtures/repeated_building_305.3dm',
+  "$HOME/.t3/scratch/m2d-plus-research-20261114/fixtures/repeated_building_305.3dm",
   "$env:M2D_MODELS/curved/curved-steel.3dm"
 )
 ```

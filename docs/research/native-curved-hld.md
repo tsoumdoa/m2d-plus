@@ -229,7 +229,7 @@ recognition does not remove all this native workload.
 
 ```powershell
 dotnet build tools/worker-bench/M2DPlus.WorkerBench.csproj -c Release -o artifacts/hld-harness
-$resolver = 'C:/Users/tomosandego/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Lib/site-packages/rhinoinside/Rhino.Inside_v8_net8.0.dll'
+$resolver = "$HOME/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Lib/site-packages/rhinoinside/Rhino.Inside_v8_net8.0.dll"
 # Run one command host at a time. Choose a new output directory.
 ./artifacts/hld-harness/M2DPlus.WorkerBench.exe hld $resolver $model $output command-owned
 # Use HLD_COMMAND_SCRIPT to repeat with hidden lines on.

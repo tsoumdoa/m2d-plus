@@ -22,7 +22,7 @@ The MVP's existing cache is not enough: it retained view/placement-dependent geo
 | GHa SHA-256 | `d819af0565e12bed6fc1d5404667b1e036bb7493981fb0643735df6a51d058cd` |
 | Model SHA-256 | `02a56b5803d0d6a80415bcd4a3b2b0cf44e1377ed9c7746a3cd50903238aa324` |
 
-Evidence: [machine.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/results/machine.json), [performance.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/results/performance.json), [large-native-plan-roi.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/results/large-native-plan-roi.json), [reuse_validation.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/results/reuse_validation.json), [controls.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/results/controls.json). The [scratch manifest](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/results/artifact-manifest.json) identifies support assemblies, source/scripts and fixtures. Result files record the actually loaded DLL and harness hashes. Old failed harness pilots are excluded, retained and explained in geometry-matrix.md.
+Evidence: [machine.json](~/.t3/scratch/m2d-plus-research-20261114/results/machine.json), [performance.json](~/.t3/scratch/m2d-plus-research-20261114/results/performance.json), [large-native-plan-roi.json](~/.t3/scratch/m2d-plus-research-20261114/results/large-native-plan-roi.json), [reuse_validation.json](~/.t3/scratch/m2d-plus-research-20261114/results/reuse_validation.json), [controls.json](~/.t3/scratch/m2d-plus-research-20261114/results/controls.json). The [scratch manifest](~/.t3/scratch/m2d-plus-research-20261114/results/artifact-manifest.json) identifies support assemblies, source/scripts and fixtures. Result files record the actually loaded DLL and harness hashes. Old failed harness pilots are excluded, retained and explained in geometry-matrix.md.
 
 All headless workers ran **serially**, in fresh licensed .NET 8 processes. Normal limits were 12 GiB aggregate private memory and a per-experiment wall cap; the large worker had a 300 s wall cap and requested cancellation at 150 s per solve. Memory peaks are sampled aggregate private bytes of the owned launcher and descendants, not exact high-water marks. No unrelated process was terminated. There was no clean-machine benchmark isolation, randomized engine order, cold-disk guarantee, GPU implementation, or interactive GH/redraw benchmark.
 
@@ -30,7 +30,7 @@ The standard performance/section fixtures use metres and 0.0001 tolerance. The s
 
 ## Measured: repeated building scene and six views
 
-Generated [305-object building](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/fixtures/repeated_building_305.3dm): five storeys, 250 repeated box panels, 50 curved cylindrical columns and five slabs. Native mode, full interacting scene every time, no crop, hidden included, two serial trials per view in one worker. External solve wall seconds:
+Generated [305-object building](~/.t3/scratch/m2d-plus-research-20261114/fixtures/repeated_building_305.3dm): five storeys, 250 repeated box panels, 50 curved cylindrical columns and five slabs. Native mode, full interacting scene every time, no crop, hidden included, two serial trials per view in one worker. External solve wall seconds:
 
 | View | Trials | Median | Output pieces |
 |---|---|---:|---:|
@@ -54,7 +54,7 @@ Typical phase magnitudes in these trials:
 
 ## Measured: 527 MiB campus model
 
-The old model was copied into scratch before use: [frame2d-large-campus.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/fixtures/frame2d-large-campus.3dm), [manifest](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/fixtures/frame2d-large-campus.json). It is 552,924,158 bytes, 2,983 objects, including 2,113 Breps, 24 extrusions, 18 NURBS surfaces, 721 curves and 107 meshes. It contains about 14.0 million mesh triangles, predominantly tiled terrain. **This is not a Brep-heavy 527 MiB building or a 50k-object benchmark.**
+The old model was copied into scratch before use: [frame2d-large-campus.3dm](~/.t3/scratch/m2d-plus-research-20261114/fixtures/frame2d-large-campus.3dm), [manifest](~/.t3/scratch/m2d-plus-research-20261114/fixtures/frame2d-large-campus.json). It is 552,924,158 bytes, 2,983 objects, including 2,113 Breps, 24 extrusions, 18 NURBS surfaces, 721 curves and 107 meshes. It contains about 14.0 million mesh triangles, predominantly tiled terrain. **This is not a Brep-heavy 527 MiB building or a 50k-object benchmark.**
 
 New run, Native mode, n=1 per view:
 
@@ -101,7 +101,7 @@ Actual private GH input reader and fingerprint stages, emulated on all 2,983 sou
 
 ### Historical evidence retained, not rerun here
 
-The handoff's matching final Core build completed Auto full plans at median 86.724 s, with approximately 141k pieces, but full sections were partial. It also recorded a native full elevation stopped by a **241.2 s wall watchdog at sampled 22.55 GiB**, and an earlier 16 GiB-limited elevation worker. These remain historical observations with their recorded route/budgets, not current rerun measurements. See [inherited native elevation](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/results/inherited/release-native-elevation-upper-budget.json), [inherited full section](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/results/inherited/release-full-section.json), [handoff study](C:/Users/tomosandego/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/output/frame2d-mvp/docs/PERFORMANCE_STUDY.md).
+The handoff's matching final Core build completed Auto full plans at median 86.724 s, with approximately 141k pieces, but full sections were partial. It also recorded a native full elevation stopped by a **241.2 s wall watchdog at sampled 22.55 GiB**, and an earlier 16 GiB-limited elevation worker. These remain historical observations with their recorded route/budgets, not current rerun measurements. See [inherited native elevation](~/.t3/scratch/m2d-plus-research-20261114/results/inherited/release-native-elevation-upper-budget.json), [inherited full section](~/.t3/scratch/m2d-plus-research-20261114/results/inherited/release-full-section.json), [handoff study](~/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/output/frame2d-mvp/docs/PERFORMANCE_STUDY.md).
 
 Do not compare the new Native 110,494 pieces directly with the old Auto 141k pieces as a speedup or correctness loss. Routes/output policy differ. Full elevation/oblique time/RAM hazards were not re-run because the inherited bounded failures already established the planning risk; a second expensive timeout would add little evidence.
 
@@ -175,7 +175,7 @@ Start with one budgeted native solve at a time per model/process. Pure immutable
 
 ## Measured: closed section regions and hatches for 500 objects
 
-Fixture: [section_500_objects.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/fixtures/section_500_objects.3dm), 200 boxes, 150 hollow RHS and 150 hollow CHS, all crossed at z=0, spaced apart, no union across objects. RHS/CHS were Boolean-constructed and checked by volume before use. This deliberately tests hollow topology rather than a failed inner-profile constructor.
+Fixture: [section_500_objects.3dm](~/.t3/scratch/m2d-plus-research-20261114/fixtures/section_500_objects.3dm), 200 boxes, 150 hollow RHS and 150 hollow CHS, all crossed at z=0, spaced apart, no union across objects. RHS/CHS were Boolean-constructed and checked by volume before use. This deliberately tests hollow topology rather than a failed inner-profile constructor.
 
 Three trials performed per-object BrepPlane intersection → JoinCurves → closed-loop check → CreatePlanarBreps → Hatch.Create. Median external total **1.775 s**, range **1.726–1.807 s**:
 
@@ -192,7 +192,7 @@ All three trials: **800 closed loops, zero open loops, 500 planar regions, 500 v
 
 The MVP's physical section preparation on those same 500 objects took **2.825 s**, yielding 500 retained fragments and 800 Cut segments, status ok. This is a different scope: it trims/caps occluding geometry but does not build regions/hatches. The stage costs cannot simply be added/subtracted as an optimized replacement claim.
 
-The timed file export contained **500 object-specific Cut layers, 800 boundary curves, 500 Hatch objects**. File/layer/geometry construction took **1.041 s**, file writing **0.215 s**, n=1. Reopening caught a separate export defect: every Hatch was geometrically valid, but pattern index 0 had no definition in the File3dm pattern table. The original timed [export](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/fixtures/section_500_hatched.3dm) is retained as evidence. The usable companion is [section_500_hatched_resolved.3dm](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/fixtures/section_500_hatched_resolved.3dm), with an explicit solid pattern definition; reopening verified **zero missing pattern references**. Its separate write took 0.182 s. See [asset-verification.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/results/asset-verification.json). Geometry-valid Hatch objects alone do not certify a complete CAD export. Rhino 8 object/layer section-style inheritance, pattern scaling, pattern display generation and interactive bake were not benchmarked.
+The timed file export contained **500 object-specific Cut layers, 800 boundary curves, 500 Hatch objects**. File/layer/geometry construction took **1.041 s**, file writing **0.215 s**, n=1. Reopening caught a separate export defect: every Hatch was geometrically valid, but pattern index 0 had no definition in the File3dm pattern table. The original timed [export](~/.t3/scratch/m2d-plus-research-20261114/fixtures/section_500_hatched.3dm) is retained as evidence. The usable companion is [section_500_hatched_resolved.3dm](~/.t3/scratch/m2d-plus-research-20261114/fixtures/section_500_hatched_resolved.3dm), with an explicit solid pattern definition; reopening verified **zero missing pattern references**. Its separate write took 0.182 s. See [asset-verification.json](~/.t3/scratch/m2d-plus-research-20261114/results/asset-verification.json). Geometry-valid Hatch objects alone do not certify a complete CAD export. Rhino 8 object/layer section-style inheritance, pattern scaling, pattern display generation and interactive bake were not benchmarked.
 
 McNeel's [Hatch API](https://developer.rhino3d.com/api/rhinocommon/type/rhino.geometry.hatch/) supports curve-loop and explicit outer/inner-loop creation. Region/hatch generation is feasible at building scale; the hard part is deciding and preserving valid topology and style semantics, not the raw Hatch constructor cost.
 
@@ -240,8 +240,8 @@ For strict hard cancellation/crash/RAM containment, a separate licensed worker p
 
 ```powershell
 $env:PYTHONDONTWRITEBYTECODE = '1'
-$py = 'C:/Users/tomosandego/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Scripts/python.exe'
-$r = 'C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114'
+$py = "$HOME/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Scripts/python.exe"
+$r = "$HOME/.t3/scratch/m2d-plus-research-20261114"
 & $py -B -u "$r/scripts/supervise.py" performance 600 12
 & $py -B -u "$r/scripts/supervise.py" reuse_validation 180 12
 & $py -B -u "$r/scripts/supervise.py" controls 120 12
@@ -250,6 +250,6 @@ $r = 'C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114'
 & $py -B -u "$r/scripts/verify_assets.py"
 ```
 
-Run serially, using a copied scratch folder to preserve existing evidence. Helpers: [performance_experiments.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/scripts/performance_experiments.py), [reuse_validation.py](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/scripts/reuse_validation.py), [statistics.json](C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/results/statistics.json). A licensed Rhino 8/.NET 8 installation and the copied binaries are required; no Grasshopper Libraries installation is involved.
+Run serially, using a copied scratch folder to preserve existing evidence. Helpers: [performance_experiments.py](~/.t3/scratch/m2d-plus-research-20261114/scripts/performance_experiments.py), [reuse_validation.py](~/.t3/scratch/m2d-plus-research-20261114/scripts/reuse_validation.py), [statistics.json](~/.t3/scratch/m2d-plus-research-20261114/results/statistics.json). A licensed Rhino 8/.NET 8 installation and the copied binaries are required; no Grasshopper Libraries installation is involved.
 
 No 50k-object, Brep-heavy 500 MiB, GPU, real owner-project, complete freeform drawing oracle, parallel-view throughput, interactive UI latency, worker IPC, or full section-style integration benchmark was performed. Expected gains outside the measured stage/fixture scopes remain estimates. The repeated Native west-view hidden-line variation and the native section/point behavior are open kernel/integration investigations, not explained bugs.

@@ -5,7 +5,7 @@
 set -u
 label="$1"; model="$2"; view="$3"; limit="${4:-1500}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-resolver="C:/Users/tomosandego/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Lib/site-packages/rhinoinside/Rhino.Inside_v8_net8.0.dll"
+resolver="$HOME/.t3/scratch/2026-11-13-i-noticed-that-make2d-in-2f66c87c/.venv/Lib/site-packages/rhinoinside/Rhino.Inside_v8_net8.0.dll"
 out="$root/artifacts/perf-f/final/$label"; mkdir -p "$out/main" "$out/new"
 # SKIP_MAIN=1 reuses an earlier main run (main does not change between candidate builds).
 if [ "${SKIP_MAIN:-}" != "1" ] || [ ! -f "$out/main.log" ]; then

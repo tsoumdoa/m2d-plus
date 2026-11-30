@@ -326,7 +326,7 @@ internal static class PipeGate
     }
     private static Fixture[] Generate(string root)
     {
-        var owner = Path.Combine(root, "owner", "pipes-node-gdas.3dm");
+        var owner = RasterBench.Model(root, "owner-1");
         if (Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(owner))) != OwnerSha256)
             throw new InvalidDataException("Owner model SHA-256 changed; the pinned scaling recipe needs review");
         using var original = File3dm.Read(owner) ?? throw new IOException("Cannot read " + owner);

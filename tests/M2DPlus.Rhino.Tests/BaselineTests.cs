@@ -213,7 +213,8 @@ public sealed class BaselineTests(RhinoHost host, ITestOutputHelper output)
 
     [RhinoFact] public void BuildingSixViewsIsGatedForCompletionAndQualityButNotElapsedTime() => host.Run(() =>
     {
-        var path = Environment.GetEnvironmentVariable("M2D_BUILDING_FIXTURE") ?? "C:/Users/tomosandego/.t3/scratch/m2d-plus-research-20261114/fixtures/repeated_building_305.3dm";
+        var path = Environment.GetEnvironmentVariable("M2D_BUILDING_FIXTURE") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".t3", "scratch", "m2d-plus-research-20261114", "fixtures", "repeated_building_305.3dm");
         Assert.True(File.Exists(path), "Set M2D_BUILDING_FIXTURE to the research 305-object fixture.");
         using var document = RhinoDoc.OpenHeadless(path); using var cache = new SceneCache();
         var timer = Stopwatch.StartNew(); var scene = Capture(document, cache);
