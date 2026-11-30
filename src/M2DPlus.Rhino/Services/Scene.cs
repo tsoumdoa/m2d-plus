@@ -93,10 +93,11 @@ public sealed class PreparedScene : IDisposable
     internal IReadOnlyList<SceneLeaf> TransportLeaves => _leaves;
     private List<PreparedLeaf>? _prepared;
     /// <summary>Section validation verdicts, reused by every view of this scene and cleared with it.</summary>
-    internal Sections.SectionVerdictCache SectionVerdicts { get; } = new();
+    internal Sections.SectionVerdictCache SectionVerdicts { get; }
     internal IReadOnlyDictionary<string, int> Unsupported { get; }
     internal IReadOnlyList<string> Conversions { get; }
     public string Revision { get; }
+    internal uint DocumentSerial { get; }
     public BoundingBox Bounds { get; }
     public double Tolerance { get; }
     internal bool Millimetres { get; }
@@ -108,9 +109,19 @@ public sealed class PreparedScene : IDisposable
     public int PreparationCount { get; private set; }
     public string VisibilityRevision { get; }
     internal IReadOnlyDictionary<string, SourceSection> SourceMetadata { get; }
-    internal PreparedScene(string revision, List<SceneLeaf> leaves, Dictionary<string, int> unsupported, double tolerance, bool millimetres = true, double angleTolerance = Math.PI / 180, double millimetresPerUnit = 1)
+    internal PreparedScene(string revision, List<SceneLeaf> leaves, Dictionary<string, int> unsupported, double tolerance, bool millimetres = true, double angleTolerance = Math.PI / 180, double millimetresPerUnit = 1,
+        Sections.CompletedSectionVerdicts? completedVerdicts = null, uint documentSerial = 0)
     {
         Millimetres = millimetres; AngleTolerance = angleTolerance; MillimetresPerUnit = millimetresPerUnit;
+        DocumentSerial = documentSerial;
+        using (var policy = new SceneHash())
+        {
+            policy.Add("completed-canonical-section-v1"); policy.Add("normalise-v2");
+            policy.Add(Sections.SectionValidation.Policy); policy.Add(Sections.StableSectionCertificate.Route);
+            policy.Add(millimetresPerUnit); policy.Add(millimetres); policy.Add(angleTolerance);
+            if (completedVerdicts is not null) policy.Add(Encoding.UTF8.GetString(WorkerCodec.Encode(WorkerCodec.Fingerprint())));
+            SectionVerdicts = new(completedVerdicts, policy.Finish(), documentSerial);
+        }
         SourceMetadata = new ReadOnlyDictionary<string, SourceSection>(leaves.ToDictionary(l => l.Identity, l => l.Section, StringComparer.Ordinal));
         // Streamed, not one giant JSON string: the same fields, hashed in order.
         using (var hash = new SceneHash())
@@ -216,7 +227,9 @@ public sealed class SceneCache : IDisposable
     private readonly Dictionary<string, LeaseEntry<PreparedScene>> _scenes = new();
     private readonly object _sync = new();
     private readonly ByteLru<string> _retention;
-    public SceneCache(long retainedBudget = 128L * 1024 * 1024) { _retention = new(retainedBudget); }
+    internal Sections.CompletedSectionVerdicts CompletedVerdicts { get; } = new(observeDocumentClose: true);
+    public SceneCache(long retainedBudget = 128L * 1024 * 1024)
+    { _retention = new(retainedBudget); }
     public long RetainedBytes { get { lock (_sync) return _retention.RetainedBytes; } }
     public int GeometryHits { get; private set; }
     public int SceneHits { get; private set; }
@@ -271,7 +284,7 @@ public sealed class SceneCache : IDisposable
             return lease;
         }
     }
-    internal LeaseEntry<PreparedScene>.Lease Scene(string key, List<SceneLeaf> leaves, Dictionary<string, int> unsupported, double tolerance, bool millimetres = true, double angleTolerance = Math.PI / 180, double millimetresPerUnit = 1)
+    internal LeaseEntry<PreparedScene>.Lease Scene(string key, List<SceneLeaf> leaves, Dictionary<string, int> unsupported, double tolerance, bool millimetres = true, double angleTolerance = Math.PI / 180, double millimetresPerUnit = 1, uint documentSerial = 0)
     {
         lock (_sync)
         {
@@ -280,7 +293,7 @@ public sealed class SceneCache : IDisposable
             {
                 SceneHits++; _retention.Touch("s/" + cacheKey); foreach (var leaf in leaves) leaf.Geometry.Dispose(); return found.Acquire();
             }
-            var scene = new PreparedScene(key, leaves, unsupported, tolerance, millimetres, angleTolerance, millimetresPerUnit);
+            var scene = new PreparedScene(key, leaves, unsupported, tolerance, millimetres, angleTolerance, millimetresPerUnit, CompletedVerdicts, documentSerial);
             var added = new LeaseEntry<PreparedScene>(scene); var lease = added.Acquire();
             _scenes.Add(cacheKey, added);
             _retention.Add("s/" + cacheKey, scene.EstimatedBytes, () => { _scenes.Remove(cacheKey); added.Dispose(); });
@@ -291,6 +304,7 @@ public sealed class SceneCache : IDisposable
     {
         lock (_sync)
         {
+            CompletedVerdicts.Clear();
             _retention.Dispose();
             _fingerprints.Clear();
         }

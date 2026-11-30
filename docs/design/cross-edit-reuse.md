@@ -1,9 +1,10 @@
 # Cross-edit reuse — stage 1
 
 2026-11-29; base `2a9adb8` (PR #80, default drawing tolerance 0.1 mm).
-Stage-1 research is retained below. §3A documents the uncommitted implementation
-on top of `ff62c77` (the section-gate fix), incorporating Astra's review. §3B
-remains a separate design.
+Stage-1 research and earlier implementation cohorts are retained below. §3A is
+on main. §3B adds a separate completed-canonical-verdict store above scene lifetime;
+its uncommitted integration is based on main `7a3ce5c` with worker schema 6.
+The latest integration gates are at the end of §3B.
 
 ## Evidence and current behaviour
 
@@ -129,7 +130,7 @@ invalidates every sibling. Per-source/subset independence is not claimed.
 ### Explicit outcomes and routes
 
 `ViewDrawing.Reuse` is an explicit `DrawingReuse` outcome (default non-reusable),
-carried losslessly with `Reused` and `Realization` through the schema-5 worker
+carried losslessly with `Reused` and `Realization` through the schema-6 worker
 codec; exact assembly fingerprints prevent older engines sharing this wire state.
 Successful solves and deterministic source/view refusals are explicitly reusable;
 Unset alone does not prohibit reuse. Native execution/conversion/intersection
@@ -295,10 +296,24 @@ of Restyle. Per-observation logs and the restyle summary remain outside git.
 
 ## 3B — validation across scene revisions
 
-**GO for validation verdicts:** 3.960 s saved per unrelated edit exceeds the 2 s
-bar. Full worker redraw saving is an estimate until implementation; the direct
-preparation probe changes only verdict lifetime. Limit the first design to
-**validation verdicts**, not a cache of the whole section result.
+The stage-1 **3.960 s** preparation saving motivated this experiment; it was not
+an end-to-end worker measurement. The 2026-11-30 preflight separately retains
+**only completed canonical values**, keeps local dedup scene-scoped, and measures
+single-object edited redraws through the production worker/presentation path at
+0.1 mm. Results and final gates are recorded in
+`evidence/verdict-reuse-2026-11-30/implementation-report.md` under the models root.
+The scope remains **validation verdicts**, not a cache of the whole section result.
+
+The preflight passes the 2 s stop bar: three adjacent baseline/reuse edit pairs
+save **4.129 / 3.974 / 6.704 s**, a **4.129 s paired median**. Full redraw medians
+are **52.393 → 45.912 s** (difference of medians **6.481 s**, a distinct statistic).
+Validation medians are **4.209301 → 0.000557 s**. Every reuse sample hits all
+**216** canonical verdicts with zero canonical or local computations; all scenes
+have **1598** captured sources and Plan A depth **4000 mm**. This temporary,
+completed-canonical-only instrumentation is retained outside git. Each measured
+capture/worker/presentation observation holds and separately releases the shared
+timing mutex. A WPF quota error occurred at host process exit after all measured
+replies/JSON rows completed; subsequent licensed fixture hosts ran normally.
 
 `SectionRegionEngine.ComputeLocal` settles verdicts, then creates a `SharedSource`
 per source. `SharedSource` shares conversion/component splits and near certificate
@@ -315,6 +330,23 @@ store cannot accelerate worker validation by itself. First scope: the same
 persistent worker (notably one heavy Plan A view); a migrated/restarted worker is
 cold. Do not add prep sharding, worker affinity or a verdict-transfer protocol just
 to claim a guaranteed multi-worker hit rate.
+
+`CompletedSectionVerdicts` is owned separately by each `SceneCache` and by each
+`DrawingWorkerServer.Run` lifetime. `PreparedScene.SectionVerdicts` borrows it;
+scene replacement/disposal never retires the completed store. The original
+scene-local canonical/local dictionaries, `Lazy<CompletedVerdict>` execution,
+`ReuseScope` failure propagation and identity-matched fault eviction remain.
+Only `CompletedVerdict(Message, Reusable=true)` values enter the completed store.
+An empty message does not imply cacheability. Noncanonical sources continue with
+scene-local validation. No geometry, conversion, certificate, closure, pending
+Lazy or worker reply is retained by the completed store.
+
+Persistent keys hash typed, length-prefixed fields with SHA-256: the policy/unit/
+full worker fingerprint namespace, canonical stable-identity/content key, exact
+scale, tolerance, and local `SectionValidation.Key`. The latter includes the
+oriented near/far plane equations, validation policy and margin. The namespace
+also includes `normalise-v2`, certificate route, millimetres per unit, unit mode
+and angle tolerance. Participation, opacity and style selection still run afresh.
 
 Use the existing canonical verdict identity: document/session + definition-leaf
 stable identity and full source content SHA-256 (`SceneLeaf.Key`), canonical scale,
@@ -341,14 +373,144 @@ The remaining 7.876 s is not a demonstrated per-source cache saving: aggregate
 work and owned-copy costs would still apply.
 
 Bound each completed-verdict store to **8 MiB and 8192 entries**, byte-accounting
-keys/messages plus overhead. Completed values are immutable strings/status codes;
+keys/messages plus overhead. A separate document retirement map is capped at
+8192 serials (conservatively <=1 MiB); new unknown documents do not persist values
+at that capacity. Closed serial markers survive Clear until the store dies, so
+late scenes cannot resurrect a closed document. Completed values are immutable strings/status codes;
 pending computations hold the scene lease and are never retained. Eviction needs
 no native disposal. Compute outside the store lock; insert only if its clear epoch
 is still current. A worker's store stays inside its existing Job Object cap;
 restart/crash/runtime mismatch starts empty. Document close, cache-clear epoch and
 policy/build changes invalidate it. Explicit Clear cache must propagate to owned
 workers under their batch/slot gates (or retire those workers), without touching
-another process. No durable cache or transport format change is part of this stage.
+another process. No durable cache or verdict-transfer protocol is part of this stage.
+
+Clear increments the completed-store epoch before retiring scene owners. Live
+scenes lazily invalidate both scene-local dictionaries when that epoch changes;
+their captured epoch cannot refill or borrow the cleared completed store.
+Document close forgets only completed verdicts tagged with that document serial;
+it preserves scene/geometry owners, other documents and worker PIDs. One static
+handler holds weak store/pool registrations. DocumentWatch's host-thread headless
+fallback calls the same idempotent handler; it has no cache collection. Unrelated
+self-test documents cause no cache invalidation or worker traffic. Workers receive
+a targeted `forgetdocument` message under batch then slot gates; no geometry or
+verdicts are transferred. Clear still retires workers asynchronously. A queued,
+still-current request reads the latest epoch after taking the batch gate and runs
+on fresh workers, rather than being cancelled by another component's Clear.
+An active batch finishes or is cancelled by its caller before retirement. All
+background retirement/forget faults are observed and logged through Trace. No
+worker process is killed on the UI thread. Mac retains only in-process invalidation.
+
+For the single-thread correctness gate, worker requests now explicitly carry
+`MultipleThreads`, preserving its true default. Older workers cannot accept the
+changed engine fingerprint; drawing-result transport now uses schema 6. Execution
+work counters and timings describe the current work and can shrink with reuse;
+domain/refusal diagnostics and drawing geometry remain the parity targets.
+
+The final Release single-thread worker gate passes on all four edited scenes.
+Piece/region archives (including hatches and edge provenance), stored drawing
+values and domain/refusal diagnostics are byte-identical with reuse versus a
+fresh worker. Sections-only warmups seed verdicts; both compared drawings execute
+full HLD, and the edited scene's visibility revision is asserted to change.
+
+| Model/view | Pieces | Regions | Section refusals | Exact parity |
+|---|---:|---:|---:|---|
+| owner-2 Plan A | 24,027 | 145 | 12 | pass |
+| owner-2 Plan B | 34,570 | 163 | 4 | pass |
+| japanese-house-v2.3dm jh-plan | 2,679 | 261 | 0 | pass |
+| japanese-house-v2.3dm jh-section | 4,495 | 171 | 0 | pass |
+
+Debug/Release builds and the forced hook pass (625 Core, including the required
+Release IL scan, plus 149 GH UI-model tests). The final 232-case Release section/
+per-view/platform matrix has 231 passes and one existing exact-area failure on
+each of .NET 8/10: ContactDrawingTests expects 6 but Rhino returns
+6.0000000000000018. Unchanged `3668a28` reproduces that failure on both runtimes.
+Its assertion remains intact; no existing assertion was changed or removed.
+HldSectionAcceptanceTests now selects workers from the current configuration
+instead of hardcoding Debug, preserving all geometry/codec assertions.
+
+### Final 3B production gate (2026-11-30)
+
+**NO-GO under the required gates.** The mandatory owner-2 Plan A preflight passed (4.1291272 s median paired saving), and the four edited-scene single-thread geometry/values/refusal gates pass. The production cold median gate fails; the licensed suites also retain the proven unchanged-base exact-area failure described above. No existing assertion was weakened.
+
+Three Release observations per build, interleaved against unchanged 3668a28. Complete three-view DrawingCache sets run through one persistent worker, with a fresh capture after the same-identity small-object edit. Owner-2 uses Plan A/Plan B/Top (3281 sources); the public model uses jh-top/jh-plan/jh-south (2362). Capture, lookup, worker transport, native threaded HLD and whole-set presentation are timed. Host/model open, setup, IO and disposal are excluded; GH canvas/tree emission is not measured. Cold starts fresh. Every pair confirms the same worker; edits miss all three 3A whole-view results. Mutex ownership is limited to each observation, released between; other agents/processes are untouched. This claims no multi-worker affinity or migration guarantee.
+
+Medians in seconds (positive cold change is slower; positive edit saving is faster):
+
+| Dataset | Cold base, s | Cold reuse, s | Cold change, s | Edit base, s | Edit reuse, s | Edit saving, s |
+|---|---:|---:|---:|---:|---:|---:|
+| owner-2 | 193.717051 | 205.693752 | 11.976701 | 201.337092 | 190.866794 | 10.470298 |
+| japanese-house | 30.179624 | 26.744191 | -3.435432 | 27.131711 | 24.206240 | 2.925471 |
+
+owner-2: paired edit savings [-1.525754, 17.657948, 15.825582] s; median paired saving **15.825582 s**. japanese-house: paired edit savings [1.318116, 4.911714, -0.073549] s; median paired saving **1.318116 s**.
+
+Validation-phase medians across the set fall from 12.463274 to 0.002328 s for owner-2 and 0.217983 to 0.001392 s for japanese-house. Native HLD variation also contributes to the total-latency differences. The fixed cohort does not establish no cold regression. All completed observations are retained. Full arrays, methodology, logs, runtime matrices and changed files are in the external evidence/verdict-reuse-2026-11-30/implementation-report.md. The implementation remains uncommitted for review; these results do not justify a passing optimization claim.
+
+### Time-boxed 3B cold-path follow-up (2026-11-30)
+
+**GO under the revised follow-up performance gate.** The original cohort and NO-GO decision above are retained. An independent alternating n=3 cohort uses the original uninstrumented harness and byte-identical engines. Cold passes when the absolute median difference is <=3 s or ranges overlap; edit passes at >=2 s median paired saving.
+
+| Cohort | Cold base median, s | Cold reuse median, s | Cold change, s | Edit base median, s | Edit reuse median, s | Median paired edit saving, s |
+|---|---:|---:|---:|---:|---:|---:|
+| Original | 193.717051 | 205.693752 | 11.976701 | 201.337092 | 190.866794 | 15.825582 |
+| Follow-up | 193.797208 | 190.147686 | -3.649522 | 186.436695 | 198.754342 | 6.342838 |
+
+Raw edit medians worsened from 186.436695 to 198.754342 s (+12.317647 s); the declared paired-median saving is +6.342838 s. The follow-up GO applies to that paired criterion and does not claim consistent per-run latency improvement.
+
+Fresh cold ranges are [190.032850, 216.035772] / [188.691575, 206.047624] s (overlap: True). All six pairs keep one persistent worker. All four exact single-thread parity gates use the same restored engine; no production-code optimization or assertion change was made.
+
+Cold profiling counts 478 canonical validations on both builds, 2914 host geometry copies and 3759 worker copies on both, and identical 86571613-byte scene payloads. Added persistent key/lookup/insertion work totals 0.0050444 s and 863056 allocated managed bytes, retaining 478 entries /183806 accounted bytes. The full validation loop outside native canonical bodies is 0.0090698 s base /0.0160218 s reuse. Completed verdicts never enter transport DTOs. Capture, codec and GC show no seconds-level added work. The original cold gap is concentrated in native HLD/section execution; changing cache representation or offloading insertion would not address those measured seconds.
+
+Temporary probes were removed and restored engine hashes match the prior parity/runtime evidence exactly. The known licensed exact-area baseline assertion remains unchanged. Full counts, phase tables, raw arrays, gate calculation and probe patch live in external evidence/verdict-reuse-2026-11-30/followup/implementation-report.md. No commit or push.
+
+### Integration onto main ea34c1c (2026-11-30)
+
+The uncommitted 3B change was transplanted onto current main ea34c1c, including #81/#83/#82/#84/#85/#86/#87, with no conflicts. The test README auto-merged; main effective-tolerance automatic depth, view-box back margin and privacy cleanup remain. No additional production-code change was needed. The earlier timing cohorts above remain historical evidence on the prior base; this integration makes no new timing claim.
+
+Debug/Release builds have zero warnings/errors. The forced hook passes 638 Core (current Release IL scan required) plus 149 GH UI-model tests. The six requested classes plus contact control run on .NET 8 and 10: 40/42 pass on each. The only failures are the two pre-existing RerunTests recolour cases (+1 unexpected HLD call), left for the separate fix. Contact-area now passes on both runtimes. No existing assertion changed or removed.
+
+All four current-engine single-thread worker parity gates pass exact archives/loci, values, regions/hatches/provenance and domain/refusal diagnostics:
+
+| Model/view | Pieces | Regions | Exact archive / values / domain diagnostics |
+|---|---:|---:|---|
+| owner-2 Plan A | 24058 | 145 | pass |
+| owner-2 Plan B | 34571 | 163 | pass |
+| japanese-house jh-plan | 2680 | 261 | pass |
+| japanese-house jh-section | 4494 | 171 | pass |
+
+The correctness harness owns one coordinator and one contained worker, runs serially and takes no timing mutex. Detailed counts, conflict audit and final file list are in external evidence/verdict-reuse-2026-11-30/main-rebase/implementation-report.md. No commit or push.
+
+### Independent-review fixes (2026-11-30)
+
+Clear now lets current queued requests continue using the latest worker epoch. Document close invalidates only serial-tagged completed verdicts through one weak registry and a targeted `forgetdocument` worker message; scene/geometry caches and unrelated documents/workers survive. Background faults are observed/logged; CompletedStoreHits includes within-scene store reads. Bounded retirement metadata adds <=1 MiB /8192 serials beyond the 8 MiB value cap. Closed markers persist until store lifetime ends; at capacity unknown documents compute without persistent admission.
+
+The forced hook passes 638 Core +149 GH. The expanded Worker/3B/reuse/rerun selection passes 90/92 on each of .NET 8 and 10, with only the two known recolour failures. Contact-area passes. All four fresh final-engine single-thread parity gates pass:
+
+| Model/view | Pieces | Regions | Exact archive / values / domain diagnostics |
+|---|---:|---:|---|
+| owner-2 Plan A | 24066 | 145 | pass |
+| owner-2 Plan B | 34569 | 163 | pass |
+| japanese-house jh-plan | 2669 | 261 | pass |
+| japanese-house jh-section | 4507 | 171 | pass |
+
+WorkerNativeSettingsTests' exact Request-name assertion adds MultipleThreads (no weakening); numeric cache assertions only rename the property. That review phase retained schema 4 pending the recolour rebase; the combined wire shape now uses schema 6 after integration over main #92. Full changes, counts and file list: external evidence/verdict-reuse-2026-11-30/review-fixes/implementation-report.md. No commit or push.
+
+### Main integration, schema 6 (2026-11-30)
+
+Integrated without committing over origin/main 7a3ce5c (#92/#88/#90/#91). The sole text conflict, WorkerNativeSettingsTests, keeps the exact expanded Request shape and schema6. Main's recolour visibility, withheld overlap-region transport and boolean exception filters are retained; CompletedSetCache/ViewReuse are unchanged from main. Scene.DocumentSerial, Request.MultipleThreads and targeted document retirement now use worker schema6.
+
+Final forced hook:640 Core +149 GH pass, including source/Release-IL filter guards. Requested selections:100 licensed Rhino +11 CompletedSetCache tests pass on each of .NET8 and10. Rerun and contact-area controls are all green. Full .NET8 solution:640 Core +149 GH +607 Rhino pass,2 optional profiling skips,0 failures. Its initial run found a second old schema5 assertion in ScopeFirstTests; both schema assertions now require6 and the complete run was repeated. Exact Request-shape assertion adds MultipleThreads; no assertion is weakened or removed.
+
+All four fresh edited-scene worker parity gates pass with MultipleThreads=false. Exact archive comparison is strengthened to include main's private OverlapOnlyRegions alongside Pieces/Regions, report values and domain/refusal diagnostics.
+
+| Model/view | Pieces | Regions | Exact archive / values / diagnostics |
+|---|---:|---:|---|
+| jh-plan | 2674 | 261 | pass |
+| jh-section | 4480 | 171 | pass |
+| owner-2 Plan A | 24054 | 145 | pass |
+| owner-2 Plan B | 34555 | 163 | pass |
+
+Detailed conflicts, counts, assertion list and final files: external evidence/verdict-reuse-2026-11-30/schema6-rebase/implementation-report.md. One owned licensed test/coordinator at a time, no new performance timing, no commit/push.
 
 ## Proof gates for a later implementation
 

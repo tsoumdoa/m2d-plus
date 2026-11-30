@@ -612,7 +612,7 @@ public sealed class SceneCapture : IDisposable
         }
         Add(CapturePhase.Signature, signatureSince);
         var sceneSince = Mark();
-        var lease = cache.Scene(hash, leaves, unsupported, tolerance, _millimetres, _angleTolerance, _millimetresPerUnit);
+        var lease = cache.Scene(hash, leaves, unsupported, tolerance, _millimetres, _angleTolerance, _millimetresPerUnit, _document.RuntimeSerialNumber);
         Add(CapturePhase.Scene, sceneSince);
         return lease;
     }

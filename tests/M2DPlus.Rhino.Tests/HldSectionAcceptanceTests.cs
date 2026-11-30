@@ -21,7 +21,8 @@ public sealed class HldSectionAcceptanceTests(RhinoHost host)
         var identity=new RequestIdentity(scene.Value.Revision,view.Revision,"hld-sections",1);
         using var local=NativeDrawing.SolveBorrowedAsync(scene.Value,identity,[view],new(),default,null).GetAwaiter().GetResult();
         using var pool=new DrawingWorkerPool(new(){Count=1,Directory=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
-            "../../../../../src/M2DPlus.Worker/bin/Debug/net"+Environment.Version.Major+".0-windows"))});
+            "../../../../../src/M2DPlus.Worker/bin",new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name,
+            "net"+Environment.Version.Major+".0-windows"))});
         using var worker=pool.SolveAsync(scene.Value,identity,[view],new(),default).GetAwaiter().GetResult();
         var target=new Plane(new Point3d(100,20,30),Vector3d.YAxis,Vector3d.ZAxis);
         using var presented=DrawingPresentation.Apply(worker,identity,[view],[target]);

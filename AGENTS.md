@@ -88,7 +88,7 @@ Drawing sets (two or more views) and jobs too large for in-process run in a pool
 persistent headless workers, one whole view per worker ([design](docs/design/drawing-workers.md)):
 named pipes, Job Object memory caps sized from machine RAM, hard cancel, crash and
 stale-reply isolation, same inputs/settings/fingerprints as in-process; threaded HLD realizations may differ.
-Transport of one result remains lossless (schema 5). The codec must carry
+Transport of one result remains lossless (schema 6). The codec must carry
 every `ViewDrawing`/`DrawingPiece` field; `WorkerCodecStateTests` enforces it. See
 [S1a](docs/research/s1a-worker.md): Rhino 8.36 defaults to **.NET 10** here. Workers
 must match actual host runtime/architecture and exact Rhino build/revision,

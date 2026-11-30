@@ -26,12 +26,20 @@ internal sealed record SectionCanonical(string Key, double Scale, Func<GeometryB
 /// Self-intersection verdicts per (definition content, scale, tolerance, local cut slabs), owned by one prepared scene and cleared
 /// with it. A verdict is computed once, on the canonical definition-local geometry and local cut, so it never depends on which
 /// instance asked first. The section engine asks from one thread, before any parallel work starts.
+/// A separate optional store lends completed canonical values across scene revisions; local fingerprint dedup and all
+/// pending Lazy computations remain scene-owned. Disposing this cache never disposes that borrowed store.
 /// "" means valid; anything else is the failure message.
 /// </summary>
 internal sealed class SectionVerdictCache : IDisposable
 {
     private readonly ConcurrentDictionary<string, Lazy<CompletedVerdict>> _verdicts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Lazy<CompletedVerdict>> _localVerdicts = new(StringComparer.Ordinal);
+    private readonly CompletedSectionVerdicts? _completed;
+    private readonly string _namespace;
+    private readonly uint _document;
+    private int _observedDocumentClosed;
+    private readonly long _captureEpoch;
+    private long _observedEpoch;
     private int _computations;
     private int _localComputations;
     private volatile bool _disposed;
@@ -39,19 +47,50 @@ internal sealed class SectionVerdictCache : IDisposable
     internal int Computations => Volatile.Read(ref _computations);
     internal int LocalComputations => Volatile.Read(ref _localComputations);
     internal bool IsDisposed => _disposed;
+    internal bool DocumentClosed => _completed?.IsDocumentClosed(_document) == true;
+    /// <summary>Completed-store retrievals, including repeated reads within one scene; not a cross-revision-only count.</summary>
+    internal int CompletedStoreHits { get; private set; }
+    internal SectionVerdictCache(CompletedSectionVerdicts? completed = null, string policyNamespace = "", uint document = 0)
+    {
+        _completed = completed; _namespace = policyNamespace; _document = document;
+        completed?.RegisterDocument(document);
+        _captureEpoch = _observedEpoch = completed?.Epoch ?? 0;
+    }
+
+    private long CurrentEpoch()
+    {
+        var epoch = _completed?.Epoch ?? 0;
+        var closed = _completed?.IsDocumentClosed(_document) == true ? 1 : 0;
+        var changed = Interlocked.Exchange(ref _observedEpoch, epoch) != epoch;
+        changed |= Interlocked.Exchange(ref _observedDocumentClosed, closed) != closed;
+        if (changed) { _verdicts.Clear(); _localVerdicts.Clear(); }
+        return epoch;
+    }
 
     internal string Verdict(SectionCanonical canonical, double tolerance, SectionValidation? validation = null,
         SectionIntersectionCache? intersections = null)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(SectionVerdictCache));
+        var epoch = CurrentEpoch();
         var local = canonical.LocalValidation(validation);
         var key = canonical.Key + "|scale=" + canonical.Scale.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
             "|tolerance=" + tolerance.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "|" + (local?.Key ?? "whole");
-        return Get(_verdicts, key, () => Capture(() =>
+        // Every persistent field is typed/length-prefixed, including the stable identity + full content key.
+        using var hash = new Services.SceneHash();
+        hash.Add(_namespace); hash.Add((int)_document); hash.Add(canonical.Key); hash.Add(canonical.Scale); hash.Add(tolerance); hash.Add(local?.Key);
+        var completedKey = hash.Finish();
+        if (_completed?.TryGet(completedKey, _captureEpoch, out var prior, _document) == true)
+        { CompletedStoreHits++; return Replay(prior); }
+        return Get(_verdicts, key, () =>
         {
-            Interlocked.Increment(ref _computations);
-            return SectionGeometry.CanonicalVerdict(canonical, tolerance, this, local, intersections);
-        }));
+            var value = Capture(() =>
+            {
+                Interlocked.Increment(ref _computations);
+                return SectionGeometry.CanonicalVerdict(canonical, tolerance, this, local, intersections);
+            });
+            _completed?.Remember(completedKey, value, _captureEpoch, _document);
+            return value;
+        }, epoch);
     }
 
     // Exact complete archives only: translated copies of an exploded building element
@@ -59,16 +98,19 @@ internal sealed class SectionVerdictCache : IDisposable
     internal string LocalVerdict(Brep local, double tolerance, Func<string> compute, SectionValidation? validation = null)
     {
         if (_disposed) throw new ObjectDisposedException(nameof(SectionVerdictCache));
+        var epoch = CurrentEpoch();
         var key = Services.GeometryFingerprint.Compute(local) + "|tolerance=" + tolerance.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
             "|" + (validation?.Key ?? "whole");
         return Get(_localVerdicts, key, () => Capture(() =>
         {
             Interlocked.Increment(ref _localComputations);
             return compute();
-        }));
+        }), epoch);
     }
 
-    private sealed record CompletedVerdict(string Message, bool Reusable);
+    internal sealed record CompletedVerdict(string Message, bool Reusable);
+    // Every silent catch of an execution failure below compute must call ReuseScope.Failed() (or Caught).
+    // Returning an empty message alone never proves that validation completed or is reusable.
     private static CompletedVerdict Capture(Func<string> compute)
     {
         using var scope = new Services.ReuseScope();
@@ -80,13 +122,13 @@ internal sealed class SectionVerdictCache : IDisposable
         if (!value.Reusable) Services.ReuseScope.Failed();
         return value.Message;
     }
-    private static string Get(ConcurrentDictionary<string, Lazy<CompletedVerdict>> entries, string key, Func<CompletedVerdict> compute)
+    private string Get(ConcurrentDictionary<string, Lazy<CompletedVerdict>> entries, string key, Func<CompletedVerdict> compute, long epoch)
     {
         var pending = entries.GetOrAdd(key, _ => new(compute, LazyThreadSafetyMode.ExecutionAndPublication));
         try
         {
             var completed = pending.Value;
-            if (!completed.Reusable) Remove();
+            if (!completed.Reusable || epoch != (_completed?.Epoch ?? 0) || _disposed) Remove();
             return Replay(completed);
         }
         catch { Remove(); throw; }

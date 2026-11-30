@@ -71,7 +71,7 @@ empty-slot extraction and bounded genuine Unset regressions. See
 [M2 wiring notes](../../docs/design/m2-wiring.md) for the measured Unset classes,
 extracted fixture provenance, conservative supported domain and render commands.
 
-HLD-only acceptance (schema 5): exclude the 305-object and 5k-box smokes and the full
+HLD-only acceptance (schema 6): exclude the 305-object and 5k-box smokes and the full
 small-feature scoring sweep for short iteration runs. The small fixtures, section
 regions/wiring, HLD section workers, glass/depth/scope, lifecycle, codec and GH/Bake
 suites run on .NET 8 and .NET 10. Up to three owned headless Rhino processes may
@@ -160,3 +160,12 @@ Raster transient fallback, duplicate slots, cancellation/Clear/presentation race
 worker crash/retry and realization reuse across host/worker routes. Run in Debug
 and Release on both hosting runtimes. These tests own at most one worker plus
 their host; no owner models are needed. See [the reuse design](../../docs/design/cross-edit-reuse.md#3a--per-view-results-implemented).
+
+`--filter FullyQualifiedName~CrossRevisionSectionVerdictTests` checks the separate
+completed-canonical store across scene edits, tolerance/units/slabs, explicit
+refusal classification, gate/cancellation/OOM/native exceptions, Clear, document
+close, worker scene replacement/restart, and single-thread host/worker archive
+parity. Run on .NET 8 and .NET 10, including Release. These fixtures own one host
+and at most one worker and need no owner models. `CompletedSectionVerdictsTests`
+is managed-only and checks byte/entry bounds, LRU and concurrent Clear epochs.
+See [3B](../../docs/design/cross-edit-reuse.md#3b--validation-across-scene-revisions).

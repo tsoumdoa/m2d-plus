@@ -307,7 +307,13 @@ public sealed class DocumentWatch : IDisposable
     private void Closed(object? sender, DocumentEventArgs e)
     {
         if (e.Document.RuntimeSerialNumber != DocumentSerial) return;
-        Interlocked.Exchange(ref _closed, 1); Touch("document closed");
+        Close();
+    }
+    private void Close()
+    {
+        if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+        DocumentVerdictLifetime.Forget(DocumentSerial);
+        Touch("document closed");
     }
 
     /// <summary>A change to view objects only (their geometry, name or m2d.* text; clipping planes and named views for
@@ -331,7 +337,7 @@ public sealed class DocumentWatch : IDisposable
         var document = RhinoDoc.FromRuntimeSerialNumber(DocumentSerial);
         if (document is null || !document.IsAvailable)
         {
-            if (Interlocked.Exchange(ref _closed, 1) == 0) Touch("document closed");
+            Close();
             return;
         }
         var now = Stopwatch.GetTimestamp();
