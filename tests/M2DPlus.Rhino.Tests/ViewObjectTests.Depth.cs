@@ -13,7 +13,7 @@ namespace M2DPlus.Rhino.Tests;
 /// <summary>Owner decision 2026-11-16 (beta.4): the "View box depth" prompt through its non-interactive overloads, and
 /// Auto depth by view type, in a real headless Rhino. Expected depths are worked out from the boxes each test adds:
 /// a plan is one storey (3 m in document units), a section or elevation runs to the back of what is inside the frame
-/// plus 1 % of that geometry's diagonal, and nothing inside gives the frame's longer side.</summary>
+/// plus max(1 % of that geometry's diagonal, ten drawing tolerances); nothing inside gives the frame's longer side.</summary>
 public sealed partial class ViewObjectTests
 {
     private static Guid Solid(RhinoDoc doc, double x0, double y0, double z0, double x1, double y1, double z1, ObjectAttributes? attributes = null)

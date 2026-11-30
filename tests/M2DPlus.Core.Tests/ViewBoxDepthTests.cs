@@ -169,6 +169,23 @@ public sealed class ViewBoxDepthTests
         Assert.True(reach.Min.Z <= -10 + Tol && reach.Max.Y >= 4 / Math.Sqrt(2) - Tol);
     }
 
+    [Theory]
+    [InlineData(.001, .001, null, 1)] // millimetres: built-in 0.1 mm, tenfold clearance
+    [InlineData(.000001, 1, null, .001)] // metres: the same physical clearance
+    [InlineData(.2, .001, null, 2)] // coarse document tolerance still wins
+    [InlineData(.001, .001, .5, 5)] // known coarser component/view tolerance
+    public void NewAutoBoxesReserveDrawingClearanceWithoutChangingOverlap(double tolerance, double units, double? drawingTolerance, double margin)
+    {
+        var unit = .001 / units; // one physical millimetre, including in the metre-file case
+        var frame = NorthFrame(-unit, 10 * unit, 6 * unit);
+        var auto = ViewBoxDepth.Auto(frame, [Solid(unit, 0, unit, 2 * unit, unit, 2 * unit)], tolerance, units, drawingTolerance);
+        Assert.Equal(2 * unit + margin, auto.Depth, 10);
+        // This narrow overlap is larger than document tolerance, but smaller than
+        // default drawing tolerance: authoring margin must not exclude the object.
+        var narrow = ViewBoxDepth.Auto(NorthFrame(-1), [Solid(-1, 0, 1, .01, 1, 2)], .001, .001);
+        Assert.Equal(1, narrow.Inside);
+    }
+
     // ------------------------------------------------------------------ the dialog model
 
     [Fact]

@@ -48,6 +48,7 @@ public static class PhysicalSectionClipper
                                 foreach (var piece in current)
                                 {
                                     next.AddRange(Halfspace(source.Id, piece, request with { Plane = farCut }, result.Diagnostics, out status, result.ContactFeatures));
+                                    result.FarPlaneUncertain |= status == SectionStatus.Uncertain;
                                     whole &= status == SectionStatus.Behind;
                                 }
                             }

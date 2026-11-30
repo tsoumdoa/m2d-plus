@@ -47,14 +47,14 @@ public sealed class ViewDepthScene : IDisposable
     }
 
     /// <summary>The Auto depth of a view box with this frame (its plane's Z toward the viewer).</summary>
-    public AutoDepth Auto(Rectangle3d frame)
+    public AutoDepth Auto(Rectangle3d frame, double? drawingTolerance = null)
     {
         var face = Front(frame);
         var candidates = new List<DepthItem>();
         if (Bounds.IsValid && ViewBoxDepth.SearchBounds(face, ToBounds(Bounds), Tolerance) is { } search)
             _tree.Search(new BoundingBox(new Point3d(search.Min.X, search.Min.Y, search.Min.Z), new Point3d(search.Max.X, search.Max.Y, search.Max.Z)),
                 (_, e) => candidates.Add(_items[e.Id]));
-        return ViewBoxDepth.Auto(face, candidates, Tolerance, MetresPerUnit);
+        return ViewBoxDepth.Auto(face, candidates, Tolerance, MetresPerUnit, drawingTolerance);
     }
 
     internal static FrontFace Front(Rectangle3d frame)
