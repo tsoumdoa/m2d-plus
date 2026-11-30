@@ -113,7 +113,18 @@ No installed-Yak interactive or on-Mac validation is claimed.
 
 Native meshing, validity checks, topology and silhouettes run serially on the
 in-process route. Owned headless workers may parallelize them. Managed raster
-and candidate classification retain their configured parallelism. Critical
+and candidate classification retain their configured parallelism.
+
+**Known exception (owner decision, 2026-11-30):** parallel candidate classification
+also calls RhinoCommon on owned curve copies (`PointAt`, NURBS conversion,
+duplicate/project/length/division/domain, trim and output construction), on the
+in-process route too. That breaks the serial in-process native rule, but it has
+shipped since beta.18 with no reported failure. Two exact-parity alternatives were
+measured on jh-iso in-process (about 5.1 s today): serialising those calls took
+38.2 s, and capturing curve data serially for managed evaluation took about 15 s.
+The owner kept the parallel path. Both patches are archived in
+local evidence `followups-2026-11-30/` (`4-raster-serial-fallback.patch` and
+`4-raster-managed-evaluation.patch`) in case a native fault ever points here. Critical
 failures (including aggregated OOM) and cancellation propagate without HLD fallback.
 The scheduler holds the scene estimate plus Raster's excess over its already
 reserved HLD working set;
