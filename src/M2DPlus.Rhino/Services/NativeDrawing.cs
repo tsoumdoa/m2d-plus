@@ -263,7 +263,7 @@ public static class NativeDrawing
         using var reuse = new ReuseScope();
         Interlocked.Increment(ref _visibilitySolves);
         var tolerance = view.Settings?.Tolerance ?? scene.Tolerance;
-        view = ViewSourceCull.ResolveView(view, scene.Bounds, scene.Tolerance);
+        view = ViewSourceCull.ResolveView(view, scene.Bounds, tolerance);
         var original = sources;
         var cullTimer = Stopwatch.StartNew();
         if (settings.CullSources)

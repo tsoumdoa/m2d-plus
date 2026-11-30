@@ -41,16 +41,16 @@ public sealed record ViewPreview(string Name, Rectangle3d Frame, double Depth)
     public static ViewPreview? For(ViewRequest view, BoundingBox scene, double tolerance)
     {
         if (view.Error is not null) return null;
+        tolerance = view.Settings?.Tolerance ?? tolerance;
         if (view.Cut is { } cut)
         {
             if (cut.Crop is null && !scene.IsValid) return null;
             var frame = view.Resolve(scene, tolerance);
-            var depth = cut.SourceDepth ?? (scene.IsValid ? Math.Max(0, -scene.GetCorners().Min(cut.Plane.DistanceTo)) + tolerance * 10 : 0);
+            var depth = view.Settings?.Depth ?? cut.SourceDepth ?? view.SceneDepth(scene, tolerance);
             return new(view.Name, frame, depth);
         }
         if (!scene.IsValid) return null;
         var front = view.Resolve(scene, tolerance);
-        var extent = scene.GetCorners().Max(p => -front.Plane.DistanceTo(p));
-        return new(view.Name, front, Math.Max(0, extent));
+        return new(view.Name, front, view.Settings?.Depth ?? view.SceneDepth(scene, tolerance));
     }
 }

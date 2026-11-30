@@ -136,6 +136,15 @@ public sealed record ViewRequest(string Name, Vector3d Direction, string? Error 
             return new(name, default, $"Named view '{name}' has an invalid frame.");
         return new(name, direction) { Kind = ViewSourceKind.NamedView, Named = new(camera, new(left, right), new(bottom, top)) { Target = viewport.TargetPoint.IsValid ? viewport.TargetPoint : camera.Origin } };
     }
+    /// <summary>Automatic back limit measured from the front plane resolved with the effective drawing tolerance.
+    /// Authored source depths are applied by Settings.Resolve instead.</summary>
+    public double SceneDepth(BoundingBox bounds, double tolerance)
+    {
+        if (!bounds.IsValid) return 0;
+        var plane = Cut?.Plane ?? Resolve(bounds, tolerance).Plane;
+        return Math.Max(0, -bounds.GetCorners().Min(plane.DistanceTo)) + tolerance * 10;
+    }
+
     public Rectangle3d Resolve(BoundingBox bounds, double tolerance)
     {
         if (!bounds.IsValid) bounds = new BoundingBox(new Point3d(-1, -1, -1), new Point3d(1, 1, 1));
