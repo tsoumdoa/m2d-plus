@@ -283,12 +283,12 @@ public static class NativeDrawing
         var pipeReason = pipeAdmission?.Reason;
         var drawing = view.Settings?.Visibility == VisibilityMode.Pipes && pipeReason is null && view.Error is null && view.Settings.CutOnly == false
             ? PipeProjection.Solve(scene, pipeAdmission!.Sources, view, token, tolerance)
-            : SolveFilteredView(scene, sources, original, view, settings, token, tolerance);
+            : SolveFilteredView(scene, sources, view, settings, token, tolerance);
         if (drawing.Report.Route == "pipes (experimental)" && drawing.Error is { } pipeError)
         {
             // The experimental pipes engine failed on an admitted view: draw it with HLD and say so, never a blank view.
             drawing.Dispose();
-            drawing = SolveFilteredView(scene, sources, original, view, settings, token, tolerance);
+            drawing = SolveFilteredView(scene, sources, view, settings, token, tolerance);
             drawing.Reuse = DrawingReuse.NonReusable;
             drawing._diagnostics.Add(pipeError + "; used Rhino HLD");
         }
@@ -312,10 +312,10 @@ public static class NativeDrawing
     }
 
     private static ViewDrawing SolveFilteredView(PreparedScene scene, IReadOnlyList<PreparedLeaf> sources,
-        IReadOnlyList<PreparedLeaf> original, ViewRequest view, NativeSettings settings, CancellationToken token, double tolerance)
+        ViewRequest view, NativeSettings settings, CancellationToken token, double tolerance)
     {
         if (view.Cut is not null && view.Error is null) return SectionDrawing.Solve(scene, sources, view, settings, token,
-            DrawingFrames.Resolve(view, original, scene.Bounds, tolerance));
+            DrawingFrames.Resolve(view, scene.FrameBounds, scene.Bounds, tolerance));
         var result = new ViewDrawing { Reuse = DrawingReuse.Reusable, Name = view.Name, Settings = view.Settings, MultipleThreads = settings.MultipleThreads, Tolerance = tolerance };
         var timer = Stopwatch.StartNew();
         using var glass = new GlassGeometry(sources, view);

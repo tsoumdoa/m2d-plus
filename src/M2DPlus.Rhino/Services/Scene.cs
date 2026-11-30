@@ -98,6 +98,8 @@ public sealed class PreparedScene : IDisposable
     internal IReadOnlyList<string> Conversions { get; }
     public string Revision { get; }
     public BoundingBox Bounds { get; }
+    /// <summary>World input bounds captured once with the scene, shared by all view previews without native reads.</summary>
+    internal IReadOnlyList<(BoundingBox Bounds, SourceSection Section)> FrameBounds { get; }
     public double Tolerance { get; }
     internal bool Millimetres { get; }
     internal double MillimetresPerUnit { get; }
@@ -131,16 +133,20 @@ public sealed class PreparedScene : IDisposable
             .Concat(leaves.Where(l => Combined(l.Chain).SimilarityType == TransformSimilarityType.NotSimilarity)
                 .Select(l => $"Captured source {l.Identity}: nonuniform transform; deformable geometry (curves to NURBS where required)")).ToArray());
         var bounds = BoundingBox.Empty;
+        var frameBounds = new List<(BoundingBox Bounds, SourceSection Section)>(leaves.Count);
         long bytes = 0, faces = 0, triangles = 0, curvedFaces = 0, curvedEdges = 0;
         foreach (var leaf in leaves)
         {
             var transform = Combined(leaf.Chain);
-            bounds.Union(leaf.Geometry.Value.Bounds(transform));
+            var leafBounds = leaf.Geometry.Value.Bounds(transform);
+            bounds.Union(leafBounds);
+            frameBounds.Add((leafBounds, leaf.Section));
             bytes += leaf.Geometry.Value.Bytes;
             faces += leaf.Geometry.Value.BrepFaces; triangles += leaf.Geometry.Value.MeshTriangles;
             curvedFaces += leaf.Geometry.Value.CurvedBrepFaces; curvedEdges += leaf.Geometry.Value.CurvedBrepEdges;
         }
         Bounds = bounds;
+        FrameBounds = frameBounds.AsReadOnly();
         Cost = new(bytes, faces, triangles, leaves.Count) { CurvedBrepFaces = curvedFaces, CurvedBrepEdges = curvedEdges };
         EstimatedBytes = Cost.Estimate(1);
     }

@@ -6,9 +6,6 @@ namespace M2DPlus.Rhino.Services;
 internal static class DrawingFrames
 {
     /// <summary>Project volume-restricted INPUT boxes, including edge/plane intersections. Never inspect output bounds.</summary>
-    internal static Rectangle3d Resolve(ViewRequest view, IReadOnlyList<PreparedLeaf> sources, BoundingBox scene, double tolerance)
-        => Resolve(view, sources.Select(s => (s.Geometry.GetBoundingBox(true), s.Section)), scene, tolerance);
-
     internal static Rectangle3d Resolve(ViewRequest view, IEnumerable<(BoundingBox Bounds, SourceSection Section)> sources,
         BoundingBox scene, double tolerance)
     {
