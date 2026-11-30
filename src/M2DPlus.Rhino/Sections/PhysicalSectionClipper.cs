@@ -95,7 +95,7 @@ public static class PhysicalSectionClipper
                 }
             }
         }
-        catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
+        catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
         {
             Services.ReuseScope.Caught(ex);
             result.Diagnostics.Add(new(source.Id, SectionStatus.Unsupported, ex.Message));

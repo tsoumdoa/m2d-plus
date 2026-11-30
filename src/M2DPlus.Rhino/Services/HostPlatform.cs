@@ -31,7 +31,7 @@ public static class HostPlatform
     internal static MachineMemory SafeMemory()
     {
         try { return WorkerMachineMemory.Read(); }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or EntryPointNotFoundException or DllNotFoundException or InvalidOperationException or OverflowException or PlatformNotSupportedException)
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception || e is EntryPointNotFoundException || e is DllNotFoundException || e is InvalidOperationException || e is OverflowException || e is PlatformNotSupportedException)
         { return WorkerMachineMemory.Fallback(); }
     }
 

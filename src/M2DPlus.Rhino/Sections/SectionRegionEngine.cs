@@ -55,7 +55,7 @@ public static class SectionRegionEngine
                             if (!candidates.Skip(start).Any(c => ReferenceEquals(c.Face, face))) face.Dispose();
                     }
                 }
-                catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
+                catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
                 {
                     Services.ReuseScope.Caught(ex);
                     foreach (var candidate in candidates.Skip(start)) candidate.Dispose();
@@ -79,7 +79,7 @@ public static class SectionRegionEngine
                 {
                     result.Regions.Add(Build(candidate, $"presentation/{ordinal++}", request));
                 }
-                catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
+                catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
                 {
                     Services.ReuseScope.Caught(ex);
                     // These are uncertainty markers, never material regions. The
@@ -250,7 +250,7 @@ public static class SectionRegionEngine
                                 }
                                 finally { foreach (var loop in loops) loop.Dispose(); }
                             }
-                            catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
+                            catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
                             {
                                 Services.ReuseScope.Caught(ex);
                                 foreach (var candidate in outcome.Candidates.Skip(firstCandidate)) candidate.Dispose();
@@ -263,7 +263,7 @@ public static class SectionRegionEngine
                         }
                     }
                 }
-                catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
+                catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
                 {
                     Services.ReuseScope.Caught(ex);
                     outcome.DropRegions();
@@ -315,7 +315,7 @@ public static class SectionRegionEngine
                 var ordinal = ordinals.GetValueOrDefault(key);
                 ordinals[key] = ordinal + 1;
                 try { BuildingRegionForTests?.Invoke(key); result.Regions.Add(Build(candidate, $"{key}/region/{ordinal}", request)); }
-                catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
+                catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
                 {
                     Services.ReuseScope.Caught(ex);
                     // ReportOverlaps already saw this material face. Keep its certified planar loops even
@@ -533,7 +533,7 @@ public static class SectionRegionEngine
                         area < group.Max(c => SectionGeometry.Area(c.Face)) - SectionGeometry.AreaError(inputArea, request.Tolerance))
                         throw new SectionFailure("Union area bounds failed.", reusable: false);
                 }
-                catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
+                catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
                 {
                     Services.ReuseScope.Caught(ex);
                     foreach (var candidate in merged.Skip(groupStart)) candidate.Dispose();
@@ -599,7 +599,7 @@ public static class SectionRegionEngine
                 if (overlap) result.Diagnostics.Add(new(SectionPolicy.MembershipKey(a.Sources.Concat(b.Sources)),
                     SectionStatus.Crossing, OverlapRemark));
             }
-            catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
+            catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
             {
                 Services.ReuseScope.Caught(ex);
                 result.Diagnostics.Add(new(SectionPolicy.MembershipKey(a.Sources.Concat(b.Sources)), SectionStatus.Uncertain,

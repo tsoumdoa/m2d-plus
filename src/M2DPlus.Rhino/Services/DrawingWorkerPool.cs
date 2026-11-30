@@ -146,7 +146,7 @@ public sealed class DrawingWorkerPool : IDisposable
                             {drawing.Dispose();Failure(i,MemoryFailure(cap,"The one isolated retry also exceeded its cap."));}
                             else {results[i]?.Dispose();results[i]=drawing;drawing._diagnostics.Add($"Worker memory recovery: retried once alone at {cap/(double)WorkerMemoryPolicy.GiB:F1} GiB (observed job peak {retryPeaks[i]/(double)WorkerMemoryPolicy.GiB:F2} GiB).");}
                         }
-                        catch(Exception ex) when(ex is not OperationCanceledException)
+                        catch(Exception ex) when(!(ex is OperationCanceledException))
                         {Failure(i,MemoryFailure(cap,"The one isolated retry failed: "+ex.Message));}
                     }
                     finally{slot.Client?.Dispose();slot.Client=null;slot.Gate.Release();}
@@ -193,7 +193,7 @@ public sealed class DrawingWorkerPool : IDisposable
                             pending.Enqueue(i);
                             break;
                         }
-                        catch(Exception ex) when(ex is not OperationCanceledException)
+                        catch(Exception ex) when(!(ex is OperationCanceledException))
                         {
                             retry[i]=ex is WorkerMemoryException || IsMemoryFailure(ex.Message) || slot.Client?.MemoryLimitHit==true;
                             if(retry[i])retryPeaks[i]=slot.Client?.PeakBytes??0;

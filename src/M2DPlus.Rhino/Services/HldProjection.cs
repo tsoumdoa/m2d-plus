@@ -68,7 +68,7 @@ internal static class HldProjection
                 output.Pieces.Add(new(flat, source.Source, kind, depth) { Profile = segment.IsSceneSilhouette, FarCandidate = source.Far });
                 flat = null; depth = null; output.NativeFragments++;
             }
-            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException)
+            catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentException || ex is NullReferenceException)
             { output.Reuse = DrawingReuse.NonReusable; Drop(output, "Native segment dropped: " + ex.Message); }
             finally { flat?.Dispose(); depth?.Dispose(); }
         }
@@ -91,7 +91,7 @@ internal static class HldProjection
     {
         token.ThrowIfCancellationRequested();
         try { if (add(input)) return true; }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException)
+        catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentException || ex is NullReferenceException)
         { output.Reuse = DrawingReuse.NonReusable; output._diagnostics.Add($"{SkippedSource}{input.Source.Identity}; {ex.Message}"); output.RoutingInvalid++; return false; }
         output._diagnostics.Add($"{SkippedSource}{input.Source.Identity}; AddGeometry rejected the source; other sources continue.");
         output.RoutingInvalid++; return false;
@@ -113,7 +113,7 @@ internal static class HldProjection
             var position = location();
             return new(kind, input, position, position.IsValid ? null : $"{input.Source.Identity}: invalid native point suppressed.");
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException)
+        catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentException || ex is NullReferenceException)
         { ReuseScope.Failed(); return new(HiddenLineDrawingPoint.Visibility.Unset, null, Point3d.Unset, "Native point suppressed: " + ex.Message); }
     }
 
@@ -128,7 +128,7 @@ internal static class HldProjection
             output.Pieces.Add(new(flat, input.Source, LineClass.Unresolved, world) { FarCandidate = input.Far });
             flat = null; transferred = true; return true;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NullReferenceException) { output.Reuse = DrawingReuse.NonReusable; return false; }
+        catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentException || ex is NullReferenceException) { output.Reuse = DrawingReuse.NonReusable; return false; }
         finally { flat?.Dispose(); if (!transferred) world.Dispose(); }
     }
     private static void Drop(ViewDrawing output, string diagnostic) { output.RoutingInvalid++; output._diagnostics.Add(diagnostic); }

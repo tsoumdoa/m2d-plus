@@ -49,7 +49,7 @@ public sealed class DrawingUi
 
     public DrawingRuntime CurrentRuntime
     {
-        get { try { return Runtime?.Invoke() ?? DrawingRuntime.Idle; } catch (Exception e) when (e is InvalidOperationException or NullReferenceException) { return DrawingRuntime.Idle; } }
+        get { try { return Runtime?.Invoke() ?? DrawingRuntime.Idle; } catch (Exception e) when (e is InvalidOperationException || e is NullReferenceException) { return DrawingRuntime.Idle; } }
     }
     public UiContext CurrentContext
     {

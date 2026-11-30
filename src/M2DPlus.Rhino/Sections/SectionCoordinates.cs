@@ -32,7 +32,7 @@ internal static class SectionCoordinates
                     foreach (var loop in region.Loops) CheckPrecision(loop.Curve.GetBoundingBox(true), request.Tolerance);
                     hidden.Add(CopyRegion(region, toLocal));
                 }
-                catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
+                catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
                 {
                     // Hidden diagnostic context cannot move the published origin or refuse published geometry.
                     Services.ReuseScope.Failed();
@@ -45,7 +45,7 @@ internal static class SectionCoordinates
             Restore(result, toWorld);
             return result;
         }
-        catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
+        catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
         {
             Services.ReuseScope.Caught(ex);
             result?.Dispose();

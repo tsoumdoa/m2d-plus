@@ -152,7 +152,7 @@ public sealed class SceneCapture : IDisposable
         static string Json(object value)
         {
             try { return System.Text.Json.JsonSerializer.Serialize(value, value.GetType()); }
-            catch (Exception e) when (e is NotSupportedException or InvalidOperationException or ArgumentException) { return Guid.NewGuid().ToString(); }
+            catch (Exception e) when (e is NotSupportedException || e is InvalidOperationException || e is ArgumentException) { return Guid.NewGuid().ToString(); }
         }
     }
 

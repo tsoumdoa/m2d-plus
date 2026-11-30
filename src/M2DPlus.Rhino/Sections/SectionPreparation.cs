@@ -78,7 +78,7 @@ internal static class SectionPreparation
                 else if (input is Curve outline) markers.Add(outline.DuplicateCurve());
                 token.ThrowIfCancellationRequested();
             }
-            catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+            catch (Exception ex) when (ex is InvalidOperationException || ex is ArgumentException)
             { ReuseScope.Failed(); foreach (var curve in markers) curve.Dispose(); markers.Clear(); }
             bool footprint = markers.Count == 0;
             if (footprint)

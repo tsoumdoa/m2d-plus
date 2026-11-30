@@ -26,7 +26,7 @@ public sealed partial class DepthDialog
             if (RhinoApp.IsRunningHeadless || RhinoApp.InvokeRequired) return null;
             return global::Rhino.UI.RhinoEtoApp.MainWindow is { Visible: true } main ? main : null;
         }
-        catch (Exception e) when (e is InvalidOperationException or NullReferenceException or NotSupportedException or DllNotFoundException) { return null; }
+        catch (Exception e) when (e is InvalidOperationException || e is NullReferenceException || e is NotSupportedException || e is DllNotFoundException) { return null; }
     }
 }
 
@@ -36,6 +36,6 @@ internal static class RhinoStyle
     public static void UseRhinoStyle(this Window window)
     {
         try { global::Rhino.UI.EtoExtensions.UseRhinoStyle(window); }
-        catch (Exception e) when (e is InvalidOperationException or NullReferenceException or NotSupportedException or MissingMethodException) { }
+        catch (Exception e) when (e is InvalidOperationException || e is NullReferenceException || e is NotSupportedException || e is MissingMethodException) { }
     }
 }
