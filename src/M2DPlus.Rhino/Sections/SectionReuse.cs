@@ -118,7 +118,7 @@ internal sealed class SharedSource : IDisposable
         {
             _built = true;
             try { Build(); }
-            catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException) { Services.ReuseScope.Caught(ex); _failure = ex; }
+            catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException) { Services.ReuseScope.Caught(ex); _failure = ex; }
         }
         if (_failure is not null) throw _failure;
         return _components!;

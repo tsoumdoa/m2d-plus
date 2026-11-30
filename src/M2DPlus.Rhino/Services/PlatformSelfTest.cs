@@ -255,7 +255,7 @@ public static class PlatformSelfTest
                 if (string.IsNullOrEmpty(folder) || !Directory.Exists(folder)) continue;
                 var path = Path.Combine(folder, name); File.WriteAllText(path, text); return path;
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
         }
         throw new IOException("The self-test report could not be written to Documents or the temp folder.");
     }

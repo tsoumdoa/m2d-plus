@@ -9,8 +9,14 @@ Owner geometry is identified only by `owner/manifest.json` labels.
 
 This is optimized C# compiler local-slot reuse, not an unbalanced source-level
 `Monitor.Enter`, native re-entry, or skipped CLR exception unwinding.
+The confirmed trigger is an `or` pattern combinator inside a `catch … when (…)`
+filter whose protected try region contains a `lock`. The optimized compiler reuses
+the hidden `lockTaken` local for the pattern temporary. The hazard is non-local: a
+lock elsewhere in that try region can be affected.
+
+Affected: SDK **9.0.312**, Roslyn **4.14.0-3.26064.1**, and
 SDK **10.0.301**, compiler **5.6.0-2.26270.133**
-(`96856fd726ffd058fb3dfef0851dbafc7ef3b011`) emits the same Boolean IL local
+(`96856fd726ffd058fb3dfef0851dbafc7ef3b011`). Both emit the same Boolean IL local
 for `lockTaken` and the result temporary of the surrounding filter
 `error is ArgumentException or InvalidOperationException`.
 
@@ -26,7 +32,11 @@ filter and outer `finally` reproduces without Rhino references or initialization
 It reproduces on .NET **8.0.34** and **10.0.15**. The initial unoptimized Debug
 control balances the monitor; `DOTNET_LegacyExceptionHandling=1` does not repair
 the Release assembly. The emitted IL itself aliases the locals, so this is not a
-JIT stack-slot allocation problem. No public upstream report has been filed.
+JIT stack-slot allocation problem. The upstream report is
+[dotnet/roslyn#86658](https://github.com/dotnet/roslyn/issues/86658).
+The SDK 9.0.312 optimized control also reproduces the leak. Simple `is A`,
+`e is A || e is B`, manual `Monitor.Enter(obj, ref taken)` and Debug builds
+do not reproduce it.
 
 The production `DrawingCache` repro completed scene 0 while owning the gate,
 waited 60 seconds, then blocked scene 1 on a different pool thread after the first
@@ -44,7 +54,8 @@ phase-timing lock and a pattern filter. The actual exception regions prove this
 reuse is safe: that filter protects a later component try region, after the
 phase lock has ended. The real phase Add call is tested with a throwing dictionary
 comparer; the baseline and fixed assemblies both release that monitor after a
-rejected exception. Those filters remain unchanged.
+rejected exception. Those filters were initially left unchanged; the source rule
+below now replaces them too.
 
 The Core, Rhino and GH Release assemblies were audited for filter writes that
 alias finally reads while the enclosing protected region is live. No other
@@ -94,6 +105,17 @@ owner-2 Plan B preparation: **18.246 ms**, **20,583 acquisitions**, 2292 capture
 sources and 262 section sources. This is headroom evidence, not a universal native
 duration guarantee. Instrumentation is confined to the external source snapshot;
 it is not shipped.
+
+## Source rule (2026-11-30)
+
+Do not use pattern `or`, `and` or `not` combinators in any exception filter under
+`src/` or `tools/`. Use typed catches or Boolean operators (`||`, `&&`, `!`)
+with simple type tests. This intentionally bans more than the confirmed `or`/lock
+trigger: the hazard depends on a non-local try region and compiler optimization.
+`ExceptionFilterSourceTests` is a plain Core `[Fact]` that parses every C# source
+in both trees with Roslyn syntax APIs and reports offending file/line locations.
+Its Roslyn package is test-only. Existing filters use equivalent Boolean tests.
+The structural `ReleaseIlTests` scan remains an independent emitted-code guard.
 
 ## Verification
 

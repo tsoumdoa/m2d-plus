@@ -529,7 +529,7 @@ public static class ViewBoxes
         {
             if (global::Rhino.Display.DisplayModeDescription.FindByName("Wireframe") is { } wireframe) attributes.SetDisplayModeOverride(wireframe);
         }
-        catch (Exception e) when (e is InvalidOperationException or NullReferenceException or DllNotFoundException) { }
+        catch (Exception e) when (e is InvalidOperationException || e is NullReferenceException || e is DllNotFoundException) { }
     }
 
     public static string Label(RhinoObject obj) => string.IsNullOrWhiteSpace(obj.Attributes.Name)

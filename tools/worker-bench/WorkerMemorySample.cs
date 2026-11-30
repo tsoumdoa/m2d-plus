@@ -27,7 +27,7 @@ internal sealed class WorkerMemorySample : IDisposable
                 foreach(var pid in pool.ProcessIds)
                 {
                     try{using var process=Process.GetProcessById(pid);workers+=process.PrivateMemorySize64;}
-                    catch(Exception ex) when(ex is ArgumentException or InvalidOperationException or Win32Exception){}
+                    catch(Exception ex) when(ex is ArgumentException || ex is InvalidOperationException || ex is Win32Exception){}
                 }
                 _parent.Refresh();var parent=_parent.PrivateMemorySize64;
                 WorkerPeak=Math.Max(WorkerPeak,workers);CoordinatorPeak=Math.Max(CoordinatorPeak,parent);CombinedPeak=Math.Max(CombinedPeak,workers+parent);

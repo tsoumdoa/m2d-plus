@@ -153,7 +153,7 @@ public static partial class Settings
                     "joints is ignored; Rhino HLD controls contact edges", Key: key));
             return true;
         }
-        catch (Exception e) when (e is FormatException or JsonException)
+        catch (Exception e) when (e is FormatException || e is JsonException)
         {
             var hint = key is "depth" or "beyond" or "gap" ? " Use auto or a nonnegative distance (for example 3 m)."
                 : key == "min_visible" ? " Use off or a nonnegative distance (for example 2 mm)."
