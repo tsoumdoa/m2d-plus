@@ -94,7 +94,7 @@ A single native tessellation call may finish after cancellation.
 
 Settings, actual pixel size (millimetres captured on the host), triangle/candidate
 counts, memory estimate, phases, diagnostics and quality survive worker transport
-and presentation. Schema 4 is retained: its generic settings converter carries the
+and presentation. Schema 5 uses the existing generic settings converter to carry the
 new enum, and the mandatory exact Core/Rhino assembly fingerprint rejects every
 older peer/cache before scene transfer. `WorkerCodecStateTests` covers all new
 stored result fields; the scene carries captured unit scale as well as angle/units.

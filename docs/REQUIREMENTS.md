@@ -195,7 +195,7 @@ From the owner's first real use of v0.1.0-beta.1 on a ~6,000-object model.
   route, call/extraction/region/hatch/refusal counts and fingerprints. Joints suppression
   is gone; fresh solves may change duplicate ownership/source attribution and Ignored.
 - Workers use identical inputs/settings/fingerprints and adapter policy. Threaded solves
-  need not have identical bytes. Schema 4 rejects old peers; one result's transport is
+  need not have identical bytes. Schema 5 rejects old peers; one result's transport is
   lossless. Geometric fixture gates use declared tolerances, topology, areas and coverage.
 - GUIDs, five inputs and eleven output indices/trees remain fixed. Sections, Target,
   preview, Bake, cache leases and complete-current publication remain required.

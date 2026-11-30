@@ -9,17 +9,21 @@ public static class SectionRegionEngine
 {
     /// <summary>Rebuild fill/merge from certified cut regions. Visibility is unaffected by either policy.</summary>
     internal static SectionResult Restyle(IReadOnlyList<SectionRegion> regions, SectionRequest request,
-        Func<Curve[], Plane, double, CurveBooleanRegions?>? arrangement = null)
-        => SectionCoordinates.Restyle(regions, request, arrangement);
+        Func<Curve[], Plane, double, CurveBooleanRegions?>? arrangement = null, bool reportOverlaps = false,
+        IReadOnlyList<SectionRegion>? overlapOnly = null)
+        => SectionCoordinates.Restyle(regions, request, arrangement, reportOverlaps, overlapOnly);
 
     internal static SectionResult RestyleLocal(IReadOnlyList<SectionRegion> regions, SectionRequest request,
-        Func<Curve[], Plane, double, CurveBooleanRegions?>? arrangement = null)
+        Func<Curve[], Plane, double, CurveBooleanRegions?>? arrangement = null, bool reportOverlaps = false,
+        IReadOnlyList<SectionRegion>? overlapOnly = null)
     {
         var result = new SectionResult(); var candidates = new List<Candidate>();
+        var withheldRegions = overlapOnly is null ? null : new HashSet<SectionRegion>(overlapOnly, ReferenceEqualityComparer.Instance);
         try
         {
-            foreach (var region in regions)
+            foreach (var region in regions.Concat(overlapOnly ?? []))
             {
+                var withheld = withheldRegions?.Contains(region) == true;
                 var start = candidates.Count;
                 try
                 {
@@ -27,7 +31,7 @@ public static class SectionRegionEngine
                     ValidateStyle(style);
                     if (region.Status == SectionStatus.OutlineOnly)
                     {
-                        result.Regions.Add(SectionCoordinates.CopyRegion(region, Transform.Identity) with { Style = style });
+                        if (!withheld) result.Regions.Add(SectionCoordinates.CopyRegion(region, Transform.Identity) with { Style = style });
                         continue;
                     }
                     if (region.Status == SectionStatus.Uncertain || region.Loops.Any(l => !l.Curve.IsClosed))
@@ -42,7 +46,8 @@ public static class SectionRegionEngine
                             throw new SectionFailure("Restyle changed certified material area or loop topology.", reusable: false);
                         foreach (var face in faces)
                             candidates.Add(new(face, region.SourceIds.ToArray(), style,
-                                region.Loops.SelectMany(l => l.Edges).Where(e => (e.Origin & EdgeOrigin.PhysicalCut) != 0).Select(e => e.Curve.DuplicateCurve()).ToArray()));
+                                region.Loops.SelectMany(l => l.Edges).Where(e => (e.Origin & EdgeOrigin.PhysicalCut) != 0).Select(e => e.Curve.DuplicateCurve()).ToArray())
+                            { OverlapStyle = reportOverlaps ? SectionPolicy.EffectiveStyle(region.Style, HatchMode.Styles) : null, OverlapOnly = withheld });
                     }
                     finally
                     {
@@ -55,9 +60,17 @@ public static class SectionRegionEngine
                     Services.ReuseScope.Caught(ex);
                     foreach (var candidate in candidates.Skip(start)) candidate.Dispose();
                     candidates.RemoveRange(start, candidates.Count - start);
-                    RefuseRestyle(result, region, ex.Message);
+                    if (!withheld) RefuseRestyle(result, region, ex.Message);
+                    else
+                    {
+                        Services.ReuseScope.Failed();
+                        result.Diagnostics.Add(new(SectionPolicy.MembershipKey(region.SourceIds), SectionStatus.Uncertain, OverlapFailure + " " + ex.Message));
+                    }
                 }
             }
+            if (reportOverlaps) ReportOverlaps(candidates, request, result);
+            foreach (var candidate in candidates.Where(c => c.OverlapOnly)) candidate.Dispose();
+            candidates.RemoveAll(c => c.OverlapOnly);
             if (request.Cuts == CutMode.Merge) candidates = Merge(candidates, request, result, arrangement);
             var ordinal = 0;
             foreach (var candidate in candidates)
@@ -91,6 +104,8 @@ public static class SectionRegionEngine
     }
     private sealed record Candidate(Brep Face, string[] Sources, SectionStyleSnapshot Style, Curve[] Physical) : IDisposable
     {
+        internal SectionStyleSnapshot? OverlapStyle { get; init; }
+        internal bool OverlapOnly { get; init; }
         public void Dispose() { Face.Dispose(); foreach (var curve in Physical) curve.Dispose(); }
     }
 
@@ -98,6 +113,9 @@ public static class SectionRegionEngine
     // Serial by default: RhinoCommon Intersection.CurveCurve is not repeatable under concurrency (perf-f FINDINGS §5).
     // The gate covers the known calls, but the parallel gain is small (L 5.7 s, M plan 1.9 s). Determinism first.
     internal static int Parallelism { get; set; } = 1;
+    internal static Action<string>? BuildingRegionForTests { get; set; }
+    private static long _overlapPasses;
+    internal static long OverlapPasses => Interlocked.Read(ref _overlapPasses);
     private static int _liveOutcomes;
     /// <summary>Per-source results not yet merged or disposed; zero whenever no Compute is running.</summary>
     internal static int LiveOutcomes => Volatile.Read(ref _liveOutcomes);
@@ -296,10 +314,14 @@ public static class SectionRegionEngine
                 var key = SectionPolicy.MembershipKey(candidate.Sources);
                 var ordinal = ordinals.GetValueOrDefault(key);
                 ordinals[key] = ordinal + 1;
-                try { result.Regions.Add(Build(candidate, $"{key}/region/{ordinal}", request)); }
+                try { BuildingRegionForTests?.Invoke(key); result.Regions.Add(Build(candidate, $"{key}/region/{ordinal}", request)); }
                 catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
                 {
                     Services.ReuseScope.Caught(ex);
+                    // ReportOverlaps already saw this material face. Keep its certified planar loops even
+                    // when provenance/hatch construction refuses publication, so a style refresh sees it too.
+                    if (ex is SectionFailure { Reusable: true })
+                        result.OverlapOnlyRegions.Add(OverlapRegion(candidate, $"{key}/refused/{ordinal}"));
                     foreach (var sourceId in candidate.Sources)
                     {
                         result.Diagnostics.Add(new(sourceId, SectionStatus.Unsupported, ex.Message));
@@ -532,8 +554,14 @@ public static class SectionRegionEngine
         }
     }
 
+    internal const string OverlapRemark = "Info: overlapping incompatible fills retained separately in stable source order.";
+    internal const string OverlapFailure = "Cannot classify incompatible fill overlap.";
+    internal static bool IsOverlapDiagnostic(string message) => message.EndsWith(OverlapRemark, StringComparison.Ordinal) ||
+        message.Contains(OverlapFailure, StringComparison.Ordinal);
+
     private static void ReportOverlaps(List<Candidate> candidates, SectionRequest request, SectionResult result)
     {
+        Interlocked.Increment(ref _overlapPasses);
         // Regions whose bounds on the cut plane are more than tolerance apart cannot overlap.
         var toPlane = Transform.PlaneToPlane(request.Plane, Plane.WorldXY);
         var bounds = candidates.Select(c => c.Face.GetBoundingBox(toPlane)).ToArray();
@@ -543,14 +571,14 @@ public static class SectionRegionEngine
             var a = candidates[i]; var b = candidates[j];
             if (bounds[i].Min.X > bounds[j].Max.X + request.Tolerance || bounds[j].Min.X > bounds[i].Max.X + request.Tolerance ||
                 bounds[i].Min.Y > bounds[j].Max.Y + request.Tolerance || bounds[j].Min.Y > bounds[i].Max.Y + request.Tolerance) continue;
-            if (SectionPolicy.Compatible(a.Style, b.Style)) continue;
+            if (SectionPolicy.Compatible(a.OverlapStyle ?? a.Style, b.OverlapStyle ?? b.Style)) continue;
             var aLoops = a.Face.Loops.Select(l => l.To3dCurve()).ToArray();
             var bLoops = b.Face.Loops.Select(l => l.To3dCurve()).ToArray();
             try
             {
                 var overlap = false;
                 using var arrangement = Curve.CreateBooleanRegions(aLoops.Concat(bLoops), request.Plane, false, request.Tolerance);
-                if (arrangement is null) throw new SectionFailure("Cannot classify incompatible fill overlap.", reusable: false);
+                if (arrangement is null) throw new SectionFailure(OverlapFailure, reusable: false);
                 for (var cell = 0; cell < arrangement.RegionCount && !overlap; cell++)
                 {
                     var loops = arrangement.RegionCurves(cell);
@@ -569,10 +597,26 @@ public static class SectionRegionEngine
                     finally { foreach (var loop in loops) loop.Dispose(); }
                 }
                 if (overlap) result.Diagnostics.Add(new(SectionPolicy.MembershipKey(a.Sources.Concat(b.Sources)),
-                    SectionStatus.Crossing, "Info: overlapping incompatible fills retained separately in stable source order."));
+                    SectionStatus.Crossing, OverlapRemark));
             }
-            catch (SectionFailure ex) { result.Diagnostics.Add(new(SectionPolicy.MembershipKey(a.Sources.Concat(b.Sources)), SectionStatus.Uncertain, ex.Message)); }
+            catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
+            {
+                Services.ReuseScope.Caught(ex);
+                result.Diagnostics.Add(new(SectionPolicy.MembershipKey(a.Sources.Concat(b.Sources)), SectionStatus.Uncertain,
+                    ex.Message == OverlapFailure ? ex.Message : OverlapFailure + " " + ex.Message));
+            }
             finally { foreach (var c in aLoops.Concat(bLoops)) c.Dispose(); }
         }
+    }
+
+    private static SectionRegion OverlapRegion(Candidate candidate, string id)
+    {
+        var loops = new List<SectionLoop>();
+        try
+        {
+            foreach (var loop in candidate.Face.Loops) loops.Add(new(loop.To3dCurve(), loop.LoopType == BrepLoopType.Inner, []));
+            return new(id, loops, null, candidate.Sources, candidate.Style, SectionStatus.Crossing, SectionGeometry.Area(candidate.Face), null);
+        }
+        catch { foreach (var loop in loops) loop.Dispose(); throw; }
     }
 }

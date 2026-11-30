@@ -22,7 +22,7 @@ public sealed class WorkerCodecStateTests(RhinoHost host)
         var pieceWire=typeof(WorkerCodec.Piece).GetProperties().Select(p=>p.Name).ToHashSet();
         var pieceMap=new Dictionary<string,string>{{"_geometry","Geometry"},{"_path","SourcePath"},{"DepthGeometry","Depth"},{"GeometricKey","Geometry"}};
         foreach(var name in State(typeof(DrawingPiece)))Assert.True(pieceWire.Contains(pieceMap.GetValueOrDefault(name)??name),"Missing DrawingPiece wire state: "+name);
-        var viewWire=typeof(WorkerCodec.Values).GetProperties().Select(p=>p.Name).Concat(new[]{"Pieces","Regions","Phases","_diagnostics"}).Order(StringComparer.Ordinal).ToArray();
+        var viewWire=typeof(WorkerCodec.Values).GetProperties().Select(p=>p.Name).Concat(new[]{"Pieces","Regions","OverlapOnlyRegions","Phases","_diagnostics"}).Order(StringComparer.Ordinal).ToArray();
         Assert.Equal(State(typeof(ViewDrawing)),viewWire);
 
         var settings=Settings.Resolve([new("wire","wire",ViewSourceKind.Plane,true,200,.001)],[["hidden=off","min visible=5 mm","visibility=raster"]],DocumentUnits.Millimetres).Views[0];
@@ -47,6 +47,7 @@ public sealed class WorkerCodecStateTests(RhinoHost host)
         source.RoutingInvalid=37;source.RoutingQuarantine=true;
         source.Pieces.Add(piece);source._diagnostics.Add("wire diagnostic");source.Phases.Add("wire phase",.1875);
         source.Regions.Add(new(new("region",[],null,["source/id"],SectionStyleSnapshot.Default(),SectionStatus.Contact,7,"test"),[3,5]){SourceItem=19});
+        source.OverlapOnlyRegions.Add(new(new("withheld",[new(new Circle(Plane.WorldXY, 2).ToNurbsCurve(),false,[])],null,["hidden/id"],SectionStyleSnapshot.Default(0xffff0000),SectionStatus.Crossing,4*Math.PI,null),[9]){SourceItem=23});
         using var restored=WorkerCodec.RestoreDrawing(WorkerCodec.CaptureDrawing(source));
         foreach(var name in State(typeof(ViewDrawing)))CompareMember(source,restored,name);
         foreach(var name in State(typeof(DrawingPiece)))CompareMember(piece,restored.Items.Single(),name);
@@ -61,10 +62,12 @@ public sealed class WorkerCodecStateTests(RhinoHost host)
             Assert.Equal(a is null?null:WorkerCodec.Archive(a),b is null?null:WorkerCodec.Archive(b));return;
         }
         if(name=="Pieces")return; // Enumerated separately below, including every piece backing field.
-        if(name=="Regions")
+        if(name is "Regions" or "OverlapOnlyRegions")
         {
-            var a=WorkerCodec.Decode<WorkerCodec.Drawing>(WorkerCodec.CaptureDrawing((ViewDrawing)original)).Regions;
-            var b=WorkerCodec.Decode<WorkerCodec.Drawing>(WorkerCodec.CaptureDrawing((ViewDrawing)restored)).Regions;
+            var leftDrawing=WorkerCodec.Decode<WorkerCodec.Drawing>(WorkerCodec.CaptureDrawing((ViewDrawing)original));
+            var rightDrawing=WorkerCodec.Decode<WorkerCodec.Drawing>(WorkerCodec.CaptureDrawing((ViewDrawing)restored));
+            var a=name=="Regions"?leftDrawing.Regions:leftDrawing.OverlapOnlyRegions;
+            var b=name=="Regions"?rightDrawing.Regions:rightDrawing.OverlapOnlyRegions;
             Assert.Equal(WorkerCodec.Encode(a),WorkerCodec.Encode(b));return;
         }
         if(name=="Phases") {Assert.Equal(WorkerCodec.Encode(((ViewDrawing)original).Phases.Seconds),WorkerCodec.Encode(((ViewDrawing)restored).Phases.Seconds));return;}

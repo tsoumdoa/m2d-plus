@@ -1,4 +1,4 @@
-# Persistent drawing workers (schema 4)
+# Persistent drawing workers (schema 5)
 
 Implemented 2026-11-15. This replaces the M0 worker identity-only executable. It does not change the owner's Rhino runtime, install anything, or publish a package.
 
@@ -10,10 +10,17 @@ registrations and owned geometry/settings as the host. One budgeted HLD call per
 process; bounded worker admission limits CPU contention and respects memory caps. Rhino native
 thread counts remain outside managed processor control.
 
-Schema 4 removes NativeOnly, serial/threading overrides, verification and dense-audit
+Schema 4 removed NativeOnly, serial/threading overrides, verification and dense-audit
 options and kernel-only result state. Culling travels with each request. Runtime
 version/architecture, exact Rhino build/revision, RhinoCommon and Core/Rhino hashes
 must match before scene transfer. Processor count is recorded, not an equality promise.
+
+Schema 5 adds private certified regions withheld by foreground occluders, so compatibility-only restyles can refresh overlap remarks without HLD. These regions are memory-accounted and losslessly transported, but never enter presented drawings, GH geometry outputs or Bake. Schema-4 peers are refused before scene transfer.
+
+Every later wire-shape change, including Scene or Request fields, requires another
+schema bump; the exact engine fingerprint supplements that boundary. Follow-up
+verdict reuse must rebase onto this schema-5 change and use the next schema for
+its changed Scene/Request shape rather than silently extending schema 5.
 
 Only owned scene archives, exact transform chains, source attributes/paths, style and
 scope snapshots cross the boundary. Definition geometry is sent once per key and
@@ -36,7 +43,7 @@ historical evidence; they do not certify the current HLD-only policy.
 
 ## Protocol and containment
 
-A random, current-user-only duplex named pipe uses a little-endian 32-bit length prefix, an exact-read loop and a 1 GiB compressed frame bound. Schema 4 gzip envelopes contain a one-byte operation-name length (1–16 lowercase ASCII letters), the name, a little-endian 32-bit raw payload length, and those payload bytes. Declared expanded lengths are checked against 8 GiB and .NET's array limit before allocation; short payloads and trailing expanded data are rejected. Host replies additionally use the smaller admission-derived expanded bound below. The host streams gzip directly from a length-bounded pipe frame, without allocating the compressed frame. This removes the previous giant outer base64 JSON token: the real 50,000-object scene exceeded System.Text.Json's streaming buffer growth range despite staying under its worker cap. Scene/drawing JSON, the inner Reply.Drawing base64 and all stable output bytes are unchanged. The handshake remains an uncompressed identity frame, limited to 16 KiB on host receive. Before any scene bytes, both peers compare schema, exact CLR version and major, process architecture, exact Rhino build and source revision, RhinoCommon SHA-256 and the combined Core/Rhino engine assembly SHA-256. A net8 apphost cannot roll forward to net10. A mismatched or absent executable is unavailable.
+A random, current-user-only duplex named pipe uses a little-endian 32-bit length prefix, an exact-read loop and a 1 GiB compressed frame bound. Schema 5 gzip envelopes contain a one-byte operation-name length (1–16 lowercase ASCII letters), the name, a little-endian 32-bit raw payload length, and those payload bytes. Declared expanded lengths are checked against 8 GiB and .NET's array limit before allocation; short payloads and trailing expanded data are rejected. Host replies additionally use the smaller admission-derived expanded bound below. The host streams gzip directly from a length-bounded pipe frame, without allocating the compressed frame. This removes the previous giant outer base64 JSON token: the real 50,000-object scene exceeded System.Text.Json's streaming buffer growth range despite staying under its worker cap. Scene/drawing JSON, the inner Reply.Drawing base64 and all stable output bytes are unchanged. The handshake remains an uncompressed identity frame, limited to 16 KiB on host receive. Before any scene bytes, both peers compare schema, exact CLR version and major, process architecture, exact Rhino build and source revision, RhinoCommon SHA-256 and the combined Core/Rhino engine assembly SHA-256. A net8 apphost cannot roll forward to net10. A mismatched or absent executable is unavailable.
 
 The child waits for its private stdin containment acknowledgement before resolving or initializing Rhino. Its parent first assigns it to an unnamed Windows Job Object with kill-on-close and a hard aggregate job commit cap (including descendants). Cancel and request deadlines terminate only this owned job. The parent confirms process death before releasing its slot. A request deadline is a per-view timeout failure; caller cancellation remains whole-batch cancellation. A worker claims a view only after its startup handshake succeeds. A failed startup retires that slot for the batch without taking work from ready siblings. Once every view finishes, unused startup attempts are cancelled and their owned processes are reaped; they cannot hold a completed batch until the startup deadline. A queued view fails only when no slot remains able to take it, with an explicit Info explanation. If none can start, the existing unavailable/fallback policy applies. A crashed worker fails only its current view with a quarantined Info error; remaining views can start a fresh process after confirmed death. Memory failure uses the single isolated retry described below; other completed views survive.
 
@@ -234,4 +241,4 @@ The current failure boundary is local: rejected sources, failed segments and unc
 points are skipped/diagnosed, and detached Unset curves alone are Unresolved. Failed
 participating section clips affect only overlapping footprints. A null HLD drawing or
 missing frame quarantines projection; section-admission diagnostics alone do not.
-Fingerprints are cached in one process-wide Lazy and retained in schema-4 messages.
+Fingerprints are cached in one process-wide Lazy and retained in schema-5 messages.

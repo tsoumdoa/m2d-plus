@@ -18,6 +18,37 @@ public sealed class CompletedSetCacheTests
         Assert.True(request.Commit(v => v.Reusable, default));
     }
 
+    [Fact] public void FallbackAliasesBorrowTheOriginalOwnerAndRememberItsRealizationKey()
+    {
+        var budget = new CompletedSetBudget<Value>(100);
+        using var cache = new CompletedSetCache<Value>(budget);
+        var value = new Value();
+        using (var seed = cache.Begin(["black"], cache.Epoch, ["geometry"]))
+        {
+            seed.Adopt([0], [value], [30]); Assert.True(seed.Commit(v => true, default));
+        }
+        var remarks = new[] { "refreshed overlap" }; string? previous = null;
+        foreach (var key in new[] { "red", "red", "blue", "black" })
+        {
+            using var next = cache.Begin([key, key], cache.Epoch, ["geometry", "geometry"]);
+            Assert.True(next.IsHit(0)); Assert.True(next.IsHit(1));
+            Assert.Equal(key != "black", next.IsFallbackHit(0));
+            if (key == previous) Assert.Same(remarks, next.PresentationState(0));
+            else Assert.Null(next.PresentationState(0));
+            Assert.Same(value, next[0]); Assert.Same(next[0], next[1]);
+            next.SetPresentationState(0, remarks); next.SetPresentationState(1, remarks);
+            Assert.True(next.Commit(v => true, default));
+            Assert.Equal(30, budget.RetainedBytes); Assert.Equal(0, value.Disposals);
+            previous = key;
+        }
+        using var changed = cache.Begin(["red"], cache.Epoch, ["different geometry"]);
+        Assert.False(changed.IsHit(0));
+        using var borrowed = cache.Begin(["red"], cache.Epoch, ["geometry"]);
+        cache.Clear(); Assert.Equal(0, value.Disposals); Assert.Equal(30, budget.RetiredLeasedBytes);
+        Assert.False(borrowed.Commit(v => true, default));
+        borrowed.Dispose(); Assert.Equal(1, value.Disposals); Assert.Equal(0, budget.RetiredLeasedBytes);
+    }
+
     [Fact] public void ReplacesOnlyPreviousSetAndKeepsBorrowedSibling()
     {
         var budget = new CompletedSetBudget<Value>(100);

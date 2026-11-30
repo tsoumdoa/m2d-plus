@@ -195,7 +195,7 @@ managed processor advertisement controls Rhino's native pool.
 Mandatory point gates: isolated points, curve+point scenes, behind caps/through
 holes, excluded points and worker round trip. HLD is the only point classifier.
 Legacy edits change remarks only, including component run and worker timing
-identity; hidden invalidates projection. Schema 4 invalidates old durable records.
+identity; hidden invalidates projection. Schema 5 invalidates old durable records.
 Coincident-source fixtures cover source trees and Bake; fresh solves may change
 duplicate ownership/source attribution and Ignored. Hidden-off disables min-visible;
 joints suppression is gone. These changes must be disclosed in Info and release notes.

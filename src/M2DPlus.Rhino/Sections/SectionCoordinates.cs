@@ -6,7 +6,8 @@ namespace M2DPlus.Rhino.Sections;
 internal static class SectionCoordinates
 {
     internal static SectionResult Restyle(IReadOnlyList<SectionRegion> regions, SectionRequest request,
-        Func<Curve[], Plane, double, CurveBooleanRegions?>? arrangement = null)
+        Func<Curve[], Plane, double, CurveBooleanRegions?>? arrangement = null, bool reportOverlaps = false,
+        IReadOnlyList<SectionRegion>? overlapOnly = null)
     {
         var bounds = BoundingBox.Empty;
         foreach (var loop in regions.SelectMany(r => r.Loops)) bounds.Union(loop.Curve.GetBoundingBox(true));
@@ -14,6 +15,8 @@ internal static class SectionCoordinates
         var toLocal = Transform.Translation(-origin.X, -origin.Y, -origin.Z);
         var toWorld = Transform.Translation(origin.X, origin.Y, origin.Z);
         var owned = new List<SectionRegion>();
+        var hidden = new List<SectionRegion>();
+        var overlapFailures = new List<SectionDiagnostic>();
         SectionResult? result = null;
         try
         {
@@ -22,7 +25,23 @@ internal static class SectionCoordinates
                 foreach (var loop in region.Loops) CheckPrecision(loop.Curve.GetBoundingBox(true), request.Tolerance);
                 owned.Add(CopyRegion(region, toLocal));
             }
-            result = SectionRegionEngine.RestyleLocal(owned, LocalRequest(request, origin), arrangement);
+            foreach (var region in overlapOnly ?? [])
+            {
+                try
+                {
+                    foreach (var loop in region.Loops) CheckPrecision(loop.Curve.GetBoundingBox(true), request.Tolerance);
+                    hidden.Add(CopyRegion(region, toLocal));
+                }
+                catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
+                {
+                    // Hidden diagnostic context cannot move the published origin or refuse published geometry.
+                    Services.ReuseScope.Failed();
+                    overlapFailures.Add(new(M2DPlus.Core.Sections.SectionPolicy.MembershipKey(region.SourceIds),
+                        M2DPlus.Core.Sections.SectionStatus.Uncertain, SectionRegionEngine.OverlapFailure + " " + ex.Message));
+                }
+            }
+            result = SectionRegionEngine.RestyleLocal(owned, LocalRequest(request, origin), arrangement, reportOverlaps, hidden);
+            result.Diagnostics.AddRange(overlapFailures);
             Restore(result, toWorld);
             return result;
         }
@@ -38,7 +57,7 @@ internal static class SectionCoordinates
             }
             catch { refused.Dispose(); throw; }
         }
-        finally { foreach (var region in owned) region.Dispose(); }
+        finally { foreach (var region in owned.Concat(hidden)) region.Dispose(); }
     }
 
     // Restyle only borrows the input loops/provenance. Hatches are rebuilt from
@@ -122,7 +141,7 @@ internal static class SectionCoordinates
         {
             if (!geometry.Transform(toWorld)) throw new SectionFailure("Cannot restore section result to world coordinates.", reusable: false);
         }
-        foreach (var region in result.Regions)
+        foreach (var region in result.Regions.Concat(result.OverlapOnlyRegions))
         {
             foreach (var loop in region.Loops) { Move(loop.Curve); foreach (var edge in loop.Edges) Move(edge.Curve); }
             if (region.Hatch is { } hatch) Move(hatch);

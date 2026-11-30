@@ -21,7 +21,7 @@ internal sealed class ReuseScope : IDisposable
 
 internal static class ViewReuseKey
 {
-    internal static string Create(PreparedScene scene, ViewRequest view, NativeSettings settings)
+    internal static string Create(PreparedScene scene, ViewRequest view, NativeSettings settings, bool includeCompatibility = true)
     {
         using var hash = new SceneHash();
         // JSON supplies structural field names/types and escaping; each document is length-prefixed in the hash.
@@ -59,7 +59,7 @@ internal static class ViewReuseKey
                 var style = SectionPolicy.EffectiveStyle(selected, HatchMode.Styles); // Raw SectionDrawing always prepares Styles/Separate.
                 var admission = Sections.SectionRegionEngine.StyleAdmission(style);
                 string? representative = null;
-                if (admission is null)
+                if (includeCompatibility && admission is null)
                 {
                     representative = groups.FirstOrDefault(g => SectionPolicy.Compatible(g.Style, style)).Representative;
                     if (representative is null) { representative = pair.Key; groups.Add((style, representative)); }
@@ -88,9 +88,9 @@ internal static class DrawingMemory
         foreach (var piece in drawing.Items)
             bytes = checked(bytes + piece.EstimatedBytes);
         // Each piece references its source snapshot; it does not own another copy of its pattern/path strings.
-        foreach (var source in drawing.Items.Select(p => p.Source).Concat(drawing.Regions.Select(r => r.Source)))
+        foreach (var source in drawing.Items.Select(p => p.Source).Concat(drawing.Regions.Concat(drawing.OverlapOnlyRegions).Select(r => r.Source)))
             bytes = checked(bytes + metadata.Source(source));
-        foreach (var region in drawing.Regions)
+        foreach (var region in drawing.Regions.Concat(drawing.OverlapOnlyRegions))
         {
             bytes = checked(bytes + 1024 + region.SourcePath.LongLength * 4 + metadata.Style(region.Region.Style) + Text(region.Region.Id) + Text(region.Region.Uncertainty) +
                 region.Region.SourceIds.Sum(Text) + (long)(region.Region.Hatch?.MemoryEstimate() ?? 0));

@@ -95,6 +95,12 @@ internal static class SectionDrawing
             result._diagnostics.AddRange(sections.Diagnostics.Select(d => $"{d.SourceId}: {d.Status}: {d.Message}"));
             result._diagnostics.AddRange(bodies.Select(s => $"Style {s.Identity}: {s.Section.Rule}; raw ARGB={cut.Style(s).PatternColour:x8}; source={cut.Style(s).ObjectColour:x8}"));
             var byId = sources.GroupBy(s => s.Identity).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+            foreach (var region in sections.OverlapOnlyRegions.ToArray())
+            {
+                var source = byId[region.SourceIds[0]];
+                result.OverlapOnlyRegions.Add(new(region, (int[])source.Path.Clone()) { Source = source.Section, SourceItem = source.SourceItem });
+                sections.OverlapOnlyRegions.Remove(region);
+            }
             foreach (var region in sections.Regions.ToArray())
             {
                 var source = region.SourceIds.Select(id => byId[id]).OrderBy(s => s.Path, Comparer<int[]>.Create((a,b) => { for (var i=0;i<Math.Min(a.Length,b.Length);i++) { var c=a[i].CompareTo(b[i]); if(c!=0)return c; } return a.Length.CompareTo(b.Length); })).First();
@@ -111,6 +117,8 @@ internal static class SectionDrawing
                 {
                     foreach (var loop in region.Loops) result.Pieces.Add(new(loop.Curve.DuplicateCurve(), source, LineClass.Unresolved));
                     result._diagnostics.Add($"{source.Identity}: section presentation overlaps an excluded foreground occluder; region/Hatch withheld, outline Unresolved.");
+                    result.OverlapOnlyRegions.Add(new(region, (int[])source.Path.Clone()) { Source = source.Section, SourceItem = source.SourceItem });
+                    sections.Regions.Remove(region);
                     continue;
                 }
                 result.Regions.Add(new(region, (int[])source.Path.Clone()) { Source = source.Section, SourceItem = source.SourceItem }); sections.Regions.Remove(region);
