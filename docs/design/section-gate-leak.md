@@ -116,6 +116,9 @@ trigger: the hazard depends on a non-local try region and compiler optimization.
 in both trees with Roslyn syntax APIs and reports offending file/line locations.
 Its Roslyn package is test-only. Existing filters use equivalent Boolean tests.
 The structural `ReleaseIlTests` scan remains an independent emitted-code guard.
+Recursive and declaration patterns (`e is X { P: … }`, `e is X x`) are still allowed
+by the source rule; if one ever triggers the same slot reuse, only `ReleaseIlTests`
+catches it, and that check needs the Release outputs (`Pack-Yak` requires them).
 
 ## Verification
 
