@@ -325,15 +325,16 @@ public sealed class PipeTrialTests(RhinoHost host, ITestOutputHelper output)
         var rows = new List<object>();
         foreach (var name in new[] { "Top", "SW" })
         {
-            var view = View(scene.Value, name);
+            // The historical standalone archive was generated at document tolerance.
+            var view = View(scene.Value, name, extra: "tolerance=document");
             var inputs = doc.Objects.GetObjectList(global::Rhino.DocObjects.ObjectType.AnyObject)
                 .Select(o => new PipeGeometry.Input(o.Id.ToString(), o.Geometry)).OrderBy(i => i.Name, StringComparer.Ordinal).ToList();
             var strokes = new List<PipeGeometry.Stroke>(); var dots = new List<PipeGeometry.Dot>();
             var clock = Stopwatch.StartNew();
             try
             {
-                SurfaceEvents.Draw(inputs, view.Resolve(scene.Value.Bounds, scene.Value.Tolerance).Plane, view.Direction,
-                    doc.ModelAbsoluteTolerance, doc.ModelAngleToleranceRadians, Math.Min(8, Environment.ProcessorCount), strokes, dots);
+                SurfaceEvents.Draw(inputs, view.Resolve(scene.Value.Bounds, view.Settings!.Tolerance).Plane, view.Direction,
+                    view.Settings!.Tolerance, doc.ModelAngleToleranceRadians, Math.Min(8, Environment.ProcessorCount), strokes, dots);
                 var standaloneSeconds = clock.Elapsed.TotalSeconds;
                 using var raw = NativeDrawing.SolveBorrowedAsync(scene.Value, Identity(scene.Value), [view], new(), default, null).GetAwaiter().GetResult();
                 var drawing = raw.Views[0]; Assert.Null(drawing.Error); Assert.Equal(0, drawing.NativeCalls);
@@ -419,7 +420,8 @@ public sealed class PipeTrialTests(RhinoHost host, ITestOutputHelper output)
                 view.PersistentData.Clear();
                 view.PersistentData.Append(name == "Box" ? new GH_Box(OwnerBox()) : new GH_String(name)); view.ExpireSolution(false);
                 var extra = name == "Box" ? "farclip=noline\nbeyond=off\nmin visible=100000\ntree=object" : "farclip=none";
-                settings.PersistentData.Clear(); settings.PersistentData.Append(new GH_String($"visibility={engine}\ntangents=on\n{extra}")); settings.ExpireSolution(false);
+                // Match the historical archive's tolerance in both component engines.
+                settings.PersistentData.Clear(); settings.PersistentData.Append(new GH_String($"tolerance=document\nvisibility={engine}\ntangents=on\n{extra}")); settings.ExpireSolution(false);
                 if (name == "Box")
                 {
                     var source = (Param_Plane)component.Params.Input[5];

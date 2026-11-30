@@ -15,6 +15,8 @@ namespace M2DPlus.Rhino.Tests;
 [Trait("Category", "RhinoIntegration")]
 public sealed class M3WiringTests(RhinoHost host, ITestOutputHelper output)
 {
+    private sealed class Cleanup(Action action) : IDisposable { public void Dispose() => action(); }
+
     private static ViewRequest SettingsFor(ViewRequest view, params string[] lines)
     {
         var context = new ViewSettingsContext("view", view.Name, view.Kind, view.Cut is not null, 10, .00001,
@@ -79,6 +81,8 @@ public sealed class M3WiringTests(RhinoHost host, ITestOutputHelper output)
 
     [RhinoFact] public void HiddenOffAndClearGlassPreserveTheProbeLoci() => host.Run(() =>
     {
+        // The analytic probe-length oracle is measured at the fixture's fine
+        // document tolerance; the coarser default permits different HLD endpoints.
         foreach (var materialGlass in new[] { false, true })
         {
             using var doc = RhinoDoc.CreateHeadless(null); doc.ModelAbsoluteTolerance = .00001;
@@ -92,11 +96,11 @@ public sealed class M3WiringTests(RhinoHost host, ITestOutputHelper output)
             var glass = Box(doc, new(-1, -1, -2), new(1, 1, -1), attributes);
             var probe = doc.Objects.AddLine(new Point3d(-3, 0, -3), new Point3d(3, 0, -3)).ToString();
             using var scene = new SceneCache(); using var cache = new DrawingCache();
-            using var opaque = Draw(doc, scene, cache, new[] { SettingsFor(ViewRequest.Parse(Plane.WorldXY)) }); Healthy(opaque.Views[0]);
+            using var opaque = Draw(doc, scene, cache, new[] { SettingsFor(ViewRequest.Parse(Plane.WorldXY), "tolerance=document") }); Healthy(opaque.Views[0]);
             Assert.Equal(4, Length(opaque.Views[0], LineClass.Visible, probe), 5); Assert.Equal(2, Length(opaque.Views[0], LineClass.Hidden, probe), 5);
-            using var off = Draw(doc, scene, cache, new[] { SettingsFor(ViewRequest.Parse(Plane.WorldXY), "hidden=off") }); Healthy(off.Views[0]);
+            using var off = Draw(doc, scene, cache, new[] { SettingsFor(ViewRequest.Parse(Plane.WorldXY), "tolerance=document", "hidden=off") }); Healthy(off.Views[0]);
             Assert.Equal(0, Length(off.Views[0], LineClass.Hidden)); Assert.Equal(4, Length(off.Views[0], LineClass.Visible, probe), 5);
-            using var clear = Draw(doc, scene, cache, new[] { SettingsFor(ViewRequest.Parse(Plane.WorldXY), "glass=clear") }); Healthy(clear.Views[0]);
+            using var clear = Draw(doc, scene, cache, new[] { SettingsFor(ViewRequest.Parse(Plane.WorldXY), "tolerance=document", "glass=clear") }); Healthy(clear.Views[0]);
             Assert.Equal(6, Length(clear.Views[0], LineClass.Visible, probe), 5); Assert.Equal(0, Length(clear.Views[0], LineClass.Hidden, probe));
             Assert.Contains(clear.Views[0].Items, p => p.SourceIdentity == glass.ToString());
         }
@@ -138,6 +142,11 @@ public sealed class M3WiringTests(RhinoHost host, ITestOutputHelper output)
 
     [RhinoFact] public void PlacementIsRigidRowGapAndMismatchAndStyleEditsNeverCallHld() => host.Run(() =>
     {
+        // Cold-cache and style assertions read coordinator-process solve counters;
+        // select the existing in-process route and restore it after the drawing ends.
+        var route = HostPlatform.OverrideForTests;
+        HostPlatform.OverrideForTests = HostOs.MacOS;
+        using var restoreRoute = new Cleanup(() => HostPlatform.OverrideForTests = route);
         using var doc = RhinoDoc.CreateHeadless(null); doc.ModelAbsoluteTolerance = .00001;
         doc.Objects.AddLine(new Point3d(2, 3, -1), new Point3d(6, 3, -1));
         using var scene = new SceneCache(); using var cache = new DrawingCache();

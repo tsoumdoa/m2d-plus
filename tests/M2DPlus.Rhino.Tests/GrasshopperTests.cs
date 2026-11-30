@@ -48,6 +48,11 @@ public sealed class GrasshopperTests(RhinoHost host)
     });
     [RhinoFact] public void ChangedInputsCancelImmediatelyAndOnlyLatestViewPublishes() => host.Run(() =>
     {
+        // These assertions observe coordinator-process callbacks/preparation statics.
+        // Use the existing test-only in-process route even when workers are installed.
+        var route = HostPlatform.OverrideForTests;
+        HostPlatform.OverrideForTests = M2DPlus.Core.HostOs.MacOS;
+        using var restoreRoute = new Cleanup(() => HostPlatform.OverrideForTests = route);
         Assert.True(global::Rhino.PlugIns.PlugIn.LoadPlugIn(new Guid("b45a29b1-4343-4035-989e-044e8580d9cf")));
         using var rhinoDocument = RhinoDoc.CreateHeadless(null);
         RhinoDoc.ActiveDoc = rhinoDocument;
@@ -82,6 +87,11 @@ public sealed class GrasshopperTests(RhinoHost host)
     });
     [RhinoFact] public void NativeRuntimeAndGhaLoadAndTwoComponentsSharePreparation() => host.Run(() =>
     {
+        // These assertions observe coordinator-process callbacks/preparation statics.
+        // Use the existing test-only in-process route even when workers are installed.
+        var route = HostPlatform.OverrideForTests;
+        HostPlatform.OverrideForTests = M2DPlus.Core.HostOs.MacOS;
+        using var restoreRoute = new Cleanup(() => HostPlatform.OverrideForTests = route);
         var expectedRuntime = Environment.GetEnvironmentVariable("M2D_EXPECT_RUNTIME");
         if (expectedRuntime is not null) Assert.Equal(int.Parse(expectedRuntime), Environment.Version.Major);
         Assert.True(global::Rhino.PlugIns.PlugIn.LoadPlugIn(new Guid("b45a29b1-4343-4035-989e-044e8580d9cf")));

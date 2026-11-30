@@ -87,7 +87,9 @@ public sealed class OutputTreeRhinoTests(RhinoHost host, ITestOutputHelper outpu
         var view = (Param_GenericObject)component.Params.Input[1];
         view.PersistentData.Append(new GH_String("Top"));
         view.PersistentData.Append(new GH_Plane(new Plane(new Point3d(0, 0, .5), Vector3d.ZAxis))); // a plan section
-        ((Param_String)component.Params.Input[3]).PersistentData.Append(new GH_String("beyond = off"));
+        // The tree/region oracle includes 0.2 mm block parts: keep its intended
+        // fine tolerance so section admission does not erase these grouping probes.
+        ((Param_String)component.Params.Input[3]).PersistentData.Append(new GH_String("beyond = off\ntolerance=document"));
         try
         {
             Assert.Equal(11, component.Params.Output.Count);

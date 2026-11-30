@@ -48,7 +48,8 @@ public sealed class MinVisibleRhinoTests(RhinoHost host, ITestOutputHelper outpu
         DrawingBatch Draw(params string[] lines)
         {
             var lease = BaselineTests.Capture(doc, scene);
-            return cache.SolveAsync(lease, new(lease.Value.Revision, "minvisible", "minvisible", 1), [With(front, lines)], new(), [], default).GetAwaiter().GetResult();
+            // The 0.001 mm endpoint oracle below requires this declared fine tolerance.
+            return cache.SolveAsync(lease, new(lease.Value.Revision, "minvisible", "minvisible", 1), [With(front, new[] { "tolerance=document" }.Concat(lines).ToArray())], new(), [], default).GetAwaiter().GetResult();
         }
 
         using var kept = Draw("min visible = 0");
