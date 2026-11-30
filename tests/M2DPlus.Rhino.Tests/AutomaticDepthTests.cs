@@ -1,5 +1,3 @@
-using System.Reflection;
-using Grasshopper.Kernel;
 using M2DPlus.Core;
 using M2DPlus.Rhino.Services;
 using M2DPlus.Rhino.Views;
@@ -20,18 +18,11 @@ public sealed class AutomaticDepthTests(RhinoHost host)
     private static ViewRequest[] Resolve(BoundingBox bounds, double documentTolerance, string settings,
         params ViewRequest[] views)
     {
-        var assembly = Assembly.LoadFrom(Path.Combine(AppContext.BaseDirectory, "M2DPlus.Grasshopper.gha"));
-        var type = assembly.GetType("M2DPlus.Grasshopper.DrawingComponent", true)!;
-        var component = (GH_Component)Activator.CreateInstance(type)!;
-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        type.GetField("_views", flags)!.SetValue(component, views);
         var contexts = views.Select((v, i) => new ViewSettingsContext(i.ToString(), v.Name, v.Kind,
             v.Cut is not null, 0, documentTolerance,
             v.Kind is ViewSourceKind.Box or ViewSourceKind.ClippingPlane ? v.Cut?.SourceDepth : null)).ToArray();
-        var contextField = type.GetField("_context", flags)!;
-        contextField.SetValue(component, Activator.CreateInstance(contextField.FieldType,
-            [contexts, new IReadOnlyList<string>[] { new[] { settings } }, DocumentUnits.Millimetres]));
-        var result = (SettingsResolution)type.GetMethod("ResolveViewSettings", flags)!.Invoke(component, [bounds])!;
+        var result = ViewSettingsResolution.Resolve(bounds, views, contexts, [[settings]],
+            DocumentUnits.Millimetres, EditorSettings.Empty, []);
         Assert.False(result.HasErrors);
         return views.Select((v, i) => v with { Settings = result.Views[i] }).ToArray();
     }

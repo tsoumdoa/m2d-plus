@@ -386,12 +386,8 @@ public sealed partial class DrawingComponent
     private SettingsResolution ResolveViewSettings(BoundingBox bounds)
     {
         var editor = Ui.State.ToEditorSettings(_context.ViewRows);
-        // Tolerance can come from the menu, view object or input. Resolve that inheritance
-        // before framing: auto depth must measure from the same front plane as native HLD.
-        var preliminary = Settings.Resolve(_context.Views, _context.InputBranches, _context.Units, editor, _context.Depth);
-        var contexts = _context.Views.Select((c, i) => c with
-        { SceneDepth = _views[i].SceneDepth(bounds, preliminary.Views[i].Tolerance) }).ToArray();
-        return Settings.Resolve(contexts, _context.InputBranches, _context.Units, editor, _context.Depth);
+        return ViewSettingsResolution.Resolve(bounds, _views, _context.Views, _context.InputBranches,
+            _context.Units, editor, _context.Depth);
     }
 
     /// <summary>Resolve every key on the host; the engine receives immutable values only.</summary>
