@@ -20,6 +20,7 @@ public static class DrawingWorkerServer
         var budget=long.Parse(Environment.GetEnvironmentVariable("M2DPLUS_WORKER_BUDGET") ?? "4294967296",System.Globalization.CultureInfo.InvariantCulture);
         var scheduler=new NativeScheduler(budget);
         PreparedScene? scene=null;
+        var completedVerdicts = new CompletedSectionVerdicts();
         try
         {
             while(true)
@@ -32,8 +33,10 @@ public static class DrawingWorkerServer
                 {
                     switch(request.Kind)
                     {
+                        case "forgetdocument":
+                            completedVerdicts.ForgetDocument(WorkerCodec.Decode<uint>(request.Payload));payload=[];break;
                         case "scene":
-                            scene?.Dispose();scene=null;scene=WorkerCodec.RestoreScene(request.Payload);payload=[];break;
+                            scene?.Dispose();scene=null;scene=WorkerCodec.RestoreScene(request.Payload,completedVerdicts);payload=[];break;
                         case "solve":
                             var solve=WorkerCodec.Decode<WorkerCodec.Request>(request.Payload);
                             if(scene is null || scene.Revision!=solve.Identity.SceneRevision)throw new InvalidDataException("Scene revision not loaded.");
@@ -67,6 +70,8 @@ public static class DrawingWorkerServer
                                 // Section source/view error handling may have caught the gate exception. Never
                                 // publish that partial result or accept another request in the poisoned process.
                                 SectionGeometry.CurveIntersectionGate.ThrowIfFailed();
+                                if (Environment.GetEnvironmentVariable("M2DPLUS_WORKER_TEST_FAULT") == "verdict-cache")
+                                    result.Views[0]._diagnostics.Add($"TEST completed verdicts: retained={completedVerdicts.Count}; hits={scene.SectionVerdicts.CompletedStoreHits}; computations={scene.SectionVerdicts.Computations}");
                                 payload=WorkerCodec.Encode(new WorkerCodec.Reply(solve.Identity,solve.ViewIndex,WorkerCodec.CaptureDrawing(result.Views[0])));
                             }
                             finally{progress.End();}
@@ -82,7 +87,7 @@ public static class DrawingWorkerServer
                 }
             }
         }
-        finally{scene?.Dispose();}
+        finally{scene?.Dispose();completedVerdicts.Clear();}
     }
     /// <summary>
     /// The solve's inner progress for the host's status (UX §5.2): only preparing and the view's step with its fraction

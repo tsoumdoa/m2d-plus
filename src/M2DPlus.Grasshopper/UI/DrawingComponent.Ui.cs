@@ -19,7 +19,12 @@ public sealed partial class DrawingComponent
         // Cancel rejects the running job at once; nothing is published and the button then reads Run.
         ui.CancelRequested += (_, _) => { Invalidate(); OnDisplayExpired(true); };
         ui.BakeRequested += (_, request) => BakeCurrent(global::Rhino.RhinoDoc.ActiveDoc, request.AsCopy, request.ViewIndex);
-        ui.ClearCacheRequested += (_, _) => { _drawingCache.Clear(); DropScene(); M2DPlus.Rhino.Services.SceneCache.Shared.Clear(); Invalidate(); ExpireSolution(true); };
+        ui.ClearCacheRequested += (_, _) =>
+        {
+            _drawingCache.Clear(); DropScene(); M2DPlus.Rhino.Services.SceneCache.Shared.Clear();
+            if (M2DPlus.Rhino.Services.HostPlatform.IsolatedWorkers) M2DPlus.Rhino.Services.DrawingWorkerPool.Shared.ClearInBackground();
+            Invalidate(); ExpireSolution(true);
+        };
         return ui;
     }
 

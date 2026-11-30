@@ -3,6 +3,20 @@ using M2DPlus.Core.Experimental.RasterVisibility;
 
 namespace M2DPlus.Rhino.Services;
 
+internal static class WorkerBackgroundTasks
+{
+    internal static async Task Observe(Task task, string operation, Action<string>? log = null)
+    {
+        try { await task.ConfigureAwait(false); }
+        catch (OperationCanceledException) when (task.IsCanceled) { }
+        catch (Exception ex)
+        {
+            var message = operation + ": " + ex;
+            if (log is not null) log(message); else System.Diagnostics.Trace.TraceError(message);
+        }
+    }
+}
+
 /// <summary>One shared batch reservation across components, with one serial native scheduler per process.</summary>
 public sealed class DrawingWorkerPool : IDisposable
 {
@@ -13,6 +27,7 @@ public sealed class DrawingWorkerPool : IDisposable
     private readonly SemaphoreSlim _replies=new(1);
     private readonly Timer _idle;
     private volatile bool _disposed;
+    private long _cacheEpoch, _workerEpoch;
     private readonly CancellationTokenSource _shutdown=new();
     private string? _historyScene;
     private Dictionary<string,double> _viewSeconds=new(StringComparer.Ordinal);
@@ -23,6 +38,7 @@ public sealed class DrawingWorkerPool : IDisposable
         _options=options;_slots=Enumerable.Range(0,options.Count).Select(_=>new Slot()).ToArray();
         _idle=new Timer(_=>ExpireIdle(),null,options.IdleTimeout,options.IdleTimeout);
         AppDomain.CurrentDomain.ProcessExit+=OnExit;
+          DocumentVerdictLifetime.Register(this);
     }
     // Workers need Rhino.Inside, which runs only on Windows: elsewhere the route is in-process only, whatever is on disk.
     public bool Installed => HostPlatform.IsolatedWorkers && File.Exists(Path.Combine(_options.Directory,"M2DPlus.Worker.exe"));
@@ -37,14 +53,14 @@ public sealed class DrawingWorkerPool : IDisposable
     public Task<DrawingBatch> SolveAsync(PreparedScene scene,RequestIdentity identity,IReadOnlyList<ViewRequest> views,
         NativeSettings settings,CancellationToken token,IProgress<JobProgress>? progress=null) =>
         SolveCoreAsync(scene.Cost,identity,views,settings,WorkerCodec.Fingerprint(),new(()=>WorkerCodec.Capture(scene,token),LazyThreadSafetyMode.ExecutionAndPublication),token,progress,
-            scene.MillimetresPerUnit.ToString("R",System.Globalization.CultureInfo.InvariantCulture));
+            scene.MillimetresPerUnit.ToString("R",System.Globalization.CultureInfo.InvariantCulture),()=>scene.SectionVerdicts.DocumentClosed);
     // Exercises the exact production reservation/transport/retry path without a RhinoCore in the coordinator.
     // Used by the benchmark so four children never imply a fifth licensed Rhino process in their parent.
     internal Task<DrawingBatch> SolveEncodedAsync(SceneCost cost,RequestIdentity identity,IReadOnlyList<ViewRequest> views,
         WorkerFingerprint fingerprint,byte[] scene,CancellationToken token) =>
         SolveCoreAsync(cost,identity,views,new(),fingerprint,new(()=>scene),token,null,WorkerCodec.Hash(scene));
     private async Task<DrawingBatch> SolveCoreAsync(SceneCost cost,RequestIdentity identity,IReadOnlyList<ViewRequest> views,
-        NativeSettings settings,WorkerFingerprint fingerprint,Lazy<byte[]> payload,CancellationToken token,IProgress<JobProgress>? progress,string? sceneMetadataKey=null)
+        NativeSettings settings,WorkerFingerprint fingerprint,Lazy<byte[]> payload,CancellationToken token,IProgress<JobProgress>? progress,string? sceneMetadataKey=null,Func<bool>? documentClosed=null)
     {
         ObjectDisposedException.ThrowIf(_disposed,this);views=views.ToArray();
         using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,_shutdown.Token);token=linked.Token;
@@ -53,6 +69,12 @@ public sealed class DrawingWorkerPool : IDisposable
         try
         {
             ObjectDisposedException.ThrowIf(_disposed,this);
+            // A truly closed document is stale; unlike Clear on another component, it must not refill a new worker.
+            if (documentClosed?.Invoke() == true) throw new OperationCanceledException("Source document closed.");
+            // Clear does not cancel a still-current queued request. Borrow only workers from the current epoch.
+            var cacheEpoch = Interlocked.Read(ref _cacheEpoch);
+            if (_workerEpoch != cacheEpoch)
+            { await CloseAll().ConfigureAwait(false); _workerEpoch = cacheEpoch; }
             // Idle clients belong to this reservation and can be reclaimed, unlike other applications' memory.
             var memory=_options.ReadMemory();
             long resident=0;bool retained=false;
@@ -270,6 +292,51 @@ public sealed class DrawingWorkerPool : IDisposable
             await slot.Gate.WaitAsync().ConfigureAwait(false);
             try{slot.Client?.Dispose();slot.Client=null;}finally{slot.Gate.Release();}
         }
+    }
+    /// <summary>Retires only this pool's workers under batch then slot gates. A running batch finishes or is
+    /// cancelled by its owner; queued/current batches continue on fresh workers after Clear.</summary>
+    public Task ClearAsync()
+    {
+        if (_disposed) return Task.CompletedTask;
+        var epoch = Interlocked.Increment(ref _cacheEpoch);
+        return Task.Run(() => RetireCachesAsync(epoch)); // Process retirement must never block the GH/UI thread.
+    }
+    /// <summary>UI-safe Clear with fault observation and logging.</summary>
+    public void ClearInBackground() => _ = WorkerBackgroundTasks.Observe(ClearAsync(), "Clearing drawing workers");
+    internal void ForgetDocumentInBackground(uint serial) =>
+        _ = WorkerBackgroundTasks.Observe(ForgetDocumentAsync(serial), "Forgetting document section verdicts");
+    /// <summary>Only completed verdicts for one source document are forgotten; worker PIDs and loaded scenes survive.</summary>
+    internal Task ForgetDocumentAsync(uint serial) => Task.Run(async () =>
+    {
+        await _batch.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed) return;
+            foreach (var slot in _slots)
+            {
+                await slot.Gate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (slot.Client is { } client)
+                        await client.CallAsync("forgetdocument", WorkerCodec.Encode(serial), _options.SolveTimeout, _shutdown.Token).ConfigureAwait(false);
+                }
+                finally { slot.Gate.Release(); }
+            }
+        }
+        finally { _batch.Release(); }
+    });
+    private async Task RetireCachesAsync(long epoch)
+    {
+        await _batch.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_workerEpoch < epoch)
+            {
+                await CloseAll().ConfigureAwait(false);
+                _workerEpoch = epoch; _historyScene = null; _viewSeconds.Clear();
+            }
+        }
+        finally { _batch.Release(); }
     }
     private static bool IsMemoryFailure(string? error)=>error is not null && (error.Contains("memory",StringComparison.OrdinalIgnoreCase) || error.Contains("bad_alloc",StringComparison.OrdinalIgnoreCase));
     private sealed class ProgressSink(Action<JobProgress> report) : IProgress<JobProgress>

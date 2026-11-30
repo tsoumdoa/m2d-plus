@@ -14,7 +14,7 @@ public sealed class WorkerNativeSettingsTests(RhinoHost host)
         Assert.False(restored.CullSources);Assert.True(restored.IsWorker);Assert.Same(scheduler,restored.Scheduler);
         Assert.Equal(sent.Identity,received.Identity);Assert.Equal(2,received.ViewIndex);
         var flags=NativeHldOptions.For(received.View,restored);Assert.True(flags.MultipleThreads);Assert.False(flags.IncludeHiddenCurves);
-        Assert.Equal(5,WorkerCodec.Schema);
-        Assert.Equal(new[]{"CullSources","Identity","View","ViewIndex"},typeof(WorkerCodec.Request).GetProperties().Select(p=>p.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(6,WorkerCodec.Schema);
+        Assert.Equal(new[]{"CullSources","Identity","MultipleThreads","View","ViewIndex"},typeof(WorkerCodec.Request).GetProperties().Select(p=>p.Name).Order(StringComparer.Ordinal));
     });
 }

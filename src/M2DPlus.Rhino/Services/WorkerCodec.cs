@@ -9,10 +9,10 @@ using Rhino.Geometry;
 
 namespace M2DPlus.Rhino.Services;
 
-/// <summary>Schema 5 result transport includes withheld section geometry for overlap refresh. Exact assembly fingerprints identify the engine.</summary>
+/// <summary>Schema 6 carries source-document identity and per-request threading policy, retaining withheld section geometry for overlap refresh. Exact assembly fingerprints identify the engine.</summary>
 internal static class WorkerCodec
 {
-    internal const int Schema = 5;
+    internal const int Schema = 6;
     internal static JsonSerializerOptions Json { get; } = Options();
     private static JsonSerializerOptions Options()
     {
@@ -51,7 +51,7 @@ internal static class WorkerCodec
     internal static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
     internal sealed record Definition(string Archive, string? Conversion);
     internal sealed record Leaf(string Identity, string Key, int[] Path, Transform[] Chain, SourceSection Section, int SourceItem);
-    internal sealed record Scene(string Revision, double Tolerance, Dictionary<string,Definition> Definitions, Leaf[] Leaves, Dictionary<string,int> Unsupported, bool Millimetres, double AngleTolerance, double MillimetresPerUnit);
+    internal sealed record Scene(string Revision, double Tolerance, Dictionary<string,Definition> Definitions, Leaf[] Leaves, Dictionary<string,int> Unsupported, bool Millimetres, double AngleTolerance, double MillimetresPerUnit, uint DocumentSerial = 0);
     internal static byte[] Capture(PreparedScene scene, CancellationToken token)
     {
         var definitions = new Dictionary<string,Definition>();
@@ -62,25 +62,25 @@ internal static class WorkerCodec
             using var copy = leaf.Geometry.Value.Copy();
             definitions.Add(leaf.Key,new(Archive(copy),leaf.Geometry.Value.Conversion));
         }
-        return Encode(new Scene(scene.Revision,scene.Tolerance,definitions,scene.TransportLeaves.Select(l=>new Leaf(l.Identity,l.Key,l.Path,l.Chain,l.Section,l.SourceItem)).ToArray(),new(scene.Unsupported),scene.Millimetres,scene.AngleTolerance,scene.MillimetresPerUnit));
+        return Encode(new Scene(scene.Revision,scene.Tolerance,definitions,scene.TransportLeaves.Select(l=>new Leaf(l.Identity,l.Key,l.Path,l.Chain,l.Section,l.SourceItem)).ToArray(),new(scene.Unsupported),scene.Millimetres,scene.AngleTolerance,scene.MillimetresPerUnit,scene.DocumentSerial));
     }
-    internal static PreparedScene RestoreScene(byte[] bytes)
+    internal static PreparedScene RestoreScene(byte[] bytes, Sections.CompletedSectionVerdicts? completedVerdicts = null)
     {
         var dto=Decode<Scene>(bytes);var owners=new Dictionary<string,LeaseEntry<OwnedGeometry>>();var leaves=new List<SceneLeaf>();
         try
         {
             foreach(var d in dto.Definitions) owners.Add(d.Key,new(new OwnedGeometry(Restore(d.Value.Archive),d.Value.Conversion)));
             foreach(var l in dto.Leaves) leaves.Add(new(l.Identity,l.Key,l.Path,l.Chain,owners[l.Key].Acquire(),l.Section){SourceItem=l.SourceItem});
-            return new(dto.Revision,leaves,dto.Unsupported,dto.Tolerance,dto.Millimetres,dto.AngleTolerance,dto.MillimetresPerUnit);
+            return new(dto.Revision,leaves,dto.Unsupported,dto.Tolerance,dto.Millimetres,dto.AngleTolerance,dto.MillimetresPerUnit,completedVerdicts,dto.DocumentSerial);
         }
         catch { foreach(var l in leaves)l.Geometry.Dispose(); throw; }
         finally { foreach(var owner in owners.Values)owner.Dispose(); }
     }
-    internal sealed record Request(RequestIdentity Identity, int ViewIndex, ViewRequest View, bool CullSources = true)
+    internal sealed record Request(RequestIdentity Identity, int ViewIndex, ViewRequest View, bool CullSources = true, bool MultipleThreads = true)
     {
         internal static Request FromSettings(RequestIdentity identity, int viewIndex, ViewRequest view, NativeSettings settings) =>
-            new(identity, viewIndex, view, settings.CullSources);
-        internal NativeSettings ToSettings(NativeScheduler scheduler) => new() { Scheduler = scheduler, IsWorker = true, CullSources = CullSources };
+            new(identity, viewIndex, view, settings.CullSources, settings.MultipleThreads);
+        internal NativeSettings ToSettings(NativeScheduler scheduler) => new() { Scheduler = scheduler, IsWorker = true, CullSources = CullSources, MultipleThreads = MultipleThreads };
     }
     internal static string TimingKey(ViewRequest view, NativeSettings settings, WorkerFingerprint fingerprint) =>
         Hash(Encode(new { fingerprint, Policy = HldProjection.Policy, settings.CullSources,

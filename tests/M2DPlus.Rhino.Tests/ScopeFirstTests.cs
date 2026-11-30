@@ -334,7 +334,7 @@ public sealed class ScopeFirstTests(RhinoHost host)
         using var full = BaselineTests.Capture(doc, cache);
         using var scoped = Capture(doc, watch, cache, [Crop()], out _);
         using var restored = WorkerCodec.RestoreScene(WorkerCodec.Capture(scoped.Value, default));
-        Assert.Equal(5, WorkerCodec.Schema);
+        Assert.Equal(6, WorkerCodec.Schema);
         Assert.Equal(scoped.Value.Revision, restored.Revision);
         Assert.Equal(scoped.Value.Bounds, restored.Bounds);
         Assert.Equal(scoped.Value.VisibilityRevision, restored.VisibilityRevision);
