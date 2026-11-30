@@ -6,7 +6,19 @@ public static class RasterPolicy
     public const string Identity = "raster-ray-triangles-v3/pixel8192-mesh32-double/bias2tol+mesh/no-face-shortcut";
     public const int MaximumResolution = 8192;
     public const long MiB = 1024L * 1024;
-    // Retained meshes, triangle list capacity and final array, candidate/output headroom.
+    // The five original controls have <=0.35 triangles/pixel; the public house
+    // views have >=3.50. Retain the old hint for dense grids of any size, subject
+    // to the unchanged image ceiling/admission. This affects traversal only.
+    public static bool UsePixelHints(long triangles, int width, int height) =>
+        triangles >= (long)width * height;
+    // Sorting is traversal-only. It did not amortize on the 66k-triangle small
+    // case or on 7.75M triangles with only 4,930 candidates. The larger query
+    // workloads have 34..223 triangles/candidate; retain ample separation.
+    public static bool ShouldOrderBins(long triangles, int candidates) =>
+        triangles >= 100_000 && triangles <= (long)candidates * 512;
+    // Retained meshes, bulk extraction arrays, triangles and candidate/output headroom.
+    // Retain the stage 1 envelope: changing this also changes the admitted sampling
+    // grid under memory pressure. RasterBuffer separately reports its actual CSR storage.
     public static long MeshBytes(long triangles) => checked(64 * MiB + triangles * 320);
     // Stage 1: planar faces normally need two triangles. Broad curved controls
     // need up to ~30k triangles/face, versus ~2,100 in densely trimmed scenes.

@@ -22,7 +22,7 @@ internal static class RasterProjection
         public void Dispose() { Drawing.Dispose(); foreach (var candidate in Candidates) candidate.Curve.Dispose(); }
     }
     internal static Result Solve(IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame,
-        double tolerance, double angle, int resolution, int threads, bool meshSilhouettes = false, CancellationToken token = default, long budgetBytes = long.MaxValue, bool parallelNative = false)
+        double tolerance, double angle, int resolution, int threads, bool meshSilhouettes = false, CancellationToken token = default, long budgetBytes = long.MaxValue, bool parallelNative = false, bool diagnosticFeatures = false)
     {
         if (meshSilhouettes) throw new NotSupportedException("Mesh silhouettes are a retired stage 0 measurement alternative");
         token.ThrowIfCancellationRequested();
@@ -51,6 +51,8 @@ internal static class RasterProjection
             else for (var i = 0; i < inputs.Count; i++) { token.ThrowIfCancellationRequested(); body(i); }
         }
         var meshes = new List<(Mesh Mesh, int Face)>[inputs.Count];
+        var meshFaces = new int[inputs.Count][][];
+        var triangleCounts = new int[inputs.Count];
         var candidates = new List<Candidate>();
         var ownedCandidates = new System.Collections.Concurrent.ConcurrentBag<Curve>();
         var output = new List<DrawingPiece>?[0];
@@ -78,9 +80,15 @@ internal static class RasterProjection
                 var batch = meshes[i] = [];
                 using var parameters = new MeshingParameters
                 {
-                    Tolerance = meshTolerance, RelativeTolerance = 0, RefineGrid = true, DoublePrecision = true,
-                    JaggedSeams = false, SimplePlanes = true, MinimumEdgeLength = tolerance,
-                    GridAngle = .2, RefineAngle = .2
+                    Tolerance = meshTolerance,
+                    RelativeTolerance = 0,
+                    RefineGrid = true,
+                    DoublePrecision = true,
+                    JaggedSeams = false,
+                    SimplePlanes = true,
+                    MinimumEdgeLength = tolerance,
+                    GridAngle = .2,
+                    RefineAngle = .2
                 };
                 switch (inputs[i].Geometry)
                 {
@@ -100,8 +108,13 @@ internal static class RasterProjection
                                 {
                                     // A view-scale tolerance can exceed a small face's dimensions.
                                     // Retry at document tolerance instead of silently dropping thin material.
-                                    using var retry = new MeshingParameters(parameters) { Tolerance = tolerance,
-                                        MinimumEdgeLength = 0, SimplePlanes = false, GridMinCount = 16 };
+                                    using var retry = new MeshingParameters(parameters)
+                                    {
+                                        Tolerance = tolerance,
+                                        MinimumEdgeLength = 0,
+                                        SimplePlanes = false,
+                                        GridMinCount = 16
+                                    };
                                     faceMeshes = Mesh.CreateFromBrep(single, retry) ?? [];
                                 }
                                 if (faceMeshes.Length == 0)
@@ -119,25 +132,76 @@ internal static class RasterProjection
                     case Curve or Point: break;
                     default: throw new RasterSourceRefusal("Prepared registration type: " + inputs[i].Geometry.GetType().Name);
                 }
-                var count = batch.Sum(p => (long)p.Mesh.Faces.TriangleCount + 2L * p.Mesh.Faces.QuadCount);
-                if (RasterPolicy.MeshBytes(Interlocked.Add(ref meshTriangles, count)) > budgetBytes)
+                // TriangleCount/QuadCount omit invalid faces, but the legacy extractor
+                // emitted every stored face. Retain all four indices, including repeated
+                // ones, and use the same C != D split for the census and extraction.
+                // These retained indices are covered by the per-triangle mesh envelope.
+                var minimumCount = batch.Sum(p => (long)p.Mesh.Faces.Count);
+                if (RasterPolicy.MeshBytes(Interlocked.Add(ref meshTriangles, minimumCount)) > budgetBytes)
                     throw new NotSupportedException("raster memory admission: tessellation exceeds projection budget");
-            });
-            var triangles = new List<RasterBuffer.Triangle>(checked((int)meshTriangles));
-            for (var i = 0; i < meshes.Length; i++)
-                foreach (var (mesh, face) in meshes[i])
+                var faces = meshFaces[i] = new int[batch.Count][];
+                long count = 0;
+                for (var m = 0; m < batch.Count; m++)
                 {
-                    for (var f = 0; f < mesh.Faces.Count; f++)
+                    var indices = faces[m] = batch[m].Mesh.Faces.ToIntArray(false);
+                    for (var f = 0; f < indices.Length; f += 4)
                     {
-                        if ((f & 4095) == 0) token.ThrowIfCancellationRequested();
-                        var mf = mesh.Faces[f]; var id = inputs[i].Geometry is Mesh ? face + f : face;
-                        var a = Local(mesh.Vertices.Point3dAt(mf.A)); var b = Local(mesh.Vertices.Point3dAt(mf.B)); var c = Local(mesh.Vertices.Point3dAt(mf.C));
-                        triangles.Add(new(a, b, c, id));
-                        if (mf.IsQuad) triangles.Add(new(a, c, Local(mesh.Vertices.Point3dAt(mf.D)), id));
+                        if ((f & 16383) == 0) token.ThrowIfCancellationRequested();
+                        count += indices[f + 2] == indices[f + 3] ? 1 : 2;
                     }
                 }
+                triangleCounts[i] = checked((int)count);
+                if (RasterPolicy.MeshBytes(Interlocked.Add(ref meshTriangles, count - minimumCount)) > budgetBytes)
+                    throw new NotSupportedException("raster memory admission: tessellation exceeds projection budget");
+            });
+            var triangles = new RasterBuffer.Triangle[checked((int)meshTriangles)];
+            var triangleOffsets = new int[inputs.Count + 1];
+            for (var i = 0; i < inputs.Count; i++) triangleOffsets[i + 1] = checked(triangleOffsets[i] + triangleCounts[i]);
+            long extractionBytes = 0;
+            NativeFor(i =>
+            {
+                var triangleIndex = triangleOffsets[i];
+                for (var m = 0; m < meshes[i].Count; m++)
+                {
+                    var (mesh, face) = meshes[i][m];
+                    var indices = meshFaces[i][m];
+                    // One native bulk read preserves the mesh's double vertices. Transform
+                    // each shared vertex once, with the same Point3d transform arithmetic.
+                    // Also admit meshes with unusually many unused vertices: triangle
+                    // count alone cannot bound the new bulk extraction allocation.
+                    var scratch = checked(32L + mesh.Vertices.Count * 24L);
+                    var active = Interlocked.Add(ref extractionBytes, scratch);
+                    try
+                    {
+                        if (RasterPolicy.MeshBytes(meshTriangles) + active > budgetBytes)
+                            throw new NotSupportedException("raster memory admission: bulk vertex extraction exceeds budget");
+                        var vertices = mesh.Vertices.ToPoint3dArray();
+                        for (var v = 0; v < vertices.Length; v++)
+                        {
+                            if ((v & 4095) == 0) token.ThrowIfCancellationRequested();
+                            vertices[v].Transform(worldToLocal);
+                        }
+                        RasterBuffer.Vertex Vertex(int index)
+                        { var p = vertices[index]; return new(p.X, p.Y, p.Z); }
+                        for (var f = 0; f < indices.Length; f += 4)
+                        {
+                            if ((f & 16383) == 0) token.ThrowIfCancellationRequested();
+                            var id = inputs[i].Geometry is Mesh ? face + f / 4 : face;
+                            var a = Vertex(indices[f]); var b = Vertex(indices[f + 1]); var c = Vertex(indices[f + 2]);
+                            triangles[triangleIndex++] = new(a, b, c, id);
+                            if (indices[f + 2] != indices[f + 3]) triangles[triangleIndex++] = new(a, c, Vertex(indices[f + 3]), id);
+                        }
+                    }
+                    finally
+                    {
+                        Interlocked.Add(ref extractionBytes, -scratch);
+                    }
+                }
+                if (triangleIndex != triangleOffsets[i + 1]) throw new InvalidOperationException("Tessellation triangle census changed during extraction");
+            });
             var tessellate = clock.Elapsed.TotalSeconds; clock.Restart();
-            var grid = new RasterBuffer(bounds.Min.X, bounds.Min.Y, spanX, spanY, resolution, triangles.ToArray(), threads, budgetBytes, token);
+            var grid = new RasterBuffer(bounds.Min.X, bounds.Min.Y, spanX, spanY, resolution, triangles, threads,
+                orderTriangles: false, allowPixelHints: true, budgetBytes: budgetBytes, token: token);
             gridEstimate = grid.EstimatedBytes;
             var raster = clock.Elapsed.TotalSeconds; clock.Restart();
             var batches = new List<Candidate>[inputs.Count];
@@ -152,7 +216,7 @@ internal static class RasterProjection
                         var adjacent = edge.AdjacentFaces(); var seam = adjacent is [var a, var z] && a == z;
                         if (seam ? view.Settings?.Seams != true : edge.IsSmoothManifoldEdge(angle) && view.Settings?.Tangents != true) continue;
                         batch.Add(Own(edge.DuplicateCurve(), input, adjacent.Select(f => faceOffsets[i] + f).ToArray(),
-                            seam ? "seam" : adjacent.Any(f => b.Faces[f].IsPlanar(tolerance)) ? "cap / sharp edge" : "curved trim / contact edge"));
+                            seam ? "seam" : !diagnosticFeatures ? "edge" : adjacent.Any(f => b.Faces[f].IsPlanar(tolerance)) ? "cap / sharp edge" : "curved trim / contact edge"));
                     }
                 }
                 else if (input.Geometry is Curve c) batch.Add(Own(c.DuplicateCurve(), input, [], "wire / glass / contact feature"));
@@ -196,9 +260,18 @@ internal static class RasterProjection
             var exactSilhouettes = batches.SelectMany(b => b).ToArray();
             const double meshSilhouette = 0; const int meshCount = 0;
             candidates.AddRange(exactSilhouettes);
+            if (RasterPolicy.ShouldOrderBins(triangles.Length, candidates.Count))
+            {
+                var ordering = Stopwatch.StartNew();
+                grid.Order(threads, token);
+                raster += ordering.Elapsed.TotalSeconds;
+            }
             clock.Restart();
             output = new List<DrawingPiece>?[candidates.Count];
-            Parallel.For(0, candidates.Count, options, i =>
+            // Short cold solves otherwise spend their classification in tier-0/OSR.
+            // Scope eager optimization to this loop, not the host runtime.
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveOptimization)]
+            void Classify(int i)
             {
                 var candidate = candidates[i]; using var curve = candidate.Curve.ToNurbsCurve(); var batch = output[i] = [];
                 using var flat = curve.DuplicateCurve();
@@ -211,8 +284,9 @@ internal static class RasterProjection
                 var length = flat.GetLength(); if (length <= tolerance) return;
                 var count = Math.Max(1, checked((int)Math.Ceiling(length / (grid.Pixel * .4))));
                 if (count > 250_000) throw new NotSupportedException("candidate sample count exceeds memory admission");
+                var bias = RasterPolicy.DepthAllowance(tolerance, meshTolerance);
                 var stations = flat.DivideByCount(count, true) ?? throw new InvalidOperationException("Candidate division failed");
-                bool Visible(double t) => grid.Visible(Local(curve.PointAt(t)), RasterPolicy.DepthAllowance(tolerance, meshTolerance), token);
+                bool Visible(double t) => grid.Visible(Local(curve.PointAt(t)), bias, token);
                 var start = curve.Domain.Min; var previousT = start; var previous = Visible(start);
                 void Emit(double end)
                 {
@@ -232,7 +306,7 @@ internal static class RasterProjection
                         if (gridEstimate + candidateBytes + used > budgetBytes)
                             throw new NotSupportedException("raster memory admission: output fragments exceed budget");
                         batch.Add(new(part, candidate.Input.Source, previous ? LineClass.Visible : LineClass.Hidden, depth)
-                            { Profile = candidate.Profile, FarCandidate = candidate.Input.Far });
+                        { Profile = candidate.Profile, FarCandidate = candidate.Input.Far });
                     }
                     catch { part.Dispose(); depth.Dispose(); throw; }
                 }
@@ -250,7 +324,8 @@ internal static class RasterProjection
                     previousT = t;
                 }
                 Emit(curve.Domain.Max);
-            });
+            }
+            Parallel.For(0, candidates.Count, options, Classify);
             foreach (var batch in output) if (batch is not null) { drawing.Pieces.AddRange(batch); batch.Clear(); }
             for (var i = 0; i < inputs.Count; i++)
             {
@@ -262,13 +337,13 @@ internal static class RasterProjection
             }
             var classify = clock.Elapsed.TotalSeconds;
             drawing.RasterRan = true; drawing.RasterPixel = grid.Pixel;
-            drawing.RasterTriangles = triangles.Count; drawing.RasterCandidates = candidates.Count;
+            drawing.RasterTriangles = triangles.Length; drawing.RasterCandidates = candidates.Count;
             drawing.RasterEstimatedBytes = checked(grid.EstimatedBytes + candidateBytes + outputBytes);
             // The complete projection includes tessellation, raster, candidates and classification.
             var seconds = total.Elapsed.TotalSeconds;
             drawing.Seconds = seconds;
             return new(drawing, new(resolution, grid.Width, grid.Height, grid.Pixel, meshTolerance, grid.Bytes,
-                triangles.Count, candidates.Count, silhouettes, meshCount, invalidInputs, tessellate, raster, silhouette, meshSilhouette, edges, classify, seconds), candidates);
+                triangles.Length, candidates.Count, silhouettes, meshCount, invalidInputs, tessellate, raster, silhouette, meshSilhouette, edges, classify, seconds), candidates);
         }
         catch
         {

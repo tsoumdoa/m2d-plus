@@ -712,3 +712,69 @@ validity, topology and silhouette time is included; preparation/section capture
 and subsequent presentation are outside the projection timer. Receipts remain
 under the external evidence root in `review-fixes/`; private model identifiers
 and authored view geometry are never copied into this report.
+
+### Raster stage 2 traversal/extraction results (2026-11-29)
+
+Flat CSR bins preserve the original 32 x 32 membership and ray arithmetic, with
+cell maximum-Z rejection and optional front-to-back traversal. Bulk double vertices
+and stored face indices fill preallocated triangle ranges. The census includes
+invalid faces: every stored face emits one triangle, plus another when C != D,
+matching the previous extractor, including repeated-index quads. Invalid inputs
+retain the existing approximate-validity remark rather than forcing HLD fallback.
+In-process native calls remain serial; only owned workers parallelize extraction.
+
+Three alternating cold observations per variant, mutex once per observation,
+.NET 10.0.15 / Rhino 8.36.26296.17001. These are raw worker-policy projection
+medians, excluding capture, transport and presentation. Peak private memory is
+the median sampled process peak (25 ms sampling), including the headless host.
+
+| Model/view | Main s | Candidate s | Main/candidate peak MiB |
+|---|---:|---:|---:|
+| owner-2 / Top | 11.415 | 7.213 | 4555.4 / 3342.3 |
+| owner-2 / Plan A | 4.998 | 3.761 | 2734.7 / 1815.9 |
+| perf-M / plan | 3.163 | 2.916 | 2352.6 / 1578.7 |
+| curved-S / Top | 3.462 | 2.511 | 2456.2 / 1664.1 |
+| owner-1 / Top | 0.181 | 0.190 | 337.5 / 325.7 |
+| japanese-house-v2 / jh-iso | 4.857 | 3.520 | 1099.5 / 996.8 |
+
+Top, owner-1 and jh-iso were re-timed after the scoped JIT change; other rows
+precede it and pass the final exact gate. Owner-1 retains **+9.7 ms**, beyond the
+observed paired spread criterion; the strict all-model no-regression condition
+is not fully met. Classification accounts for the residual. No speedup is claimed
+for this small view.
+
+Retain the original pixel-centre ID hint when **triangles / actual pixels >= 1**,
+with full triangle-ray fallback. IDs never prove visibility. Observed ratios are
+Top .3443, Plan A .1283, perf-M .0963, curved-S .2786, owner-1 .0976;
+jh-top 3.6453, jh-plan 3.5059 and jh-iso 7.9426. Image admission and precision
+remain unchanged. Without hints, sort only at >=100,000 triangles and <=512
+triangles per candidate, avoiding sorting cost on sparse-query scenes.
+
+Short cold runs exposed a roughly 0.2 s tier-0/OSR classification delay. Naming
+the function alone did not resolve it. Scoped AggressiveOptimization on the
+classification delegate removes that delay without changing host runtime settings.
+It forgoes dynamic PGO for that method; the three-pair Top and jh-iso checks show
+no large-view loss. Coefficient caches, whole-curve acceptance and a direct-key sort
+were rejected after measurement. No new SIMD or mesh-cache path was introduced.
+
+Main was output-deterministic over three fresh runs on all six timed cases.
+All eight final views (original five and jh-top/jh-plan/jh-iso) passed exact archive
+and bidirectional native locus comparison, with zero class/missing-length difference
+and identical render hashes. Raw archives, timing series, phase breakdowns and
+comparison renders remain outside git under
+`~/.t3/m2d-plus-models/evidence/raster-stage2-2026-11-29/`.
+
+Review-fix confirmation: two alternating cold Top pairs compared the pre-fix
+candidate directly with the stored-face census fix: 7.298 -> 7.374 s and
+7.373 -> 7.409 s (+76/+35 ms). Two-run medians are 7.336 -> 7.391 s (+0.76%);
+median tessellate/extract is 2.273 -> 2.278 s. Retaining the bulk face indices
+increases median sampled peak from 3339.8 to 3458.2 MiB (+118.4 MiB), still
+below main's 4555.4 MiB. The table above records the earlier stage 2 matrix;
+only Top was re-timed for this review fix. The reviewer accepted two pairs and
+requested cancellation of the third while it was queued on the mutex.
+
+After the census fix, all eight fresh exact archive gates pass. The repeated-index
+quad regression emits three triangles, keeps Raster without fallback, and exactly
+matches main's pieces/regions/values in both native policies (timing/memory excluded).
+Licensed Raster tests pass 21/21 on each of .NET 8 and .NET 10; forced hook passes
+622 Core and 149 GH UI tests. Debug and Release builds have zero warnings/errors.

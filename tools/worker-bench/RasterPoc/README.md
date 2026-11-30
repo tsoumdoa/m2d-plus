@@ -93,3 +93,22 @@ batch as stage 1, then runs one Raster projection with serial native preparation
 and normal managed threads, without HLD or comparison. Both take the shared timing
 mutex and preserve receipts outside git. The latter measures the host's native
 execution policy in an owned headless process; it never attaches to interactive Rhino.
+
+For the stage 2 hill climb, `M2D_RASTER_STAGE2=1` selects a raw worker-policy
+projection without an HLD reference: product adaptive resolution/current tolerance,
+parallel native preparation in the owned host, phase timings, sampled peak memory
+and a lossless drawing archive. It retains the existing authored/resolved depth,
+registration/source-count and input-digest assertions. Each invocation acquires the
+timing mutex once for one model/view/variant/cold observation, then releases it.
+Alternating baseline/candidate invocations are orchestrated outside that lock.
+`M2D_RASTER_GATE_ONLY=1` bypasses the mutex for an untimed exact gate; its receipt
+sets `TimingValid=false`. Never overlap such gates with timing observations.
+Stage 2 evidence belongs in `~/.t3/m2d-plus-models/evidence/raster-stage2-2026-11-29/`.
+`raster-stage2-compare <resolver> <baseline-folder> <candidate-folder> <fresh-json>`
+checks the recorded input/depth/source census, converts both lossless drawings to
+millimetres and runs the unchanged `DrawingComparison` in both directions.
+
+In stage 2 receipts, `Timings.BufferBytes` is retained CSR index/max-Z plus optional
+ID-hint array storage, excluding triangles. It previously meant retained image bytes;
+use `RasterEstimatedBytes` for the projection estimate and `PeakPrivateBytes` for
+the sampled whole-process peak.

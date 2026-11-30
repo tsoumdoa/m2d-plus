@@ -71,6 +71,61 @@ public sealed class RasterVisibilityTests(RhinoHost host)
         Assert.Equal(0,presentation.Views[0].IgnoredPieces); Assert.True(presentation.Views[0].RasterRan);
     });
 
+    [RhinoFact] public void InvalidFaceCensusPreservesLegacyEmissionWithoutFallback() => host.Run(() =>
+    {
+        using var doc = RhinoDoc.CreateHeadless(null);
+        doc.ModelUnitSystem = UnitSystem.Millimeters;
+        doc.ModelAbsoluteTolerance = .001;
+        using var mesh = new Mesh();
+        mesh.Vertices.Add(0,0,2); mesh.Vertices.Add(10,0,2);
+        mesh.Vertices.Add(10,10,2); mesh.Vertices.Add(0,10,2);
+        mesh.Faces.AddFace(0,1,2);
+        mesh.Faces.AddFace(0,0,2,3);
+        Assert.False(mesh.IsValid);
+        Assert.Equal(2,mesh.Faces.Count);
+        using var wire = new LineCurve(new Point3d(1,8,1),new Point3d(8,8,1));
+        using var cache = new SceneCache();
+        using var scene = BaselineTests.Capture(doc,cache,[new(mesh,[],"invalid-face"),new(wire,[],"rear-wire")]);
+        foreach (var worker in new[] { false, true })
+        {
+            var calls = NativeDrawing.HldCalls;
+            using var batch = Solve(scene.Value,View(scene.Value,"Top"),new()
+            {
+                IsWorker = worker, Scheduler = new(6*WorkerMemoryPolicy.GiB)
+            });
+            var drawing = Assert.Single(batch.Views);
+            Assert.True(drawing.RasterRan,drawing.Info);
+            Assert.Equal(3,drawing.RasterTriangles);
+            Assert.Equal(calls,NativeDrawing.HldCalls);
+            Assert.DoesNotContain(drawing.Diagnostics,d => d.Contains("whole view"));
+            Assert.Contains(drawing.Diagnostics,d => d.Contains("fail Rhino validity checks"));
+            Assert.Equal(7,Length(drawing,"rear-wire",LineClass.Hidden),3);
+            var archive = Environment.GetEnvironmentVariable("M2D_RASTER_INVALID_ARCHIVE");
+            if (archive is not null)
+            {
+                Directory.CreateDirectory(archive);
+                File.WriteAllBytes(Path.Combine(archive,worker ? "worker.json" : "in-process.json"),WorkerCodec.CaptureDrawing(drawing));
+            }
+        }
+    });
+
+    [RhinoFact] public void BulkExtractionAdmitsUnusedVerticesBeforeAllocatingTheirManagedCopy() => host.Run(()=>
+    {
+        using var mesh = new Mesh();
+        mesh.Vertices.Add(0,0,0); mesh.Vertices.Add(1,0,0); mesh.Vertices.Add(0,1,0);
+        for (var i = 3; i < 100_000; i++) mesh.Vertices.Add(i,0,0);
+        mesh.Faces.AddFace(0,1,2);
+        var source = new PreparedLeaf("unused-vertices",[],mesh);
+        var view = ViewRequest.Parse("Top");
+        var frame = new Rectangle3d(Plane.WorldXY,10,10);
+        var budget = M2DPlus.Core.Experimental.RasterVisibility.RasterPolicy.MeshBytes(1) + 1024*1024;
+        var error = Assert.Throws<NotSupportedException>(() =>
+        {
+            using var result = RasterProjection.Solve([new(mesh,source)],view,frame,.1,.01,64,1,budgetBytes:budget);
+        });
+        Assert.Contains("bulk vertex extraction",error.Message);
+    });
+
     [RhinoFact] public void PhysicalSectionsCropAndCutOnlyKeepTheirOrdinaryContracts() => host.Run(()=>
     {
         using var doc=RhinoDoc.CreateHeadless(null); doc.ModelUnitSystem=UnitSystem.Millimeters; doc.ModelAbsoluteTolerance=.001;
