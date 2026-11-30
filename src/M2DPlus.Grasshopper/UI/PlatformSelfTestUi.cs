@@ -171,6 +171,6 @@ internal static class PlatformSelfTestUi
             dialog.UseRhinoStyle();
             dialog.ShowModal(main);
         }
-        catch (Exception e) when (e is InvalidOperationException or NullReferenceException or NotSupportedException) { }
+        catch (Exception e) when (e is InvalidOperationException || e is NullReferenceException || e is NotSupportedException) { }
     }
 }

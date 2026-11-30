@@ -29,7 +29,7 @@ internal static class WorkerMachineMemory
         long physical = 0;
         if (OperatingSystem.IsMacOS())
             try { physical = MacMachineMemory.Physical(); }
-            catch (Exception e) when (e is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException) { }
+            catch (Exception e) when (e is InvalidOperationException || e is DllNotFoundException || e is EntryPointNotFoundException) { }
         var total = Math.Max(InProcessPolicy.WindowsBudgetBytes, physical > 0 ? physical : info.TotalAvailableMemoryBytes);
         return new(total, Math.Clamp(total - info.MemoryLoadBytes, 0, total));
     }

@@ -26,7 +26,7 @@ internal static class SectionCoordinates
             Restore(result, toWorld);
             return result;
         }
-        catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
+        catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
         {
             Services.ReuseScope.Caught(ex);
             result?.Dispose();

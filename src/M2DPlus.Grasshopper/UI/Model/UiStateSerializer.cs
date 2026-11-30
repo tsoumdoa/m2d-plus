@@ -74,7 +74,7 @@ public static class UiStateSerializer
                 problem = $"These settings were saved by a newer M2D+ (format {version}). Values this version understands are used; the rest are kept.";
             return new(all, auto, preview, extras);
         }
-        catch (Exception e) when (e is JsonException or FormatException or InvalidOperationException or ArgumentException)
+        catch (Exception e) when (e is JsonException || e is FormatException || e is InvalidOperationException || e is ArgumentException)
         {
             problem = "The stored menu settings could not be read, so defaults are used: " + e.Message;
             return ComponentUiState.Default;

@@ -20,7 +20,7 @@ internal static class NativeExtractionDiagnostics
             if (world.Transform(inverse) && world.IsValid && world.GetBoundingBox(true).IsValid &&
                 double.IsFinite(world.GetLength()) && world.Domain.IsIncreasing) return true;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or NullReferenceException or ArgumentException) { }
+        catch (Exception ex) when (ex is InvalidOperationException || ex is NullReferenceException || ex is ArgumentException) { }
         world?.Dispose(); world = null; return false;
     }
 
@@ -33,7 +33,7 @@ internal static class NativeExtractionDiagnostics
             if (segment.Index < 0 && parent is null) return new(ExtractionKind.EmptySlot);
             input = resolve(parent?.SourceObject?.Tag);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or NullReferenceException or ArgumentException) { }
+        catch (Exception ex) when (ex is InvalidOperationException || ex is NullReferenceException || ex is ArgumentException) { }
         try
         {
             var proxy = segment.CurveGeometry;
@@ -46,7 +46,7 @@ internal static class NativeExtractionDiagnostics
                     return new(ExtractionKind.ZeroLength, input);
             }
         }
-        catch (Exception ex) when (ex is InvalidOperationException or NullReferenceException or ArgumentException) { }
+        catch (Exception ex) when (ex is InvalidOperationException || ex is NullReferenceException || ex is ArgumentException) { }
         return new(input is not null ? ExtractionKind.Source : ExtractionKind.Unattributed, input, detail);
     }
 
