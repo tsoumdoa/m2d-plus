@@ -28,7 +28,7 @@ internal static class RasterProjectionRoute
                 throw new NotSupportedException("raster memory admission: insufficient reserved projection budget");
             settings.RasterStarting?.Invoke();
             if (!(scene.MillimetresPerUnit > 0) || !double.IsFinite(scene.MillimetresPerUnit))
-                throw new NotSupportedException("document unit scale unavailable");
+                throw new RasterSourceRefusal("document unit scale unavailable");
             using var phase = output.Phases.Start("raster visibility");
             var span = scene.Bounds.Diagonal.Length;
             var resolution = Math.Clamp((int)Math.Min(RasterPolicy.MaximumResolution, span / (output.Tolerance * 64)), 64, RasterPolicy.MaximumResolution);
@@ -48,9 +48,10 @@ internal static class RasterProjectionRoute
             output._diagnostics.Add($"Raster threading: native={(settings.IsWorker && settings.MultipleThreads ? "parallel (isolated worker)" : "serial")}; managed={(output.MultipleThreads ? "parallel" : "serial")}; reserved projection bytes={budget}.");
             output._diagnostics.Add($"Raster: triangles={output.RasterTriangles}; candidates={output.RasterCandidates}; estimated projection bytes={output.RasterEstimatedBytes}; mesh tolerance={result.Timings.MeshTolerance:G6} document units.");
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) { output.Reuse = DrawingReuse.NonReusable; throw; }
         catch (Exception error) when (CanFallback(error))
         {
+            if (!ReusableRefusal(error)) output.Reuse = DrawingReuse.NonReusable;
             // This also covers failure during publication or disposal of the completed temporary result.
             // Never let any experimental piece or counter survive into whole-view HLD fallback.
             while (output.Pieces.Count > originalPieces)
@@ -67,6 +68,8 @@ internal static class RasterProjectionRoute
             HldProjection.Solve(inputs, output, view, settings, scene.Bounds, token);
         }
     }
+    private static bool ReusableRefusal(Exception error) => error is RasterSourceRefusal ||
+        error is AggregateException aggregate && aggregate.InnerExceptions.All(ReusableRefusal);
     internal static bool CanFallback(Exception error) => error switch
     {
         AggregateException aggregate => aggregate.InnerExceptions.All(CanFallback),
@@ -75,3 +78,6 @@ internal static class RasterProjectionRoute
         _ => true
     };
 }
+
+/// <summary>A deterministic source/domain refusal, distinct from live memory admission or native failure.</summary>
+internal sealed class RasterSourceRefusal(string message) : NotSupportedException(message);

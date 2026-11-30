@@ -16,6 +16,8 @@ public sealed record NativeSettings
     // Set only while holding the scheduler reservation for this batch. Zero refuses Raster before allocation.
     internal long RasterBudgetBytes { get; init; }
     internal Action? RasterStarting { get; init; }
+    internal int AdmissionViewCount { get; init; }
+    internal bool AdmissionRaster { get; init; }
     /// <summary>In-process-only hosts (macOS): re-admits with live memory once the native slot is held, before any
     /// preparation, because a queued job may start long after its first check. Null on Windows.</summary>
     internal Func<string?>? AdmitInSlot { get; init; }
@@ -62,6 +64,8 @@ public sealed class DrawingPiece : IDisposable
         try { copy.EnsurePrivateCopy(); return copy; }
         catch { copy.Dispose(); throw; }
     }
+    internal long EstimatedBytes => checked(2048 + (long)_geometry.MemoryEstimate() + (long)(DepthGeometry?.MemoryEstimate() ?? 0) +
+        _path.LongLength * 4 + SourceIdentity.Length * 2L + GeometricKey.Length * 2L);
     public void Dispose() { _geometry.Dispose(); DepthGeometry?.Dispose(); }
 }
 public sealed class ViewDrawing : IDisposable
@@ -72,6 +76,9 @@ public sealed class ViewDrawing : IDisposable
     public EffectiveSettings? Settings { get; internal set; }
     public M2DPlus.Core.Styling.LineWeightPreset Weights => new(Settings?.Scale ?? 100, Settings?.Weights ?? WeightMode.Auto);
     public string? Error { get; internal set; }
+    public DrawingReuse Reuse { get; internal set; }
+    public bool Reused { get; internal set; }
+    public string Realization { get; internal set; } = "unspecified";
     public Rectangle3d Frame { get; internal set; }
     public QualityReport Report { get; internal set; } = new("Native HLD", 0, 0, new Dictionary<string, int>(), Array.Empty<string>(), false);
     public IReadOnlyList<string> Diagnostics => _diagnostics.AsReadOnly();
@@ -109,7 +116,7 @@ public sealed class ViewDrawing : IDisposable
         : $"Engine: Rhino HLD; {(MultipleThreads ? "multithreaded" : "single-threaded")}; visibility not certified";
     private string JointsDisclosure => Settings is { } settings && settings["joints"].AssignedBy != SettingSource.Default
         ? "Joints suppression removed; joints is ignored; Rhino HLD controls contact edges.\n" : "";
-    public string Info => $"{Name}: {(Error ?? "finished")} · {Seconds:F3} s\n" +
+    public string Info => $"{Name}: {(Error ?? "finished")} · {(Reused ? "reused; current presentation timing below" : $"{Seconds:F3} s")}\n" +
         EngineSummary + "\n" + JointsDisclosure + (NativeCalls > 0 ? "Fresh HLD solves may change duplicate ownership/source attribution and Ignored results.\n" : "") +
         (Settings?.CutOnly == true ? "Cut only: projection beyond the cut skipped\n" : "") +
         $"{Report.Route}; HLD threading={(NativeCalls == 0 ? "not run" : MultipleThreads ? "multithreaded" : "single-threaded")}; tolerance={Tolerance:R}; validation: {Report.ValidationDomain}\n" +
@@ -131,11 +138,14 @@ public sealed class ViewDrawing : IDisposable
 }
 public sealed class DrawingBatch : IDisposable
 {
+    private readonly List<ViewDrawing> _owned;
     public RequestIdentity Identity { get; }
     public IReadOnlyList<ViewDrawing> Views { get; }
     public bool Complete { get; }
-    internal DrawingBatch(RequestIdentity identity, List<ViewDrawing> views) { Identity = identity; Views = views.AsReadOnly(); Complete = true; }
-    public void Dispose() { foreach (var view in Views) view.Dispose(); }
+    internal DrawingBatch(RequestIdentity identity, List<ViewDrawing> views) { Identity = identity; _owned = views; Views = views.AsReadOnly(); Complete = true; }
+    internal void TransferTo(CompletedSetCache<ViewDrawing>.Transaction target, IReadOnlyList<int> slots, IReadOnlyList<long> bytes)
+    { target.Adopt(slots, Views, bytes); _owned.Clear(); }
+    public void Dispose() { foreach (var view in _owned) view.Dispose(); _owned.Clear(); }
 }
 
 /// <summary>Compute boundary: accepts only owned scenes and value requests; never resolves a document.</summary>
@@ -207,12 +217,13 @@ public static class NativeDrawing
         IReadOnlyList<ViewRequest> views, NativeSettings settings, CancellationToken token, IProgress<JobProgress>? progress)
     {
             views = views.ToArray();
-            if (settings.IsWorker ? scene.Cost.Estimate(views.Count) > settings.Scheduler.BudgetBytes : !HostPlatform.Admitted(scene.Cost, views.Count, settings.Scheduler.BudgetBytes))
-                throw new InvalidOperationException($"{SceneCost.Refusal} (estimate {scene.Cost.Estimate(views.Count):N0} bytes; {scene.Cost.BrepFaces} Brep faces; {scene.Cost.MeshTriangles} triangles; {views.Count} views).");
-            var rasterBytes = views.Any(v => v.Settings is { Visibility: VisibilityMode.Raster, CutOnly: false })
-                ? M2DPlus.Core.Experimental.RasterVisibility.RasterPolicy.ProjectionReservation(scene.Cost, views.Count, settings.Scheduler.BudgetBytes) : 0;
+            var admissionCount = Math.Max(views.Count, settings.AdmissionViewCount);
+            if (settings.IsWorker ? scene.Cost.Estimate(admissionCount) > settings.Scheduler.BudgetBytes : !HostPlatform.Admitted(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes))
+                throw new InvalidOperationException($"{SceneCost.Refusal} (estimate {scene.Cost.Estimate(admissionCount):N0} bytes; {scene.Cost.BrepFaces} Brep faces; {scene.Cost.MeshTriangles} triangles; {views.Count} views).");
+            var rasterBytes = settings.AdmissionRaster || views.Any(v => v.Settings is { Visibility: VisibilityMode.Raster, CutOnly: false })
+                ? M2DPlus.Core.Experimental.RasterVisibility.RasterPolicy.ProjectionReservation(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes) : 0;
             settings = settings with { RasterBudgetBytes = rasterBytes };
-            return await settings.Scheduler.RunAsync(checked(scene.Cost.Estimate(views.Count) + M2DPlus.Core.Experimental.RasterVisibility.RasterPolicy.AdditionalReservation(scene.Cost, rasterBytes)), ct =>
+            return await settings.Scheduler.RunAsync(checked(scene.Cost.Estimate(admissionCount) + M2DPlus.Core.Experimental.RasterVisibility.RasterPolicy.AdditionalReservation(scene.Cost, rasterBytes)), ct =>
             {
                 var results = new List<ViewDrawing>();
                 try
@@ -249,6 +260,7 @@ public static class NativeDrawing
     }
     private static ViewDrawing SolveView(PreparedScene scene, IReadOnlyList<PreparedLeaf> sources, ViewRequest view, NativeSettings settings, CancellationToken token)
     {
+        using var reuse = new ReuseScope();
         Interlocked.Increment(ref _visibilitySolves);
         var tolerance = view.Settings?.Tolerance ?? scene.Tolerance;
         view = ViewSourceCull.ResolveView(view, scene.Bounds, scene.Tolerance);
@@ -277,6 +289,7 @@ public static class NativeDrawing
             // The experimental pipes engine failed on an admitted view: draw it with HLD and say so, never a blank view.
             drawing.Dispose();
             drawing = SolveFilteredView(scene, sources, original, view, settings, token, tolerance);
+            drawing.Reuse = DrawingReuse.NonReusable;
             drawing._diagnostics.Add(pipeError + "; used Rhino HLD");
         }
         if (view.Settings?.Visibility == VisibilityMode.Pipes && pipeReason is not null && view.Settings.CutOnly == false)
@@ -293,6 +306,8 @@ public static class NativeDrawing
             if (meshCrop.ReducedMeshes > 0)
                 drawing._diagnostics.Add($"Mesh face crop: dropped {meshCrop.DroppedFaces} faces across {meshCrop.ReducedMeshes} meshes (XY only).");
         }
+        drawing.Realization = settings.IsWorker ? "isolated worker" : "host process";
+        if (!reuse.Reusable) drawing.Reuse = DrawingReuse.NonReusable;
         return drawing;
     }
 
@@ -301,7 +316,7 @@ public static class NativeDrawing
     {
         if (view.Cut is not null && view.Error is null) return SectionDrawing.Solve(scene, sources, view, settings, token,
             DrawingFrames.Resolve(view, original, scene.Bounds, tolerance));
-        var result = new ViewDrawing { Name = view.Name, Settings = view.Settings, MultipleThreads = settings.MultipleThreads, Tolerance = tolerance };
+        var result = new ViewDrawing { Reuse = DrawingReuse.Reusable, Name = view.Name, Settings = view.Settings, MultipleThreads = settings.MultipleThreads, Tolerance = tolerance };
         var timer = Stopwatch.StartNew();
         using var glass = new GlassGeometry(sources, view);
         var quarantine = false;
@@ -332,9 +347,9 @@ public static class NativeDrawing
                 }
             HldProjection.ApplyFailure(result, quarantine, [], tolerance, token);
         }
-        catch (OperationCanceledException) { result.Dispose(); throw; }
+        catch (OperationCanceledException) { result.Reuse = DrawingReuse.NonReusable; result.Dispose(); throw; }
         catch (Exception ex) when (view.Settings?.Visibility != VisibilityMode.Raster || RasterProjectionRoute.CanFallback(ex))
-        { result.Dispose(); result.Error = ex.Message; }
+        { result.Reuse = DrawingReuse.NonReusable; result.Dispose(); result.Error = ex.Message; }
         catch { result.Dispose(); throw; }
         finally
         {

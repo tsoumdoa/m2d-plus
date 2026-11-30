@@ -66,4 +66,7 @@ internal sealed class SectionIntersectionGate
     }
 }
 
-internal sealed class SectionIntersectionGateException(string message) : Exception(message);
+internal sealed class SectionIntersectionGateException : Exception
+{
+    internal SectionIntersectionGateException(string message) : base(message) => ReuseScope.Failed();
+}

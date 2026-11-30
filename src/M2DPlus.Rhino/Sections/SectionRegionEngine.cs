@@ -31,15 +31,15 @@ public static class SectionRegionEngine
                         continue;
                     }
                     if (region.Status == SectionStatus.Uncertain || region.Loops.Any(l => !l.Curve.IsClosed))
-                        throw new SectionFailure("Restyle requires certified closed material loops.");
+                        throw new SectionFailure("Restyle requires certified closed material loops.", reusable: true);
                     var faces = Brep.CreatePlanarBreps(region.Loops.Select(l => l.Curve), request.Tolerance);
-                    if (faces is null || faces.Length == 0) throw new SectionFailure("Restyle region failed.");
+                    if (faces is null || faces.Length == 0) throw new SectionFailure("Restyle region failed.", reusable: false);
                     try
                     {
                         if (faces.Sum(f => f.Loops.Count) != region.Loops.Count ||
                             faces.Sum(f => f.Loops.Count(l => l.LoopType == BrepLoopType.Inner)) != region.Loops.Count(l => l.IsHole) ||
                             Math.Abs(faces.Sum(SectionGeometry.Area) - region.Area) > SectionGeometry.AreaError(region.Area, request.Tolerance))
-                            throw new SectionFailure("Restyle changed certified material area or loop topology.");
+                            throw new SectionFailure("Restyle changed certified material area or loop topology.", reusable: false);
                         foreach (var face in faces)
                             candidates.Add(new(face, region.SourceIds.ToArray(), style,
                                 region.Loops.SelectMany(l => l.Edges).Where(e => (e.Origin & EdgeOrigin.PhysicalCut) != 0).Select(e => e.Curve.DuplicateCurve()).ToArray()));
@@ -52,6 +52,7 @@ public static class SectionRegionEngine
                 }
                 catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
                 {
+                    Services.ReuseScope.Caught(ex);
                     foreach (var candidate in candidates.Skip(start)) candidate.Dispose();
                     candidates.RemoveRange(start, candidates.Count - start);
                     RefuseRestyle(result, region, ex.Message);
@@ -67,6 +68,7 @@ public static class SectionRegionEngine
                 }
                 catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
                 {
+                    Services.ReuseScope.Caught(ex);
                     // These are uncertainty markers, never material regions. The
                     // presenter routes their loops to '?' and publishes no hatch.
                     var loops = candidate.Face.Loops.Select(l => new SectionLoop(l.To3dCurve(), l.LoopType == BrepLoopType.Inner, [])).ToArray();
@@ -187,7 +189,7 @@ public static class SectionRegionEngine
                                 var loops = certificate?.Loops.Select(c => c.DuplicateCurve()).ToArray() ?? SectionGeometry.Intersections(component, request.Plane, request.Tolerance);
                                 try
                                 {
-                                    if (loops.Length == 0) throw new SectionFailure("Crossing certificate has no transverse intersection.");
+                                    if (loops.Length == 0) throw new SectionFailure("Crossing certificate has no transverse intersection.", reusable: false);
                                     if (!component.IsSolid)
                                     {
                                         AddOutlines(source.Id, loops, style, request, outcome.Outlines, outlineOrdinals);
@@ -209,7 +211,7 @@ public static class SectionRegionEngine
                                             var checkDiagnostics = new List<SectionDiagnostic>();
                                             var clipped = PhysicalSectionClipper.Halfspace(source.Id, component, request, checkDiagnostics);
                                             foreach (var piece in clipped) piece.Dispose();
-                                            if (checkDiagnostics.Count != 0) throw new SectionFailure("Crossing trim/cap could not be certified.");
+                                            if (checkDiagnostics.Count != 0) throw new SectionFailure("Crossing trim/cap could not be certified.", reusable: true);
                                         }
                                     }
                                     else
@@ -217,7 +219,7 @@ public static class SectionRegionEngine
                                         var checkDiagnostics = new List<SectionDiagnostic>();
                                         var clipped = PhysicalSectionClipper.Halfspace(source.Id, component, request, checkDiagnostics);
                                         foreach (var piece in clipped) piece.Dispose();
-                                        if (checkDiagnostics.Count != 0) throw new SectionFailure("Crossing trim/cap could not be certified.");
+                                        if (checkDiagnostics.Count != 0) throw new SectionFailure("Crossing trim/cap could not be certified.", reusable: true);
                                     }
                                     var regions = SectionGeometry.PlanarRegions(loops, request);
                                     try
@@ -232,6 +234,7 @@ public static class SectionRegionEngine
                             }
                             catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
                             {
+                                Services.ReuseScope.Caught(ex);
                                 foreach (var candidate in outcome.Candidates.Skip(firstCandidate)) candidate.Dispose();
                                 outcome.Candidates.RemoveRange(firstCandidate, outcome.Candidates.Count-firstCandidate);
                                 foreach (var outline in outcome.Outlines.Skip(firstOutline)) outline.Dispose();
@@ -244,6 +247,7 @@ public static class SectionRegionEngine
                 }
                 catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
                 {
+                    Services.ReuseScope.Caught(ex);
                     outcome.DropRegions();
                     foreach (var refusal in outcome.Refusals) refusal.Dispose(); outcome.Refusals.Clear();
                     outcome.Refusals.Add(new(source.Id, source.Geometry.Duplicate()));
@@ -295,6 +299,7 @@ public static class SectionRegionEngine
                 try { result.Regions.Add(Build(candidate, $"{key}/region/{ordinal}", request)); }
                 catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
                 {
+                    Services.ReuseScope.Caught(ex);
                     foreach (var sourceId in candidate.Sources)
                     {
                         result.Diagnostics.Add(new(sourceId, SectionStatus.Unsupported, ex.Message));
@@ -336,15 +341,23 @@ public static class SectionRegionEngine
 
     private static void ValidateStyle(SectionStyleSnapshot style)
     {
+        if (StyleAdmission(style) is { } refusal) throw new SectionFailure(refusal, reusable: true);
+    }
+
+    // Shared with visibility identity: only admission can withhold physical clips. Valid presentation
+    // values (colours, widths, scale/rotation/origin) are reapplied without recomputing geometry.
+    internal static string? StyleAdmission(SectionStyleSnapshot style)
+    {
         if (!double.IsFinite(style.Scale) || style.Scale <= 0 || !double.IsFinite(style.Rotation) ||
             !double.IsFinite(style.PatternOrigin.X) || !double.IsFinite(style.PatternOrigin.Y) ||
             !double.IsFinite(style.Boundary.WidthScale) || style.Boundary.WidthScale <= 0 ||
             style.Boundary.LinetypeSegments.Any(d => !double.IsFinite(d)))
-            throw new SectionFailure("Invalid resolved hatch scale, rotation or origin.");
+            return "Invalid resolved hatch scale, rotation or origin.";
         if (style.Pattern is { Solid: false } pattern && (pattern.Lines.Count == 0 || pattern.Lines.Any(l =>
             !double.IsFinite(l.Angle) || !double.IsFinite(l.Base.X) || !double.IsFinite(l.Base.Y) ||
             !double.IsFinite(l.Offset.X) || !double.IsFinite(l.Offset.Y) || l.Offset.X == 0 && l.Offset.Y == 0 ||
-            l.Dashes.Any(d => !double.IsFinite(d))))) throw new SectionFailure("Invalid resolved pattern definition.");
+            l.Dashes.Any(d => !double.IsFinite(d))))) return "Invalid resolved pattern definition.";
+        return null;
     }
 
     private static List<Brep> Crop(Brep region, SectionRequest request)
@@ -352,7 +365,7 @@ public static class SectionRegionEngine
         if (request.Crop is not { } rectangle) return new() { region.DuplicateBrep() };
         using var crop = rectangle.ToNurbsCurve();
         using var split = region.Faces[0].Split(new[] { crop }, request.Tolerance);
-        if (split is null) throw new SectionFailure("Region-level crop split failed.");
+        if (split is null) throw new SectionFailure("Region-level crop split failed.", reusable: false);
         var result = new List<Brep>();
         try
         {
@@ -362,12 +375,12 @@ public static class SectionRegionEngine
                 if (crop.Contains(SectionGeometry.Interior(piece, request.Tolerance), request.Plane, request.Tolerance) == PointContainment.Outside)
                 { piece.Dispose(); continue; }
                 var area = SectionGeometry.Area(piece);
-                if (area <= request.Tolerance * request.Tolerance) { piece.Dispose(); throw new SectionFailure("Crop produced a tolerance-size sliver."); }
+                if (area <= request.Tolerance * request.Tolerance) { piece.Dispose(); throw new SectionFailure("Crop produced a tolerance-size sliver.", reusable: true); }
                 result.Add(piece);
             }
             var originalArea = SectionGeometry.Area(region);
             if (result.Sum(SectionGeometry.Area) > originalArea + SectionGeometry.AreaError(originalArea, request.Tolerance))
-                throw new SectionFailure("Crop increased material area.");
+                throw new SectionFailure("Crop increased material area.", reusable: false);
             return result;
         }
         catch { foreach (var piece in result) piece.Dispose(); throw; }
@@ -395,7 +408,7 @@ public static class SectionRegionEngine
                     try { foreach (var segment in segments) edges.AddRange(EdgeProvenance.Split(segment, references, request.Tolerance, EdgeOrigin.PhysicalCut)); }
                     finally { foreach (var segment in segments) segment.Dispose(); }
                     if (edges.Any(e => e.Origin == EdgeOrigin.None))
-                        throw new SectionFailure("Unattributed section boundary interval.");
+                        throw new SectionFailure("Unattributed section boundary interval.", reusable: true);
                     loops.Add(new(curve, loop.LoopType == BrepLoopType.Inner, edges));
                 }
                 catch { curve.Dispose(); foreach (var edge in edges) edge.Dispose(); throw; }
@@ -461,7 +474,7 @@ public static class SectionRegionEngine
                 {
                     using var atomic = arrangement is null ? Curve.CreateBooleanRegions(boundaries, request.Plane, false, request.Tolerance) :
                         arrangement(boundaries, request.Plane, request.Tolerance);
-                    if (atomic is null) throw new SectionFailure("Style-compatible union arrangement failed.");
+                    if (atomic is null) throw new SectionFailure("Style-compatible union arrangement failed.", reusable: false);
                     var seeds = new List<Point3d>();
                     for (var i = 0; i < atomic.RegionCount; i++)
                     {
@@ -475,7 +488,7 @@ public static class SectionRegionEngine
                         finally { foreach (var curve in loops) curve.Dispose(); }
                     }
                     using var union = Curve.CreateBooleanRegions(boundaries, request.Plane, seeds, true, request.Tolerance);
-                    if (union is null || union.RegionCount == 0) throw new SectionFailure("Style-compatible region union failed.");
+                    if (union is null || union.RegionCount == 0) throw new SectionFailure("Style-compatible region union failed.", reusable: false);
                     for (var i = 0; i < union.RegionCount; i++)
                     {
                         var loops = union.RegionCurves(i);
@@ -486,7 +499,7 @@ public static class SectionRegionEngine
                             {
                                 var members = group.Where(c => seeds.Any(p => SectionGeometry.Contains(face, p, request.Tolerance) && SectionGeometry.Contains(c.Face, p, request.Tolerance))).ToArray();
                                 var ids = members.SelectMany(c => c.Sources).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-                                if (ids.Length == 0) { face.Dispose(); throw new SectionFailure("Union lost source membership."); }
+                                if (ids.Length == 0) { face.Dispose(); throw new SectionFailure("Union lost source membership.", reusable: false); }
                                 merged.Add(new(face, ids, group[0].Style, members.SelectMany(c => c.Physical).Select(c => c.DuplicateCurve()).ToArray()));
                             }
                         }
@@ -496,10 +509,11 @@ public static class SectionRegionEngine
                     var inputArea = group.Sum(c => SectionGeometry.Area(c.Face));
                     if (area > inputArea + SectionGeometry.AreaError(inputArea, request.Tolerance) ||
                         area < group.Max(c => SectionGeometry.Area(c.Face)) - SectionGeometry.AreaError(inputArea, request.Tolerance))
-                        throw new SectionFailure("Union area bounds failed.");
+                        throw new SectionFailure("Union area bounds failed.", reusable: false);
                 }
                 catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
                 {
+                    Services.ReuseScope.Caught(ex);
                     foreach (var candidate in merged.Skip(groupStart)) candidate.Dispose();
                     merged.RemoveRange(groupStart, merged.Count-groupStart);
                     foreach (var c in group) merged.Add(new(c.Face.DuplicateBrep(), c.Sources, c.Style, c.Physical.Select(p => p.DuplicateCurve()).ToArray()));
@@ -536,7 +550,7 @@ public static class SectionRegionEngine
             {
                 var overlap = false;
                 using var arrangement = Curve.CreateBooleanRegions(aLoops.Concat(bLoops), request.Plane, false, request.Tolerance);
-                if (arrangement is null) throw new SectionFailure("Cannot classify incompatible fill overlap.");
+                if (arrangement is null) throw new SectionFailure("Cannot classify incompatible fill overlap.", reusable: false);
                 for (var cell = 0; cell < arrangement.RegionCount && !overlap; cell++)
                 {
                     var loops = arrangement.RegionCurves(cell);
@@ -562,4 +576,3 @@ public static class SectionRegionEngine
         }
     }
 }
-

@@ -104,7 +104,7 @@ internal class SlabOverlapGuard : IDisposable
             void Refuse(string witness)
             {
                 outcome = "refused";
-                throw new SectionFailure($"Coincident Brep faces {a.FaceIndex}/{b.FaceIndex} at a material slab boundary away from shared topology ({a.UnderlyingSurface().GetType().Name}/{b.UnderlyingSurface().GetType().Name}; {witness}).");
+                throw new SectionFailure($"Coincident Brep faces {a.FaceIndex}/{b.FaceIndex} at a material slab boundary away from shared topology ({a.UnderlyingSurface().GetType().Name}/{b.UnderlyingSurface().GetType().Name}; {witness}).", reusable: true);
             }
             bool Covered(Curve portion)
             {
@@ -143,7 +143,7 @@ internal class SlabOverlapGuard : IDisposable
                     using (SectionGeometry.CurveIntersectionGate.Enter())
                     {
                         using var events = Intersection.CurveCurve(ca, cb, _tolerance, _tolerance);
-                        if (events is null) return false;
+                        if (events is null) { Services.ReuseScope.Failed(); return false; }
                         foreach (var e in events)
                         {
                             if (--budget < 0 || (!e.IsPoint && !e.IsOverlap) || !e.PointA.IsValid || !e.PointB.IsValid ||
@@ -170,8 +170,8 @@ internal class SlabOverlapGuard : IDisposable
         }
         // Typed catches avoid a Release compiler slot-reuse bug: a pattern filter's Boolean
         // temporary can overwrite an inner lockTaken before its finally releases the monitor.
-        catch (ArgumentException) { return false; }
-        catch (InvalidOperationException) { return false; }
+        catch (ArgumentException) { Services.ReuseScope.Failed(); return false; }
+        catch (InvalidOperationException) { Services.ReuseScope.Failed(); return false; }
         finally { SectionWork.Guard(timer.Elapsed.TotalSeconds, outcome); }
     }
     public void Dispose()

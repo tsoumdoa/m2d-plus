@@ -17,7 +17,7 @@ internal sealed record SectionCanonical(string Key, double Scale, Func<GeometryB
     internal SectionValidation? LocalValidation(SectionValidation? validation)
     {
         if (validation is null) return null;
-        if (!Placement.TryGetInverse(out var inverse)) throw new SectionFailure("Cannot invert section definition placement.");
+        if (!Placement.TryGetInverse(out var inverse)) throw new SectionFailure("Cannot invert section definition placement.", reusable: true);
         return validation.Transform(Transform.Scale(Point3d.Origin, Scale) * inverse);
     }
 }
@@ -30,8 +30,8 @@ internal sealed record SectionCanonical(string Key, double Scale, Func<GeometryB
 /// </summary>
 internal sealed class SectionVerdictCache : IDisposable
 {
-    private readonly ConcurrentDictionary<string, Lazy<string>> _verdicts = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Lazy<string>> _localVerdicts = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lazy<CompletedVerdict>> _verdicts = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Lazy<CompletedVerdict>> _localVerdicts = new(StringComparer.Ordinal);
     private int _computations;
     private int _localComputations;
     private volatile bool _disposed;
@@ -47,12 +47,11 @@ internal sealed class SectionVerdictCache : IDisposable
         var local = canonical.LocalValidation(validation);
         var key = canonical.Key + "|scale=" + canonical.Scale.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
             "|tolerance=" + tolerance.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "|" + (local?.Key ?? "whole");
-        var pending = _verdicts.GetOrAdd(key, _ => new Lazy<string>(() =>
+        return Get(_verdicts, key, () => Capture(() =>
         {
             Interlocked.Increment(ref _computations);
             return SectionGeometry.CanonicalVerdict(canonical, tolerance, this, local, intersections);
-        }, LazyThreadSafetyMode.ExecutionAndPublication));
-        return Completed(_verdicts, key, pending);
+        }));
     }
 
     // Exact complete archives only: translated copies of an exploded building element
@@ -62,26 +61,37 @@ internal sealed class SectionVerdictCache : IDisposable
         if (_disposed) throw new ObjectDisposedException(nameof(SectionVerdictCache));
         var key = Services.GeometryFingerprint.Compute(local) + "|tolerance=" + tolerance.ToString("R", System.Globalization.CultureInfo.InvariantCulture) +
             "|" + (validation?.Key ?? "whole");
-        var pending = _localVerdicts.GetOrAdd(key, _ => new Lazy<string>(() =>
+        return Get(_localVerdicts, key, () => Capture(() =>
         {
             Interlocked.Increment(ref _localComputations);
             return compute();
-        }, LazyThreadSafetyMode.ExecutionAndPublication));
-        return Completed(_localVerdicts, key, pending);
+        }));
     }
 
-    private static string Completed(ConcurrentDictionary<string, Lazy<string>> entries, string key, Lazy<string> pending)
+    private sealed record CompletedVerdict(string Message, bool Reusable);
+    private static CompletedVerdict Capture(Func<string> compute)
     {
-        try { return pending.Value; }
-        catch (SectionIntersectionGateException)
-        {
-            // A timed-out execution is not a source verdict. Do not prevent a later in-process
-            // attempt from reaching the gate after its finite owner has released it.
-            ((ICollection<KeyValuePair<string, Lazy<string>>>)entries).Remove(new(key, pending));
-            throw;
-        }
+        using var scope = new Services.ReuseScope();
+        var message = compute();
+        return new(message, scope.Reusable);
     }
-
+    private static string Replay(CompletedVerdict value)
+    {
+        if (!value.Reusable) Services.ReuseScope.Failed();
+        return value.Message;
+    }
+    private static string Get(ConcurrentDictionary<string, Lazy<CompletedVerdict>> entries, string key, Func<CompletedVerdict> compute)
+    {
+        var pending = entries.GetOrAdd(key, _ => new(compute, LazyThreadSafetyMode.ExecutionAndPublication));
+        try
+        {
+            var completed = pending.Value;
+            if (!completed.Reusable) Remove();
+            return Replay(completed);
+        }
+        catch { Remove(); throw; }
+        void Remove() => ((ICollection<KeyValuePair<string, Lazy<CompletedVerdict>>>)entries).Remove(new(key, pending));
+    }
     public void Dispose() { _disposed = true; _verdicts.Clear(); _localVerdicts.Clear(); }
 }
 
@@ -108,7 +118,7 @@ internal sealed class SharedSource : IDisposable
         {
             _built = true;
             try { Build(); }
-            catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException) { _failure = ex; }
+            catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException) { Services.ReuseScope.Caught(ex); _failure = ex; }
         }
         if (_failure is not null) throw _failure;
         return _components!;
@@ -121,7 +131,7 @@ internal sealed class SharedSource : IDisposable
         try
         {
             if (_verdict is null) SectionGeometry.ValidateFaceIntersections(copy, tolerance, validation: SectionValidation.For(_request, _farPlane));
-            else if (_verdict.Length != 0) throw new SectionFailure(_verdict);
+            else if (_verdict.Length != 0) throw new SectionFailure(_verdict, reusable: true);
             _components = SectionGeometry.MaterialComponents(copy, tolerance);
             _copy = copy;
         }

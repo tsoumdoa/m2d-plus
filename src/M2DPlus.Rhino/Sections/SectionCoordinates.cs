@@ -28,6 +28,7 @@ internal static class SectionCoordinates
         }
         catch (Exception ex) when (ex is SectionFailure or ArgumentException or InvalidOperationException)
         {
+            Services.ReuseScope.Caught(ex);
             result?.Dispose();
             var refused = new SectionResult();
             try
@@ -48,7 +49,7 @@ internal static class SectionCoordinates
         Curve Copy(Curve curve)
         {
             var copy = curve.DuplicateCurve(); owned.Add(copy); copy.EnsurePrivateCopy();
-            if (!copy.Transform(transform)) throw new SectionFailure("Cannot translate section presentation geometry.");
+            if (!copy.Transform(transform)) throw new SectionFailure("Cannot translate section presentation geometry.", reusable: false);
             return copy;
         }
         try
@@ -78,7 +79,7 @@ internal static class SectionCoordinates
                 CheckPrecision(source.Geometry.GetBoundingBox(true), request.Tolerance);
                 var geometry = source.Geometry.Duplicate(); owned.Add(geometry);
                 geometry.EnsurePrivateCopy();
-                if (!geometry.Transform(toLocal)) throw new SectionFailure("Cannot translate section source to local coordinates.");
+                if (!geometry.Transform(toLocal)) throw new SectionFailure("Cannot translate section source to local coordinates.", reusable: false);
                 return source with { Geometry = geometry, Canonical = source.Canonical is { } canonical
                     ? canonical with { Placement = toLocal * canonical.Placement } : null };
             }).ToArray();
@@ -119,7 +120,7 @@ internal static class SectionCoordinates
         // Loops and provenance copies have independent owners; restore both.
         void Move(GeometryBase geometry)
         {
-            if (!geometry.Transform(toWorld)) throw new SectionFailure("Cannot restore section result to world coordinates.");
+            if (!geometry.Transform(toWorld)) throw new SectionFailure("Cannot restore section result to world coordinates.", reusable: false);
         }
         foreach (var region in result.Regions)
         {
@@ -137,14 +138,14 @@ internal static class SectionCoordinates
     internal static Brep ValidationCopy(Brep source, double tolerance)
     {
         var bounds = source.GetBoundingBox(true);
-        if (!bounds.IsValid) throw new SectionFailure("Invalid bounds for local section validation.");
+        if (!bounds.IsValid) throw new SectionFailure("Invalid bounds for local section validation.", reusable: true);
         var centre = bounds.Center;
         CheckPrecision(bounds, tolerance);
         var local = source.DuplicateBrep();
         try
         {
             if (!local.Transform(Transform.Translation(-centre.X, -centre.Y, -centre.Z)) || !local.IsValid)
-                throw new SectionFailure("Cannot translate section validation geometry to local coordinates.");
+                throw new SectionFailure("Cannot translate section validation geometry to local coordinates.", reusable: false);
             return local;
         }
         catch { local.Dispose(); throw; }
@@ -157,6 +158,6 @@ internal static class SectionCoordinates
         var magnitude = Math.Max(Math.Max(Math.Abs(bounds.Min.X), Math.Abs(bounds.Max.X)),
             Math.Max(Math.Max(Math.Abs(bounds.Min.Y), Math.Abs(bounds.Max.Y)), Math.Max(Math.Abs(bounds.Min.Z), Math.Abs(bounds.Max.Z))));
         if (!double.IsFinite(magnitude) || 128 * 2.2204460492503131e-16 * magnitude > tolerance / 64)
-            throw new SectionFailure("Coordinate precision is insufficient for local section validation at this tolerance.");
+            throw new SectionFailure("Coordinate precision is insufficient for local section validation at this tolerance.", reusable: true);
     }
 }

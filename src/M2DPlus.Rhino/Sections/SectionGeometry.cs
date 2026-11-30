@@ -33,19 +33,19 @@ internal static class SectionGeometry
             case Brep brep: copy = brep.DuplicateBrep(); break;
             case Extrusion extrusion: copy = extrusion.ToBrep(); break;
             case Mesh mesh:
-                if (!mesh.IsValid || !mesh.IsManifold()) throw new SectionFailure("Non-manifold or invalid mesh.");
+                if (!mesh.IsValid || !mesh.IsManifold()) throw new SectionFailure("Non-manifold or invalid mesh.", reusable: true);
                 if (!mesh.GetSelfIntersections(tolerance, out var perforations, true, out var overlaps,
                     false, out var overlapMesh, null, CancellationToken.None, null))
-                    throw new SectionFailure("Mesh self-intersection check failed.");
+                    throw new SectionFailure("Mesh self-intersection check failed.", reusable: false);
                 overlapMesh?.Dispose();
-                if (perforations is { Length: > 0 } || overlaps is { Length: > 0 }) throw new SectionFailure("Self-intersecting mesh.");
+                if (perforations is { Length: > 0 } || overlaps is { Length: > 0 }) throw new SectionFailure("Self-intersecting mesh.", reusable: true);
                 // Exact polyhedral conversion, rather than contour stitching plus a guessed mesh cap.
                 copy = Brep.CreateFromMesh(mesh, true);
                 break;
-            default: throw new SectionFailure("Expected Brep, Extrusion or Mesh; convert SubD to an owned Brep before calling.");
+            default: throw new SectionFailure("Expected Brep, Extrusion or Mesh; convert SubD to an owned Brep before calling.", reusable: true);
         }
-        if (copy is null) throw new SectionFailure("Geometry conversion failed.");
-        if (!copy.IsValid || !copy.IsManifold) { copy.Dispose(); throw new SectionFailure("Invalid or non-manifold Brep."); }
+        if (copy is null) throw new SectionFailure("Geometry conversion failed.", reusable: false);
+        if (!copy.IsValid || !copy.IsManifold) { copy.Dispose(); throw new SectionFailure("Invalid or non-manifold Brep.", reusable: true); }
         if (copy.IsSolid && copy.SolidOrientation == BrepSolidOrientation.Inward) copy.Flip();
         if (!validate) return copy;
         try { ValidateFaceIntersections(copy, tolerance); }
@@ -80,7 +80,7 @@ internal static class SectionGeometry
         {
             using var local = canonical.CopyLocal();
             if (canonical.Scale != 1 && !local.Transform(Transform.Scale(Point3d.Origin, canonical.Scale)))
-                throw new SectionFailure("Definition geometry could not be scaled for validation.");
+                throw new SectionFailure("Definition geometry could not be scaled for validation.", reusable: false);
             using var brep = Convert(local, tolerance, validate: false);
             ValidateFaceIntersections(brep, tolerance, verdicts, validation, intersections);
             return "";
@@ -105,7 +105,7 @@ internal static class SectionGeometry
                 try { ValidateLocalFaceIntersections(local, tolerance, validation, intersections); return ""; }
                 catch (SectionFailure ex) { return ex.Message; }
             }, validation);
-            if (verdict.Length != 0) throw new SectionFailure(verdict);
+            if (verdict.Length != 0) throw new SectionFailure(verdict, reusable: true);
         }
     }
 
@@ -145,7 +145,7 @@ internal static class SectionGeometry
         var success = intersection.Success; var curves = intersection.Curves; var points = intersection.Points;
         try
         {
-            if (!success) throw new SectionFailure("Cannot validate face self-intersection relationships.");
+            if (!success) throw new SectionFailure("Cannot validate face self-intersection relationships.", reusable: false);
             var excluded = false;
             void Check(SectionValidation? slabs)
             {
@@ -162,7 +162,7 @@ internal static class SectionGeometry
                             var covered = CoveredBySharedTopology(e.Curve, shared, tolerance, slabs, out var portionExcluded);
                             excluded |= portionExcluded;
                             if (!covered)
-                                throw new SectionFailure($"Self-intersecting Brep faces {a.FaceIndex}/{b.FaceIndex} away from their shared topology (tolerance={tolerance:G6}).");
+                                throw new SectionFailure($"Self-intersecting Brep faces {a.FaceIndex}/{b.FaceIndex} away from their shared topology (tolerance={tolerance:G6}).", reusable: true);
                         }
                     }
                     finally { foreach (var interval in intervals) interval.Dispose(); }
@@ -173,7 +173,7 @@ internal static class SectionGeometry
                     if (OnTrimmedFace(a, p, tolerance) && OnTrimmedFace(b, p, tolerance) &&
                         !sharedPoints.Any(q => q.DistanceTo(p) <= tolerance) &&
                         !shared.Any(e => e.ClosestPoint(p, out var t) && e.PointAt(t).DistanceTo(p) <= tolerance))
-                        throw new SectionFailure($"Self-intersecting Brep faces {a.FaceIndex}/{b.FaceIndex} at an isolated point away from shared topology.");
+                        throw new SectionFailure($"Self-intersecting Brep faces {a.FaceIndex}/{b.FaceIndex} at an isolated point away from shared topology.", reusable: true);
                 }
             }
             // A refusal from the native witnesses needs no guard: it cannot admit.
@@ -186,7 +186,7 @@ internal static class SectionGeometry
                 catch (SectionFailure ex)
                 {
                     SectionWork.GuardFallback(false);
-                    throw new SectionFailure(ex.Message + " Slab boundary guard unresolved; #73 pair check fallback.");
+                    throw new SectionFailure(ex.Message + " Slab boundary guard unresolved; #73 pair check fallback.", ex.Reusable);
                 }
             }
         }
@@ -266,10 +266,10 @@ internal static class SectionGeometry
             for (var j = i + 1; j < shells.Length; j++)
             {
                 if (!Intersection.BrepBrep(shells[i], shells[j], tolerance, out var curves, out var points))
-                    throw new SectionFailure("Cannot validate disconnected shell relationships.");
+                    throw new SectionFailure("Cannot validate disconnected shell relationships.", reusable: false);
                 var intersects = curves.Length != 0 || points.Length != 0;
                 foreach (var c in curves) c.Dispose();
-                if (intersects) throw new SectionFailure("Intersecting disconnected shells are unsupported material topology.");
+                if (intersects) throw new SectionFailure("Intersecting disconnected shells are unsupported material topology.", reusable: true);
                 if (shells[i].IsSolid && shells[j].Vertices.Count > 0)
                     contains[i, j] = ShellContains(shells[i], shells[j].Vertices[0].Location, tolerance);
                 if (shells[j].IsSolid && shells[i].Vertices.Count > 0)
@@ -279,7 +279,7 @@ internal static class SectionGeometry
             var nesting = RegionTopology.Nest(areas, (i, j) => contains[i, j]);
             foreach (var shell in nesting.Where(n => n.Parent.HasValue))
                 if (shells[shell.Index].SolidOrientation == shells[shell.Parent!.Value].SolidOrientation)
-                    throw new SectionFailure("Nested shells have equal material orientation; overlapping solids are not inferred voids.");
+                    throw new SectionFailure("Nested shells have equal material orientation; overlapping solids are not inferred voids.", reusable: true);
             var result = new List<Brep>();
             foreach (var outer in nesting.Where(n => !n.IsHole))
             {
@@ -350,7 +350,7 @@ internal static class SectionGeometry
     public static Curve[] Intersections(Brep source, Plane plane, double tolerance)
     {
         if (!Intersection.BrepPlane(source, plane, tolerance, out var segments, out _))
-            return Array.Empty<Curve>(); // An empty intersection is legitimate for a disjoint component.
+        { Services.ReuseScope.Failed(); return Array.Empty<Curve>(); } // Preserve geometry semantics; failed execution is not reusable.
         try { return JoinIntersectionLoops(segments, plane, tolerance); }
         finally { foreach (var c in segments) c.Dispose(); }
     }
@@ -368,8 +368,10 @@ internal static class SectionGeometry
                 // requested plane, and all topology/winding/slab checks still run afterwards.
                 using var mass = AreaMassProperties.Compute(loop);
                 if (mass is not null || !loop.IsClosed) continue;
-                if (!loop.IsInPlane(plane, tolerance) || !loop.Transform(Transform.PlanarProjection(plane)))
-                    throw new SectionFailure("Intersection loop cannot be placed on its cut plane within tolerance.");
+                if (!loop.IsInPlane(plane, tolerance))
+                    throw new SectionFailure("Intersection loop cannot be placed on its cut plane within tolerance.", reusable: true);
+                if (!loop.Transform(Transform.PlanarProjection(plane)))
+                    throw new SectionFailure("Intersection loop cannot be placed on its cut plane within tolerance.", reusable: false);
             }
             return loops;
         }
@@ -379,7 +381,7 @@ internal static class SectionGeometry
     public static double Area(Brep region)
     {
         using var mass = AreaMassProperties.Compute(region);
-        return mass?.Area ?? throw new SectionFailure("Area calculation failed.");
+        return mass?.Area ?? throw new SectionFailure("Area calculation failed.", reusable: false);
     }
 
     public static Point3d Interior(Brep region, double tolerance)
@@ -398,7 +400,7 @@ internal static class SectionGeometry
             }
         }
         finally { foreach (var mesh in meshes) mesh.Dispose(); }
-        throw new SectionFailure("Cannot certify an interior point on the trimmed region.");
+        throw new SectionFailure("Cannot certify an interior point on the trimmed region.", reusable: true);
     }
 
     public static bool Contains(Brep region, Point3d point, double tolerance) => region.Faces[0].ClosestPoint(point, out var u, out var v) &&
@@ -411,12 +413,13 @@ internal static class SectionGeometry
         foreach (var loop in loops)
         {
             if (!loop.IsValid || !loop.IsClosed || !loop.IsInPlane(request.Plane, request.Tolerance))
-                throw new SectionFailure("Intersection is not a valid closed planar loop.");
+                throw new SectionFailure("Intersection is not a valid closed planar loop.", reusable: true);
             int selfIntersections;
             using (CurveIntersectionGate.Enter()) { using var self = Intersection.CurveSelf(loop, request.Tolerance); selfIntersections = self.Count; }
             using var mass = AreaMassProperties.Compute(loop);
-            if (selfIntersections != 0 || mass is null || mass.Area <= request.Tolerance * request.Tolerance)
-                throw new SectionFailure("Self-intersecting or degenerate section loop.");
+            if (mass is null) throw new SectionFailure("Self-intersecting or degenerate section loop.", reusable: false);
+            if (selfIntersections != 0 || mass.Area <= request.Tolerance * request.Tolerance)
+                throw new SectionFailure("Self-intersecting or degenerate section loop.", reusable: true);
             areas.Add(mass.Area);
         }
         var contains = new bool[loops.Count, loops.Count];
@@ -425,20 +428,33 @@ internal static class SectionGeometry
         {
             RegionContainment relation;
             using (CurveIntersectionGate.Enter()) relation = Curve.PlanarClosedCurveRelationship(loops[i], loops[j], request.Plane, request.Tolerance);
-            if (relation == RegionContainment.MutualIntersection) throw new SectionFailure("Section loops intersect or touch ambiguously.");
+            if (relation == RegionContainment.MutualIntersection) throw new SectionFailure("Section loops intersect or touch ambiguously.", reusable: true);
             contains[i, j] = relation == RegionContainment.BInsideA;
             contains[j, i] = relation == RegionContainment.AInsideB;
         }
         var nesting = RegionTopology.Nest(areas, (i, j) => contains[i, j]);
         var expected = nesting.Sum(n => n.IsHole ? -areas[n.Index] : areas[n.Index]);
-        var regions = Brep.CreatePlanarBreps(loops, request.Tolerance)?.ToList() ?? throw new SectionFailure("Planar region creation failed.");
-        if (regions.Count == 0 || Math.Abs(regions.Sum(Area) - expected) > AreaError(expected, request.Tolerance))
-        { foreach (var region in regions) region.Dispose(); throw new SectionFailure("Region nesting/area conservation failed."); }
+        return CompletePlanarRegions(Brep.CreatePlanarBreps(loops, request.Tolerance), expected, request.Tolerance);
+    }
+
+    // A missing native result is an execution failure. A completed result rejected by
+    // geometry verification is a deterministic source refusal (including an empty result).
+    internal static List<Brep> CompletePlanarRegions(IEnumerable<Brep>? completed, double expected, double tolerance)
+    {
+        var regions = completed?.ToList() ?? throw new SectionFailure("Planar region creation failed.", reusable: false);
+        if (regions.Count == 0 || Math.Abs(regions.Sum(Area) - expected) > AreaError(expected, tolerance))
+        { foreach (var region in regions) region.Dispose(); throw new SectionFailure("Region nesting/area conservation failed.", reusable: true); }
         return regions;
     }
 
     public static double AreaError(double area, double tolerance) => Math.Max(tolerance * tolerance * 16, Math.Abs(area) * 1e-6);
 }
 
-internal sealed class SectionFailure(string message) : Exception(message);
-
+/// <summary>Every origin declares source/domain refusal or execution failure explicitly;
+/// their typed outcome survives swallowed diagnostics and scene-local verdict lookups.</summary>
+internal sealed class SectionFailure : Exception
+{
+    internal bool Reusable { get; }
+    internal SectionFailure(string message, bool reusable) : base(message)
+    { Reusable = reusable; if (!reusable) Services.ReuseScope.Failed(); }
+}

@@ -55,7 +55,7 @@ internal static class EdgeProvenance
                 var origin = overlaps.Where(o => o.Interval.IncludesParameter(middle)).Aggregate(EdgeOrigin.None, (a, o) => a | o.Origin);
                 var piece = M2DPlus.Rhino.Services.CurveIntervals.Trim(curve, new(ends[i - 1], ends[i]));
                 if (piece is null && curve is LineCurve && curve.PointAt(ends[i - 1]) == curve.PointAt(ends[i])) continue;
-                if (piece is null) throw new SectionFailure("Provenance interval extraction failed.");
+                if (piece is null) throw new SectionFailure("Provenance interval extraction failed.", reusable: false);
                 result.Add(new(piece, origin == EdgeOrigin.None ? otherwise : origin));
             }
             return result;

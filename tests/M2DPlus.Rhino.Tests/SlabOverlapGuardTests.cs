@@ -41,7 +41,7 @@ public sealed class SlabOverlapGuardTests(RhinoHost host, ITestOutputHelper outp
         {
             "argument" => throw new ArgumentException("injected extraction failure"),
             "invalid" => throw new InvalidOperationException("injected extraction failure"),
-            "refusal" => throw new SectionFailure("injected extraction refusal"),
+            "refusal" => throw new SectionFailure("injected extraction refusal", reusable: true),
             _ => throw new FormatException("injected unexpected failure")
         };
     }

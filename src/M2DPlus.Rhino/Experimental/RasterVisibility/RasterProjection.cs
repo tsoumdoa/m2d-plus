@@ -33,10 +33,10 @@ internal static class RasterProjection
         {
             token.ThrowIfCancellationRequested();
             var box = input.Geometry.GetBoundingBox(worldToLocal);
-            if (!box.IsValid) throw new NotSupportedException("prepared geometry has no finite bounds");
+            if (!box.IsValid) throw new RasterSourceRefusal("prepared geometry has no finite bounds");
             bounds.Union(box);
         }
-        if (!bounds.IsValid) throw new NotSupportedException("no finite prepared bounds");
+        if (!bounds.IsValid) throw new RasterSourceRefusal("no finite prepared bounds");
         var pad = Math.Max(tolerance * 16, bounds.Diagonal.Length * .01);
         bounds.Inflate(pad);
         var spanX = bounds.Max.X - bounds.Min.X; var spanY = bounds.Max.Y - bounds.Min.Y;
@@ -117,7 +117,7 @@ internal static class RasterProjection
                         break;
                     case Mesh m: batch.Add((m.DuplicateMesh(), faceOffsets[i])); break;
                     case Curve or Point: break;
-                    default: throw new NotSupportedException("Prepared registration type: " + inputs[i].Geometry.GetType().Name);
+                    default: throw new RasterSourceRefusal("Prepared registration type: " + inputs[i].Geometry.GetType().Name);
                 }
                 var count = batch.Sum(p => (long)p.Mesh.Faces.TriangleCount + 2L * p.Mesh.Faces.QuadCount);
                 if (RasterPolicy.MeshBytes(Interlocked.Add(ref meshTriangles, count)) > budgetBytes)

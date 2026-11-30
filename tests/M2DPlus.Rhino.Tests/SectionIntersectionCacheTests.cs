@@ -17,7 +17,7 @@ public sealed class SectionIntersectionCacheTests(RhinoHost host)
     {
         using var first = Face(Plane.WorldXY); using var second = Face(Plane.WorldYZ);
         using var cache = new SectionIntersectionCache();
-        FacePairIntersections Fail() => cancelled ? throw new OperationCanceledException() : throw new SectionFailure("injected");
+        FacePairIntersections Fail() => cancelled ? throw new OperationCanceledException() : throw new SectionFailure("injected", reusable: true);
         if (cancelled) Assert.Throws<OperationCanceledException>(() => cache.Get(first, second, .001, Fail));
         else Assert.Throws<SectionFailure>(() => cache.Get(first, second, .001, Fail));
         var other = Task.Run(() => cache.Count);
