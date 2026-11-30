@@ -12,6 +12,190 @@ namespace M2DPlus.Rhino.Tests;
 [Trait("Category", "RhinoIntegration")]
 public sealed class PerViewReuseTests(RhinoHost host)
 {
+    private static string[] PresentationDiagnostics(ViewDrawing view) => view.Diagnostics.Where(d =>
+        !DrawingPresentation.ExecutionDiagnostic(d) && !d.StartsWith("Reused visibility", StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToArray();
+
+    private static string PresentationInfo(ViewDrawing view)
+    {
+        var diagnostics = string.Join("; ", view.Report.Normalisation.Concat(view.Diagnostics));
+        var info = view.Info.Replace(diagnostics, string.Join("; ", view.Report.Normalisation.Concat(PresentationDiagnostics(view))), StringComparison.Ordinal);
+        return string.Join('\n', info.Split('\n').Skip(1).Where(line => !line.StartsWith("Phases:", StringComparison.Ordinal)));
+    }
+
+    [RhinoFact] public void RefusedPostOverlapFaceStillContributesColdRemarksAfterACompatibilityFallback() => host.Run(() =>
+    {
+        using var doc = RhinoDoc.CreateHeadless(null); doc.ModelUnitSystem = UnitSystem.Millimeters; doc.ModelAbsoluteTolerance = .001;
+        using var a = Brep.CreateFromBox(new BoundingBox(new Point3d(-2, -2, -2), new Point3d(2, 2, 2)));
+        using var b = Brep.CreateFromBox(new BoundingBox(new Point3d(-1, -1, -2), new Point3d(3, 3, 2)));
+        var id = doc.Objects.AddBrep(a, new global::Rhino.DocObjects.ObjectAttributes
+        { ColorSource = global::Rhino.DocObjects.ObjectColorSource.ColorFromObject, ObjectColor = System.Drawing.Color.Red });
+        doc.Objects.AddBrep(b); var third = doc.Objects.AddLine(new Point3d(7, 0, -1), new Point3d(8, 0, -1));
+        using var scenes = new SceneCache(); using var pool = Pool(); using var cache = new DrawingCache { Workers = pool };
+        var previous = SectionRegionEngine.BuildingRegionForTests;
+        try
+        {
+            SectionRegionEngine.BuildingRegionForTests = key => { if (key.Contains(id.ToString(), StringComparison.Ordinal)) throw new SectionFailure("Unattributed section boundary interval.", reusable: true); };
+            using var scene = BaselineTests.Capture(doc, scenes);
+            using var raw = NativeDrawing.SolveBorrowedAsync(scene.Value, new(scene.Value.Revision, "post-build", "test", 1), [Box()], new() { MultipleThreads = false }, default, null).GetAwaiter().GetResult();
+            Assert.Single(raw.Views[0].OverlapOnlyRegions); Assert.Equal(DrawingReuse.Reusable, raw.Views[0].Reuse);
+            Assert.Contains(raw.Views[0].Diagnostics, d => d.Contains("Unattributed section boundary interval", StringComparison.Ordinal));
+            Assert.Single(raw.Views[0].Diagnostics, SectionRegionEngine.IsOverlapDiagnostic);
+            using var seed = Draw(cache, scene, [Box()]);
+            var attributes = doc.Objects.FindId(third).Attributes.Duplicate(); attributes.ColorSource = global::Rhino.DocObjects.ObjectColorSource.ColorFromObject;
+            attributes.ObjectColor = System.Drawing.Color.Blue; Assert.True(doc.Objects.ModifyAttributes(third, attributes, true));
+            using var changed = BaselineTests.Capture(doc, scenes); var calls = NativeDrawing.HldCalls;
+            using var recoloured = Draw(cache, changed, [Box()]); Assert.Equal(calls, NativeDrawing.HldCalls); Assert.Equal(0, cache.LastMissCount);
+            using var coldCache = new DrawingCache { Workers = pool }; using var cold = Draw(coldCache, changed, [Box()]);
+            Assert.Equal(cold.Views[0].Diagnostics.Where(SectionRegionEngine.IsOverlapDiagnostic).Order(StringComparer.Ordinal), recoloured.Views[0].Diagnostics.Where(SectionRegionEngine.IsOverlapDiagnostic).Order(StringComparer.Ordinal));
+            Assert.Single(recoloured.Views[0].Diagnostics, SectionRegionEngine.IsOverlapDiagnostic);
+        }
+        finally { SectionRegionEngine.BuildingRegionForTests = previous; }
+    });
+
+    [RhinoFact] public void HiddenContextCannotMovePublishedOriginOrRefusePublishedGeometry() => host.Run(() =>
+    {
+        using var publishedLoop = new Rectangle3d(new Plane(new Point3d(1e6, 1e6, 0), Vector3d.ZAxis), new Interval(0, 2), new Interval(0, 3)).ToNurbsCurve();
+        using var published = new SectionRegion("published", [new(publishedLoop.DuplicateCurve(), false, [])], null, ["p"], SectionStyleSnapshot.Default(), SectionStatus.Crossing, 6, null);
+        using var hiddenLoop = new Rectangle3d(new Plane(new Point3d(1e15, 0, 0), Vector3d.ZAxis), new Interval(0, 2), new Interval(0, 3)).ToNurbsCurve();
+        using var hidden = new SectionRegion("hidden", [new(hiddenLoop.DuplicateCurve(), false, [])], null, ["h"], SectionStyleSnapshot.Default(0xffff0000), SectionStatus.Crossing, 6, null);
+        var request = new SectionRequest(Plane.WorldXY, .001, .001);
+        using var baseline = SectionRegionEngine.Restyle([published], request);
+        using var scope = new ReuseScope();
+        using var refreshed = SectionRegionEngine.Restyle([published], request, reportOverlaps: true, overlapOnly: [hidden]);
+        Assert.False(scope.Reusable); Assert.Single(refreshed.Regions); Assert.Equal(SectionStatus.Crossing, refreshed.Regions[0].Status);
+        Assert.Equal(WorkerCodec.Archive(baseline.Regions[0].Loops[0].Curve), WorkerCodec.Archive(refreshed.Regions[0].Loops[0].Curve));
+        Assert.Equal(6, refreshed.Regions[0].Area, 8); Assert.Contains(refreshed.Diagnostics, d => SectionRegionEngine.IsOverlapDiagnostic(d.Message));
+    });
+
+    [RhinoFact] public void TwoViewWorkerRecolourReusesVisibilityAndExactRepeatReusesRefreshedRemarks() => host.Run(() =>
+    {
+        using var doc = RhinoDoc.CreateHeadless(null); doc.ModelUnitSystem = UnitSystem.Millimeters; doc.ModelAbsoluteTolerance = .001;
+        using var a = Brep.CreateFromBox(new BoundingBox(new Point3d(-2, -2, -2), new Point3d(2, 2, 2)));
+        using var b = Brep.CreateFromBox(new BoundingBox(new Point3d(-1, -1, -2), new Point3d(3, 3, 2)));
+        var id = doc.Objects.AddBrep(a); doc.Objects.AddBrep(b);
+        using var scenes = new SceneCache(); using var pool = Pool(true); using var cache = new DrawingCache { Workers = pool };
+        ViewRequest[] views = [Box(), Box(.25) with { Name = "second" }];
+        using var scene = BaselineTests.Capture(doc, scenes); using var seed = Draw(cache, scene, views, settings: new());
+        Assert.All(seed.Views, v => Assert.Equal("isolated worker", v.Realization));
+        var attributes = doc.Objects.FindId(id).Attributes.Duplicate(); attributes.ColorSource = global::Rhino.DocObjects.ObjectColorSource.ColorFromObject;
+        attributes.ObjectColor = System.Drawing.Color.Red; Assert.True(doc.Objects.ModifyAttributes(id, attributes, true));
+        using var changed = BaselineTests.Capture(doc, scenes); var calls = NativeDrawing.HldCalls; var executed = 0;
+        pool.SolvingView = (_, _) => executed++;
+        using var recoloured = Draw(cache, changed, views, settings: new());
+        Assert.Equal(calls, NativeDrawing.HldCalls); Assert.Equal(0, executed); Assert.Equal(0, cache.LastMissCount);
+        Assert.All(recoloured.Views, v => { Assert.True(v.Reused); Assert.Single(v.Diagnostics, SectionRegionEngine.IsOverlapDiagnostic); });
+        var passes = SectionRegionEngine.OverlapPasses;
+        using var repeat = Draw(cache, changed, views, settings: new());
+        Assert.Equal(passes, SectionRegionEngine.OverlapPasses); Assert.Equal(0, executed);
+        using var coldCache = new DrawingCache { Workers = pool }; using var cold = Draw(coldCache, changed, views, settings: new());
+        for (var i = 0; i < views.Length; i++)
+        {
+            Assert.Equal(cold.Views[i].Diagnostics.Where(SectionRegionEngine.IsOverlapDiagnostic).Order(StringComparer.Ordinal), recoloured.Views[i].Diagnostics.Where(SectionRegionEngine.IsOverlapDiagnostic).Order(StringComparer.Ordinal));
+            Assert.Equal(PresentationDiagnostics(recoloured.Views[i]), PresentationDiagnostics(repeat.Views[i]));
+        }
+    });
+
+    public class OutputCapture : System.Reflection.DispatchProxy
+    {
+        internal readonly Dictionary<int, global::Grasshopper.Kernel.Data.IGH_Structure> Trees = new();
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+        {
+            Assert.Equal("SetDataTree", method!.Name);
+            Trees.Add((int)args![0]!, (global::Grasshopper.Kernel.Data.IGH_Structure)args[1]!);
+            return method.ReturnType == typeof(bool) ? true : null;
+        }
+    }
+
+    [RhinoFact] public void WithheldRegionsRefreshOverlapRemarksButNeverEnterAnyGhGeometryOutputOrBake() => host.Run(() =>
+    {
+        using var doc = RhinoDoc.CreateHeadless(null); doc.ModelUnitSystem = UnitSystem.Millimeters; doc.ModelAbsoluteTolerance = .001;
+        using var shape = Brep.CreateFromBox(new BoundingBox(new Point3d(-2, -2, -2), new Point3d(2, 2, 2)));
+        var a = doc.Objects.AddBrep(shape); shape.Transform(Transform.Translation(1, 1, 0)); var b = doc.Objects.AddBrep(shape);
+        using var foreground = Brep.CreateFromBox(new BoundingBox(new Point3d(-5, -5, 1), new Point3d(5, 5, 2)));
+        doc.Objects.AddBrep(foreground);
+        var view = Box(); view = view with { Cut = view.Cut! with { ScopeEnabled = true, Objects = [a, b] } };
+        using var scenes = new SceneCache(); using var original = BaselineTests.Capture(doc, scenes);
+        var identity = new RequestIdentity(original.Value.Revision, "overlap", "test", 1);
+        using var raw = NativeDrawing.SolveBorrowedAsync(original.Value, identity, [view], new() { MultipleThreads = false }, default, null).GetAwaiter().GetResult();
+        var drawing = raw.Views[0]; Assert.Empty(drawing.Regions); Assert.Equal(2, drawing.OverlapOnlyRegions.Count);
+        using var restored = WorkerCodec.RestoreDrawing(WorkerCodec.CaptureDrawing(drawing));
+        using var pool = Pool(); using var cache = new DrawingCache { Workers = pool };
+        using (var seed = Draw(cache, original, [view])) Assert.Empty(seed.Views[0].OverlapOnlyRegions);
+        var attributes = doc.Objects.FindId(a).Attributes.Duplicate(); attributes.ObjectColor = System.Drawing.Color.Red;
+        attributes.ColorSource = global::Rhino.DocObjects.ObjectColorSource.ColorFromObject;
+        Assert.True(doc.Objects.ModifyAttributes(a, attributes, true));
+        using var changed = BaselineTests.Capture(doc, scenes); var calls = NativeDrawing.HldCalls;
+        using var reused = Draw(cache, changed, [view]); Assert.Equal(calls, NativeDrawing.HldCalls); Assert.Equal(0, cache.LastMissCount);
+        Assert.Empty(reused.Views[0].Regions); Assert.Empty(reused.Views[0].OverlapOnlyRegions);
+        using var coldCache = new DrawingCache { Workers = pool }; using var cold = Draw(coldCache, changed, [view]);
+        Assert.Equal(cold.Views[0].Diagnostics.Where(SectionRegionEngine.IsOverlapDiagnostic), reused.Views[0].Diagnostics.Where(SectionRegionEngine.IsOverlapDiagnostic));
+        Assert.Single(reused.Views[0].Diagnostics, SectionRegionEngine.IsOverlapDiagnostic);
+        Assert.Equal(PresentationDiagnostics(cold.Views[0]), PresentationDiagnostics(reused.Views[0]));
+        Assert.Equal(PresentationInfo(cold.Views[0]), PresentationInfo(reused.Views[0]));
+
+        // Even if a raw realization reaches these consumers, private overlap geometry is never output or baked.
+        using var onlyHidden = new ViewDrawing { Frame = drawing.Frame };
+        onlyHidden.OverlapOnlyRegions.AddRange(restored.OverlapOnlyRegions); restored.OverlapOnlyRegions.Clear();
+        using var batch = new DrawingBatch(identity, [onlyHidden]);
+        Assert.True(global::Rhino.PlugIns.PlugIn.LoadPlugIn(new Guid("b45a29b1-4343-4035-989e-044e8580d9cf")));
+        var gha = System.Reflection.Assembly.LoadFrom(Path.Combine(AppContext.BaseDirectory, "M2DPlus.Grasshopper.gha"));
+        var componentType = gha.GetType("M2DPlus.Grasshopper.DrawingComponent", true)!;
+        var component = Activator.CreateInstance(componentType)!;
+        var sourcesType = componentType.GetNestedType("TreeSources", System.Reflection.BindingFlags.NonPublic)!;
+        var sources = Activator.CreateInstance(sourcesType, M2DPlus.Core.Output.GeometryInputKind.Document,
+            new Dictionary<string, M2DPlus.Core.Output.SourceGroupInfo>(), new Dictionary<string, uint>());
+        var access = System.Reflection.DispatchProxy.Create<global::Grasshopper.Kernel.IGH_DataAccess, OutputCapture>();
+        componentType.GetMethod("Emit", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.Invoke(component, [access, batch, sources]);
+        Assert.All(((OutputCapture)(object)access).Trees.Where(t => t.Key <= 6 || t.Key == 9), t => Assert.Equal(0, t.Value.DataCount));
+        using var bakedDoc = RhinoDoc.CreateHeadless(null);
+        Assert.Empty(DrawingBake.Bake(bakedDoc, Guid.NewGuid(), [new(onlyHidden, "withheld")]).Added);
+    });
+
+    [RhinoTheory]
+    [InlineData("styles")]
+    [InlineData("black")]
+    [InlineData("colour")]
+    [InlineData("none")]
+    public void ObjectRecolourSplitsAndRejoinsCompatibilityWithoutHldAndMatchesColdOverlapRemarks(string hatch) => host.Run(() =>
+    {
+        using var doc = RhinoDoc.CreateHeadless(null); doc.ModelUnitSystem = UnitSystem.Millimeters; doc.ModelAbsoluteTolerance = .001;
+        using var a = Brep.CreateFromBox(new BoundingBox(new Point3d(-2, -2, -2), new Point3d(2, 2, 2)));
+        using var b = Brep.CreateFromBox(new BoundingBox(new Point3d(-1, -1, -2), new Point3d(3, 3, 2)));
+        var id = doc.Objects.AddBrep(a); doc.Objects.AddBrep(b);
+        using var scenes = new SceneCache(); using var pool = Pool(); using var cache = new DrawingCache { Workers = pool };
+        ViewRequest[] views = [Box(0, "hidden=on", "beyond=off", "hatch=" + hatch)];
+        string visibility, fullKey, fallbackKey;
+        using (var scene = BaselineTests.Capture(doc, scenes))
+        using (var seed = Draw(cache, scene, views))
+        {
+            visibility = scene.Value.VisibilityRevision; fullKey = ViewReuseKey.Create(scene.Value, views[0], new() { MultipleThreads = false });
+            fallbackKey = ViewReuseKey.Create(scene.Value, views[0], new() { MultipleThreads = false }, includeCompatibility: false);
+            Assert.DoesNotContain(seed.Views[0].Diagnostics, SectionRegionEngine.IsOverlapDiagnostic);
+        }
+        foreach (var colour in new[] { System.Drawing.Color.Red, System.Drawing.Color.Red, System.Drawing.Color.Black, System.Drawing.Color.Blue })
+        {
+            var attributes = doc.Objects.FindId(id).Attributes.Duplicate();
+            attributes.ColorSource = global::Rhino.DocObjects.ObjectColorSource.ColorFromObject; attributes.ObjectColor = colour;
+            Assert.True(doc.Objects.ModifyAttributes(id, attributes, true));
+            using var scene = BaselineTests.Capture(doc, scenes); var calls = NativeDrawing.HldCalls;
+            Assert.Equal(visibility, scene.Value.VisibilityRevision);
+            Assert.Equal(fallbackKey, ViewReuseKey.Create(scene.Value, views[0], new() { MultipleThreads = false }, includeCompatibility: false));
+            Assert.Equal(colour == System.Drawing.Color.Black, fullKey == ViewReuseKey.Create(scene.Value, views[0], new() { MultipleThreads = false }));
+            using var reused = Draw(cache, scene, views);
+            Assert.Equal(calls, NativeDrawing.HldCalls); Assert.Equal(0, cache.LastMissCount); Assert.True(reused.Views[0].Reused);
+            Assert.Empty(reused.Views[0].OverlapOnlyRegions);
+            var passes = SectionRegionEngine.OverlapPasses;
+            using var repeated = Draw(cache, scene, views);
+            Assert.Equal(passes, SectionRegionEngine.OverlapPasses);
+            Assert.Equal(PresentationDiagnostics(reused.Views[0]), PresentationDiagnostics(repeated.Views[0]));
+            using var freshCache = new DrawingCache { Workers = pool }; using var fresh = Draw(freshCache, scene, views);
+            var remarks = reused.Views[0].Diagnostics.Where(SectionRegionEngine.IsOverlapDiagnostic).Order(StringComparer.Ordinal).ToArray();
+            Assert.Equal(fresh.Views[0].Diagnostics.Where(SectionRegionEngine.IsOverlapDiagnostic).Order(StringComparer.Ordinal), remarks);
+            Assert.Equal(colour == System.Drawing.Color.Black ? 0 : 1, remarks.Length);
+            Equal(fresh, reused);
+        }
+    });
+
     [RhinoFact] public void LatestLargeSetAndMoreThan32ViewsNeverRerunHldForPresentation() => host.Run(() =>
     {
         using var doc = Model(); using var scenes = new SceneCache(); using var scene = BaselineTests.Capture(doc, scenes);
@@ -76,7 +260,7 @@ public sealed class PerViewReuseTests(RhinoHost host)
         Assert.False(resolved.HasErrors);
         return view with { Settings = resolved.Views[0] };
     }
-    private static ViewRequest Box(double x = 0) => Resolve(new Box(new Plane(new Point3d(x, 0, 0), Vector3d.ZAxis), new Interval(-10, 10), new Interval(-10, 10), new Interval(-10, 0)));
+    private static ViewRequest Box(double x = 0, params string[] settings) => Resolve(new Box(new Plane(new Point3d(x, 0, 0), Vector3d.ZAxis), new Interval(-10, 10), new Interval(-10, 10), new Interval(-10, 0)), settings);
     private static DrawingBatch Draw(DrawingCache cache, LeaseEntry<PreparedScene>.Lease scene, ViewRequest[] views, long generation = 1,
         NativeSettings? settings = null, CancellationToken token = default) => cache.SolveAsync(scene.Share(),
             new(scene.Value.Revision, "views", "settings", generation), views, settings ?? new() { MultipleThreads = false }, [], token).GetAwaiter().GetResult();

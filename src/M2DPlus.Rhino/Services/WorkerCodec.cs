@@ -9,10 +9,10 @@ using Rhino.Geometry;
 
 namespace M2DPlus.Rhino.Services;
 
-/// <summary>Schema 4 result transport; scene metadata includes units/angle for pipes admission. Exact assembly fingerprints identify the engine.</summary>
+/// <summary>Schema 5 result transport includes withheld section geometry for overlap refresh. Exact assembly fingerprints identify the engine.</summary>
 internal static class WorkerCodec
 {
-    internal const int Schema = 4;
+    internal const int Schema = 5;
     internal static JsonSerializerOptions Json { get; } = Options();
     private static JsonSerializerOptions Options()
     {
@@ -95,17 +95,18 @@ internal static class WorkerCodec
         M2DPlus.Core.Sections.SectionStatus Status, double Area, string? Uncertainty, int[] Path, int SourceItem, SourceSection Source);
     
     internal sealed record Values(DrawingReuse Reuse, bool Reused, string Realization, string Name, EffectiveSettings? Settings, string? Error, Rectangle3d Frame, QualityReport Report, int HiddenPoints, int DuplicateSegments, int ProjectingSegments, int EmptyNativeSlots, int ZeroLengthNativeSegments, int ToleranceDroppedPieces, int SubToleranceSourceEdges, int SubToleranceBoundsGaps, int UncertainSectionComponents, double Seconds, double MinVisible, int IgnoredObjects, int IgnoredPieces, int RoutingInvalid, bool RoutingQuarantine, int NativeEdges, int NativeCalls, int FastNativeSources, int CurvedCandidateEdges, int NativeFragments, bool MultipleThreads, double Tolerance, bool RasterRan, double RasterPixel, int RasterTriangles, int RasterCandidates, long RasterEstimatedBytes);
-    internal sealed record Drawing(Values Values, string[] Diagnostics, Dictionary<string,double> Phases, Piece[] Pieces, Region[] Regions, int Schema, WorkerFingerprint Fingerprint);
+    internal sealed record Drawing(Values Values, string[] Diagnostics, Dictionary<string,double> Phases, Piece[] Pieces, Region[] Regions, Region[] OverlapOnlyRegions, int Schema, WorkerFingerprint Fingerprint);
     internal static byte[] CaptureDrawing(ViewDrawing drawing, bool stable = false)
     {
         var values = new Values(drawing.Reuse, drawing.Reused, drawing.Realization, drawing.Name, drawing.Settings, drawing.Error, drawing.Frame, drawing.Report, drawing.HiddenPoints, drawing.DuplicateSegments, drawing.ProjectingSegments, drawing.EmptyNativeSlots, drawing.ZeroLengthNativeSegments, drawing.ToleranceDroppedPieces, drawing.SubToleranceSourceEdges, drawing.SubToleranceBoundsGaps, drawing.UncertainSectionComponents, stable ? 0 : drawing.Seconds, drawing.MinVisible, drawing.IgnoredObjects, drawing.IgnoredPieces, drawing.RoutingInvalid, drawing.RoutingQuarantine, drawing.NativeEdges, drawing.NativeCalls, drawing.FastNativeSources, drawing.CurvedCandidateEdges, drawing.NativeFragments, drawing.MultipleThreads, drawing.Tolerance, drawing.RasterRan, drawing.RasterPixel, drawing.RasterTriangles, drawing.RasterCandidates, drawing.RasterEstimatedBytes);
         return Encode(new Drawing(values, stable ? [] : drawing.Diagnostics.ToArray(), stable ? new() : new(drawing.Phases.Seconds),
             drawing.Items.Select(p => { using var g=p.CopyGeometry(); return new Piece(Archive(g),p.DepthGeometry is {} d?Archive(d):null,
                 p.SourceIdentity,p.SourcePath,p.SourceItem,p.Source,p.Class,p.SolvedClass,p.Profile,p.FarCandidate,p.Depths,p.Intensity); }).ToArray(),
-            drawing.Regions.Select(r=>new Region(r.Region.Id,r.Region.Loops.Select(l=>new Loop(Archive(l.Curve),l.IsHole,
-                l.Edges.Select(e=>new Edge(Archive(e.Curve),e.Origin)).ToArray())).ToArray(),r.Region.Hatch is {} h?Archive(h):null,
-                r.Region.SourceIds.ToArray(),r.Region.Style,r.Region.Status,r.Region.Area,r.Region.Uncertainty,r.SourcePath,r.SourceItem,r.Source)).ToArray(),Schema,Fingerprint()));
+            CaptureRegions(drawing.Regions), CaptureRegions(drawing.OverlapOnlyRegions),Schema,Fingerprint()));
     }
+    private static Region[] CaptureRegions(IEnumerable<DrawingRegion> regions) => regions.Select(r=>new Region(r.Region.Id,r.Region.Loops.Select(l=>new Loop(Archive(l.Curve),l.IsHole,
+                l.Edges.Select(e=>new Edge(Archive(e.Curve),e.Origin)).ToArray())).ToArray(),r.Region.Hatch is {} h?Archive(h):null,
+                r.Region.SourceIds.ToArray(),r.Region.Style,r.Region.Status,r.Region.Area,r.Region.Uncertainty,r.SourcePath,r.SourceItem,r.Source)).ToArray();
     internal static ViewDrawing RestoreDrawing(byte[] bytes)
     {
         var dto=Decode<Drawing>(bytes);
@@ -124,7 +125,7 @@ internal static class WorkerCodec
                         {Profile=p.Profile,FarCandidate=p.FarCandidate,Depths=p.Depths,Intensity=p.Intensity}); }
                 catch {g.Dispose();depth?.Dispose();throw;}
             }
-            foreach(var r in dto.Regions)
+            foreach(var (r, target) in dto.Regions.Select(r => (r, drawing.Regions)).Concat(dto.OverlapOnlyRegions.Select(r => (r, drawing.OverlapOnlyRegions))))
             {
                 var loops=new List<SectionLoop>();Hatch? hatch=null;
                 try
@@ -136,7 +137,7 @@ internal static class WorkerCodec
                         catch {curve.Dispose();foreach(var e in edges)e.Dispose();throw;}
                     }
                     hatch=r.Hatch is {} h?(Hatch)Restore(h):null;
-                    drawing.Regions.Add(new(new(r.Id,loops,hatch,r.Sources,r.Style,r.Status,r.Area,r.Uncertainty),r.Path){SourceItem=r.SourceItem,Source=r.Source});
+                    target.Add(new(new(r.Id,loops,hatch,r.Sources,r.Style,r.Status,r.Area,r.Uncertainty),r.Path){SourceItem=r.SourceItem,Source=r.Source});
                 }
                 catch {foreach(var l in loops)l.Dispose();hatch?.Dispose();throw;}
             }

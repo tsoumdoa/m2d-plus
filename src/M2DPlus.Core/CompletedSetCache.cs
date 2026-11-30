@@ -29,12 +29,13 @@ public sealed class CompletedSetBudget<T> where T : class, IDisposable
     internal sealed class Entry
     {
         internal readonly string Key;
+        internal readonly string? FallbackKey;
         internal readonly long Bytes;
         internal readonly Value Tracked;
         internal readonly LeaseEntry<Value> Owner;
         internal bool Retained, Retired;
-        internal Entry(CompletedSetBudget<T> budget, string key, T data, long bytes)
-        { Key = key; Bytes = bytes; Tracked = new(budget, data, bytes); Owner = new(Tracked); }
+        internal Entry(CompletedSetBudget<T> budget, string key, string? fallbackKey, T data, long bytes)
+        { Key = key; FallbackKey = fallbackKey; Bytes = bytes; Tracked = new(budget, data, bytes); Owner = new(Tracked); }
     }
     internal void Retire(Entry entry, List<IDisposable> releases)
     {
@@ -68,6 +69,7 @@ public sealed class CompletedSetCache<T>(CompletedSetBudget<T> budget) : IDispos
 {
     private readonly CompletedSetBudget<T> _budget = budget ?? throw new ArgumentNullException(nameof(budget));
     private Dictionary<string, CompletedSetBudget<T>.Entry> _previous = new(StringComparer.Ordinal);
+    private Dictionary<string, object> _presentation = new(StringComparer.Ordinal);
     private long _epoch;
     private bool _disposed;
     public long Epoch { get { lock (_budget.Sync) return _epoch; } }
@@ -76,6 +78,7 @@ public sealed class CompletedSetCache<T>(CompletedSetBudget<T> budget) : IDispos
         _epoch++;
         foreach (var entry in _previous.Values) _budget.Retire(entry, releases);
         _previous.Clear();
+        _presentation.Clear();
     }
     public void Clear()
     {
@@ -89,17 +92,25 @@ public sealed class CompletedSetCache<T>(CompletedSetBudget<T> budget) : IDispos
         lock (_budget.Sync) { _disposed = true; RetirePrevious(releases); }
         CompletedSetBudget<T>.Release(releases);
     }
-    public Transaction Begin(IReadOnlyList<string> keys, long epoch)
+    /// <summary>Fallback keys may borrow the same previous owner under a new full key. The caller must refresh
+    /// full-key-dependent presentation. Immutable presentation state is retained beside the current full key.</summary>
+    public Transaction Begin(IReadOnlyList<string> keys, long epoch, IReadOnlyList<string>? fallbackKeys = null)
     {
-        var transaction = new Transaction(this, keys.ToArray(), epoch);
+        if (fallbackKeys is not null && fallbackKeys.Count != keys.Count) throw new ArgumentException("Fallback keys must align with slots.", nameof(fallbackKeys));
+        var transaction = new Transaction(this, keys.ToArray(), epoch, fallbackKeys?.ToArray());
         try
         {
             lock (_budget.Sync)
             {
                 ObjectDisposedException.ThrowIf(_disposed, this);
+                var fallbacks = fallbackKeys is null ? null : _previous.Values.Where(e => !e.Retired && e.FallbackKey is not null)
+                    .GroupBy(e => e.FallbackKey!, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
                 for (var i = 0; i < keys.Count; i++)
-                    if (_epoch == epoch && _previous.TryGetValue(keys[i], out var entry) && !entry.Retired)
-                        transaction.Borrow(i, entry);
+                    if (_epoch == epoch)
+                    {
+                        if (_previous.TryGetValue(keys[i], out var entry) && !entry.Retired) transaction.Borrow(i, entry);
+                        else if (fallbackKeys is not null && fallbacks!.TryGetValue(fallbackKeys[i], out entry)) transaction.Borrow(i, entry);
+                    }
             }
             return transaction;
         }
@@ -109,16 +120,30 @@ public sealed class CompletedSetCache<T>(CompletedSetBudget<T> budget) : IDispos
     {
         private readonly CompletedSetCache<T> _cache;
         private readonly string[] _keys;
+        private readonly string[]? _fallbackKeys;
         private readonly long _epoch;
         private readonly CompletedSetBudget<T>.Entry?[] _entries;
         private readonly LeaseEntry<CompletedSetBudget<T>.Value>.Lease?[] _leases;
         private readonly bool[] _hits;
+        private readonly object?[] _presentation;
         private bool _disposed;
-        internal Transaction(CompletedSetCache<T> cache, string[] keys, long epoch)
-        { _cache = cache; _keys = keys; _epoch = epoch; _entries = new CompletedSetBudget<T>.Entry?[keys.Length]; _leases = new LeaseEntry<CompletedSetBudget<T>.Value>.Lease?[keys.Length]; _hits = new bool[keys.Length]; }
+        internal Transaction(CompletedSetCache<T> cache, string[] keys, long epoch, string[]? fallbackKeys)
+        { _cache = cache; _keys = keys; _fallbackKeys = fallbackKeys; _epoch = epoch; _entries = new CompletedSetBudget<T>.Entry?[keys.Length]; _leases = new LeaseEntry<CompletedSetBudget<T>.Value>.Lease?[keys.Length]; _hits = new bool[keys.Length]; _presentation = new object?[keys.Length]; }
         internal void Borrow(int slot, CompletedSetBudget<T>.Entry entry)
-        { _leases[slot] = entry.Owner.Acquire(); _entries[slot] = entry; _hits[slot] = true; }
+        {
+            _leases[slot] = entry.Owner.Acquire(); _entries[slot] = entry; _hits[slot] = true;
+            if (_cache._previous.TryGetValue(_keys[slot], out var exact) && ReferenceEquals(exact, entry))
+                _presentation[slot] = _cache._presentation.GetValueOrDefault(_keys[slot]);
+        }
         public bool IsHit(int slot) => _hits[slot];
+        /// <summary>The retained realization was made under a different full key, even after a fallback was committed.</summary>
+        public bool IsFallbackHit(int slot) => _hits[slot] && _entries[slot]!.Key != _keys[slot];
+        public object? PresentationState(int slot) => _presentation[slot];
+        public void SetPresentationState(int slot, object state)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _presentation[slot] = state ?? throw new ArgumentNullException(nameof(state));
+        }
         public T this[int slot] => _leases[slot]?.Value.Data ?? throw new InvalidOperationException("Missing drawing slot.");
         /// <summary>Atomic ownership transfer for all misses. The caller owns every value if staging fails.</summary>
         public void Adopt(IReadOnlyList<int> slots, IReadOnlyList<T> values, IReadOnlyList<long> bytes)
@@ -132,7 +157,7 @@ public sealed class CompletedSetCache<T>(CompletedSetBudget<T> budget) : IDispos
             try
             {
                 for (var i = 0; i < slots.Count; i++)
-                { staged[i] = new(_cache._budget, _keys[slots[i]], values[i], bytes[i]); leases[i] = staged[i]!.Owner.Acquire(); }
+                { staged[i] = new(_cache._budget, _keys[slots[i]], _fallbackKeys?[slots[i]], values[i], bytes[i]); leases[i] = staged[i]!.Owner.Acquire(); }
             }
             catch
             {
@@ -155,15 +180,18 @@ public sealed class CompletedSetCache<T>(CompletedSetBudget<T> budget) : IDispos
                 if (_cache._disposed || _cache._epoch != _epoch) return false;
                 if (_entries.Any(e => e is null)) throw new InvalidOperationException("Incomplete drawing set.");
                 var next = new Dictionary<string, CompletedSetBudget<T>.Entry>(StringComparer.Ordinal);
+                var presentation = new Dictionary<string, object>(StringComparer.Ordinal);
                 foreach (var slot in Enumerable.Range(0, _entries.Length))
                 {
                     var entry = _entries[slot]!;
-                    if (!entry.Retired && reusable(this[slot])) next.TryAdd(entry.Key, entry);
+                    if (!entry.Retired && reusable(this[slot]) && next.TryAdd(_keys[slot], entry) && _presentation[slot] is { } state)
+                        presentation.Add(_keys[slot], state);
                 }
                 foreach (var old in _cache._previous.Values)
                     if (!next.Values.Contains(old)) _cache._budget.Retire(old, releases);
                 foreach (var entry in next.Values) _cache._budget.Retain(entry);
                 _cache._previous = next;
+                _cache._presentation = presentation;
             }
             CompletedSetBudget<T>.Release(releases);
             return true;

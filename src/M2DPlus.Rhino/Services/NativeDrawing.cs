@@ -83,6 +83,9 @@ public sealed class ViewDrawing : IDisposable
     public QualityReport Report { get; internal set; } = new("Native HLD", 0, 0, new Dictionary<string, int>(), Array.Empty<string>(), false);
     public IReadOnlyList<string> Diagnostics => _diagnostics.AsReadOnly();
     public List<DrawingRegion> Regions { get; } = new();
+    // Certified regions withheld from output by foreground occluders. Owned only by the raw realization;
+    // retained so a compatibility-only restyle can refresh every raw overlap remark.
+    internal List<DrawingRegion> OverlapOnlyRegions { get; } = new();
     internal readonly List<string> _diagnostics = new();
     public int HiddenPoints { get; internal set; }
     public int DuplicateSegments { get; internal set; }
@@ -134,7 +137,7 @@ public sealed class ViewDrawing : IDisposable
     internal bool RoutingQuarantine;
     internal bool MultipleThreads = true;
     internal double Tolerance;
-    public void Dispose() { foreach (var item in Pieces) item.Dispose(); Pieces.Clear(); foreach (var region in Regions) region.Region.Dispose(); Regions.Clear(); }
+    public void Dispose() { foreach (var item in Pieces) item.Dispose(); Pieces.Clear(); foreach (var region in Regions.Concat(OverlapOnlyRegions)) region.Region.Dispose(); Regions.Clear(); OverlapOnlyRegions.Clear(); }
 }
 public sealed class DrawingBatch : IDisposable
 {

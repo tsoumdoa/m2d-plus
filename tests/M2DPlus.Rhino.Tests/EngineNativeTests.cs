@@ -48,6 +48,7 @@ public sealed class EngineNativeTests(RhinoHost host)
         using var changed=Solve("hidden=off"); Assert.Equal(before+1,NativeDrawing.HldCalls);
         Assert.NotEqual(WorkerCodec.TimingKey(View(),new(),fingerprint),WorkerCodec.TimingKey(View("hidden=off"),new(),fingerprint));
         Assert.False(fingerprint.Accepts(fingerprint with{Schema=3}));
+        Assert.False(fingerprint.Accepts(fingerprint with{Schema=4}));
     });
     [RhinoFact] public void ViewBoxDefaultsOmitLegacyKeysButAuthoredTextIsRead() => host.Run(() =>
     {

@@ -111,8 +111,16 @@ are not hashed; only the outcome/message is.
 The approved fallback for raw overlap remarks encodes the incompatible-source-pair
 set as canonical compatibility classes (representative source IDs), rather than
 materialising quadratic pairs or rerunning geometric overlap tests in Restyle.
-Valid pattern A→B and colour/width edits preserving compatibility make zero HLD
-calls. A compatibility-class change can conservatively miss; an invalid→valid
+Valid pattern A→B and colour/width edits make zero HLD calls when admission is
+unchanged. A compatibility-class change misses the full key but borrows the same
+previous raw owner through a fallback key omitting only compatibility classes.
+Admission outcomes and viewport-background remarks remain in that fallback key.
+The existing restyle refreshes overlap remarks when the raw realization's
+compatibility classes differ. A successful refresh retains its immutable remark
+array beside that full key and the same raw owner's lease in the latest completed
+set. Later exact hits use those remarks without an overlap pass. Clear, cancelled
+or failed presentation cannot publish new remark state; only the latest set's
+full keys retain it. Returning to the original classes uses the raw remarks. An invalid→valid
 admission repair must miss to restore withheld clips. No full style snapshot,
 pattern name/definition identity, colour or weight value enters the key. The
 whole-scene revision remains conservative: a changed pre-capture survivor
@@ -121,7 +129,7 @@ invalidates every sibling. Per-source/subset independence is not claimed.
 ### Explicit outcomes and routes
 
 `ViewDrawing.Reuse` is an explicit `DrawingReuse` outcome (default non-reusable),
-carried losslessly with `Reused` and `Realization` through the schema-4 worker
+carried losslessly with `Reused` and `Realization` through the schema-5 worker
 codec; exact assembly fingerprints prevent older engines sharing this wire state.
 Successful solves and deterministic source/view refusals are explicitly reusable;
 Unset alone does not prohibit reuse. Native execution/conversion/intersection
@@ -129,6 +137,25 @@ failures, projection quarantine, worker failure and transient Raster/Pipes fallb
 are non-reusable at their origin. A scoped, thread-safe `ReuseScope` propagates
 swallowed section failures; scene-local verdict values carry/replay their outcome.
 Transient/faulted Lazy verdicts are evicted so a retry can recover.
+
+Schema 5 also transports private overlap-only regions withheld by excluded
+foreground occluders or refused during reusable post-overlap boundary/hatch construction.
+They keep the complete raw overlap context available to
+restyle, are included in retained-memory accounting, and are never copied to a
+presented drawing, GH geometry output or Bake. Overlap refresh uses raw Styles
+compatibility even when the current hatch override is black/colour/none, matching
+a fresh raw solve. Published regions alone choose the local presentation origin;
+a hidden-region copy/precision failure reports incomplete overlap refresh without
+refusing published output, and that failed refresh is not retained. Exact hits
+with successful remark state do no additional overlap geometry work.
+
+Overlap remarks match a fresh solve as a **multiset**, including multiplicity,
+not in placement or iteration order: a refreshed pass visits published faces then
+private context, while a cold pass visits source candidates before publication.
+Comparisons sort the remarks explicitly. Info also differs in its documented
+execution/reuse provenance and timing; all remaining diagnostics and Info content
+must agree after this normalization. No extra Style lines are emitted for private
+context.
 `SectionIntersectionGateException` is transient: typed verdict eviction subsumes
 the gate fix's eviction without changing its ownership/recovery semantics.
 

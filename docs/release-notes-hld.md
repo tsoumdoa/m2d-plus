@@ -14,7 +14,7 @@ source attribution and Ignored results. Cached realizations remain stable until 
 Native visibility is not certified; valid Unset points are suppressed with per-source
 diagnostics. Detected unsafe curve extraction and section failures remain Unresolved.
 
-Worker schema 4 requires matching inputs/settings/runtime/Rhino/assembly fingerprints.
+Worker schema 5 requires matching inputs/settings/runtime/Rhino/assembly fingerprints.
 One result's transport is lossless; independent threaded solves need not be byte-identical.
 Older drawing blobs are rejected before restoring native geometry. The prior exact engine
 is archived at `archive/exact-engine`, main `0cfc171` (beta.8).

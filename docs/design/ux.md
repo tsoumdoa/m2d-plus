@@ -899,8 +899,9 @@ Owner request, 2026-11-15: the drawing re-ran whenever object visibility changed
 document change is now classified against **what the current drawing read** (the scope: drawn objects and block parts,
 their layers, block definitions, the view objects and layer-name items) by one policy (`RerunPolicy`, Core). A re-run re-reads
 the scene on the UI thread; visibility is solved again only when its content changed, so colour, name, section-style,
-`tree` changes reuse the cached solve and make no HLD call. Cut views also preserve style admission and incompatible-source-pair
-state; only changes to those states can invalidate raw clips/overlap remarks (see [cross-edit reuse §3A](cross-edit-reuse.md#3a--per-view-results-implemented)). Hidden invalidates projection; its hidden
+`tree` changes reuse the cached solve and make no HLD call. Cut views preserve style admission;
+compatibility-class changes borrow the cached visibility and refresh overlap remarks during restyle
+(see [cross-edit reuse §3A](cross-edit-reuse.md#3a--per-view-results-implemented)). Hidden invalidates projection; its hidden
 generation flag changes and visibility is recomputed.
 
 | Change in Rhino | Geometry given (GH geometry, referenced objects, ids, layer names) | Document mode (Geometry empty) |
@@ -912,7 +913,7 @@ generation flag changes and visibility is recomputed.
 | Viewport camera, zoom, display mode, view changes | no (they raise no document change) | no |
 | Object locked / unlocked, selected, other user text, display-mode override | no | no |
 | Object moved to another layer (onto or off a layer-name layer included) | **re-run** | **re-run** |
-| Drawn object's or its layer's colour, print colour / width | **re-run**, no HLD call (preview colours, hatch fill, bake); cut admission/compatibility state must remain unchanged | same |
+| Drawn object's or its layer's colour, print colour / width | **re-run**, no HLD call (preview colours, hatch fill, bake); cut admission must remain unchanged | same |
 | Section style (object or layer), render material (glass) | **re-run** (restyle / glass) | **re-run** |
 | Drawn object's name (Key labels) | **re-run**, no HLD call | **re-run**, no HLD call |
 | An object that is not drawn (another object, an M2D+ bake, a view box's colour or visibility) | no | no, unless it is now visible and drawable: **re-run** |
@@ -1551,7 +1552,7 @@ new in revision 3** and follow from the two decisions.
 13. **Unit-aware defaults:** max(0.1 mm, document absolute tolerance) for drawing and sections, the document angle tolerance, and metre defaults (3 m beyond) converted to document units. Explicit `document` / `auto` tolerance uses the live document value.
 14. **Settings-independent caching:** depth cueing, line weights (`scale`, `weights`), fill colours and the `hatch` override are
     styling only and must not invalidate the drawing cache. Neither does `min visible` (§3.9).
-    Cut keys include the style admission outcome and incompatible-source-pair state, not full style or pattern identity. Invalid→valid repairs rebuild withheld clips; valid→valid edits preserving compatibility reuse visibility.
+    Cut keys include the style admission outcome and incompatible-source-pair state, not full style or pattern identity. Invalid→valid repairs rebuild withheld clips; compatibility changes reuse raw visibility through a narrower key and refresh overlap remarks during restyle.
     Visibility keys: `depth`, `farclip`, `crop`, `hidden`, `tangents`, `seams`, `glass`, `tolerance`,
     `cutonly`, `visibility` (only when `pipes` or `raster`, so HLD keys are unchanged), scene/view/scope and policy/fingerprints. Cut-only omits hidden, tangents and seams; glass remains keyed for excluded foreground region admission.
     Tolerance keys the effective distance in document units: `document` / `auto` and unset share a visibility key only when their effective distances match;

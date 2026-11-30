@@ -71,7 +71,7 @@ empty-slot extraction and bounded genuine Unset regressions. See
 [M2 wiring notes](../../docs/design/m2-wiring.md) for the measured Unset classes,
 extracted fixture provenance, conservative supported domain and render commands.
 
-HLD-only acceptance (schema 4): exclude the 305-object and 5k-box smokes and the full
+HLD-only acceptance (schema 5): exclude the 305-object and 5k-box smokes and the full
 small-feature scoring sweep for short iteration runs. The small fixtures, section
 regions/wiring, HLD section workers, glass/depth/scope, lifecycle, codec and GH/Bake
 suites run on .NET 8 and .NET 10. Up to three owned headless Rhino processes may

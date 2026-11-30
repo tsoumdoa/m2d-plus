@@ -38,7 +38,9 @@ public sealed class DrawingCache : IDisposable
             try
             {
                 var keys = views.Select(v => ViewReuseKey.Create(scene.Value, v, settings)).ToArray();
-                using var raw = _cache.Begin(keys, epoch);
+                // Compatibility affects overlap remarks, never physical clips or HLD registration.
+                var fallbackKeys = views.Select(v => ViewReuseKey.Create(scene.Value, v, settings, includeCompatibility: false)).ToArray();
+                using var raw = _cache.Begin(keys, epoch, fallbackKeys);
                 var misses = Enumerable.Range(0, views.Count).Where(i => !raw.IsHit(i)).ToArray();
                 LastMissCount = misses.Length;
                 if (misses.Length != 0)
@@ -60,9 +62,14 @@ public sealed class DrawingCache : IDisposable
                 DrawingBatch? presented = null;
                 try
                 {
+                    var overlapRemarks = Enumerable.Range(0, views.Count).Select(i => raw.PresentationState(i) as string[]).ToArray();
                     presented = DrawingPresentation.ApplySnapshot(values, identity, views, targets, scene.Value.SourceMetadata, sources,
-                        Enumerable.Range(0, views.Count).Select(raw.IsHit).ToArray());
+                        Enumerable.Range(0, views.Count).Select(raw.IsHit).ToArray(),
+                        Enumerable.Range(0, views.Count).Select(i => raw.IsFallbackHit(i) && overlapRemarks[i] is null).ToArray(), overlapRemarks);
                     token.ThrowIfCancellationRequested();
+                    for (var i = 0; i < views.Count; i++)
+                        if (raw.IsFallbackHit(i) && presented.Views[i].Reuse == DrawingReuse.Reusable)
+                            raw.SetPresentationState(i, presented.Views[i].Diagnostics.Where(SectionRegionEngine.IsOverlapDiagnostic).ToArray());
                     raw.Commit(v => v.Reuse == DrawingReuse.Reusable, token);
                     return presented;
                 }
@@ -74,7 +81,7 @@ public sealed class DrawingCache : IDisposable
 }
 public static class DrawingPresentation
 {
-    private static bool ExecutionDiagnostic(string text) => new[] { "Worker", "Admission:", "Compute:", "Raster threading:", "Section work:", "In-process", "Route:" }.Any(p => text.StartsWith(p, StringComparison.Ordinal));
+    internal static bool ExecutionDiagnostic(string text) => new[] { "Worker", "Admission:", "Compute:", "Raster threading:", "Section work:", "In-process", "Route:" }.Any(p => text.StartsWith(p, StringComparison.Ordinal));
     public static Plane3 Plain(Plane p) => new(new(p.OriginX, p.OriginY, p.OriginZ),
         new(p.XAxis.X, p.XAxis.Y, p.XAxis.Z), new(p.YAxis.X, p.YAxis.Y, p.YAxis.Z));
     public static Plane RhinoPlane(Plane3 p) => new(new Point3d(p.Origin.X, p.Origin.Y, p.Origin.Z),
@@ -88,7 +95,8 @@ public static class DrawingPresentation
         => ApplySnapshot(raw.Views, identity, views, targets, metadata, sources);
 
     internal static DrawingBatch ApplySnapshot(IReadOnlyList<ViewDrawing> raw, RequestIdentity identity, IReadOnlyList<ViewRequest> views, IReadOnlyList<Plane> targets,
-        IReadOnlyDictionary<string, SourceSection>? metadata, IReadOnlyList<Plane>? sources = null, IReadOnlyList<bool>? reused = null)
+        IReadOnlyDictionary<string, SourceSection>? metadata, IReadOnlyList<Plane>? sources = null, IReadOnlyList<bool>? reused = null,
+        IReadOnlyList<bool>? refreshOverlaps = null, IReadOnlyList<string[]?>? overlapRemarks = null)
     {
         var placements = raw.Select((v, i) =>
         {
@@ -110,6 +118,8 @@ public static class DrawingPresentation
                 var original = raw[i]; var settings = views[i].Settings;
                 var target = plan.Views[i]; var transform = Transform.PlaneToPlane(RhinoPlane(target.Transform.Source), RhinoPlane(target.Transform.Target));
                 var reusedView = reused?[i] == true;
+                var refreshOverlap = refreshOverlaps?[i] == true;
+                var retainedRemarks = overlapRemarks?[i];
                 var result = new ViewDrawing { Name = views[i].Name, Error = original.Error, Frame = original.Frame, Reuse = original.Reuse, Reused = reusedView, Realization = original.Realization,
                     RasterRan = original.RasterRan, RasterPixel = original.RasterPixel, RasterTriangles = original.RasterTriangles,
                     RasterCandidates = original.RasterCandidates, RasterEstimatedBytes = original.RasterEstimatedBytes,
@@ -124,7 +134,9 @@ public static class DrawingPresentation
                     UncertainSectionComponents = original.UncertainSectionComponents };
                 if (!reusedView) result.Phases.Include(original.Phases);
                 using var phase = result.Phases.Start("Beyond/fade splitting");
-                results.Add(result); result._diagnostics.AddRange(original.Diagnostics.Where(d => (metadata is null || !d.StartsWith("Style ", StringComparison.Ordinal)) && (!reusedView || !ExecutionDiagnostic(d))));
+                results.Add(result); result._diagnostics.AddRange(original.Diagnostics.Where(d => (metadata is null || !d.StartsWith("Style ", StringComparison.Ordinal)) &&
+                    (!reusedView || !ExecutionDiagnostic(d)) && (!(refreshOverlap || retainedRemarks is not null) || !SectionRegionEngine.IsOverlapDiagnostic(d))));
+                if (retainedRemarks is not null) result._diagnostics.AddRange(retainedRemarks);
                 if (reusedView) result._diagnostics.Add($"Reused visibility from the previous completed set ({original.Realization}); engine counters describe the retained realization. Current work is presentation only.");
                 var frame = original.Frame; frame.Transform(transform); result.Frame = frame;
                 if (settings is not null) result._diagnostics.Add(settings.Describe());
@@ -225,19 +237,23 @@ public static class DrawingPresentation
                     result.IgnoredObjects = ignored.Count;
                 }
                 phase.Next("section restyle and output");
-                var freshRegions = original.Regions.Select(r =>
+                SectionRegion Restyled(DrawingRegion r, bool diagnose)
                 {
                     if (metadata is null) return r.Region;
                     var source = metadata.GetValueOrDefault(r.Region.SourceIds[0]) ?? r.Source;
                     var style = source.FromSectioner && views[i].Cut?.SectionerStyle is { HasStyle: true } sectioner ?
                         sectioner with { ObjectColour = source.Style.ObjectColour, ObjectPrintColour = source.Style.ObjectPrintColour } : source.Style;
-                    result._diagnostics.Add($"Style {r.Region.SourceIds[0]}: {source.Rule}; source={style.ObjectColour:x8}");
+                    if (diagnose) result._diagnostics.Add($"Style {r.Region.SourceIds[0]}: {source.Rule}; source={style.ObjectColour:x8}");
                     return r.Region with { Style = style };
-                }).ToArray();
+                }
+                var freshRegions = original.Regions.Select(r => Restyled(r, true)).ToArray();
+                var overlapOnly = refreshOverlap ? original.OverlapOnlyRegions.Select(r => Restyled(r, false)).ToArray() : null;
                 using var styledRegions = SectionRegionEngine.Restyle(freshRegions,
                     new SectionRequest(original.Frame.Plane, settings?.Tolerance ?? original.Tolerance, .001, Crop: views[i].Cut?.Crop,
-                        Cuts: settings?.Cuts ?? M2DPlus.Core.Sections.CutMode.Separate, Hatch: settings?.Hatch ?? M2DPlus.Core.Sections.HatchMode.Styles));
-                result._diagnostics.AddRange(styledRegions.Diagnostics.Select(d => d.Message));
+                        Cuts: settings?.Cuts ?? M2DPlus.Core.Sections.CutMode.Separate, Hatch: settings?.Hatch ?? M2DPlus.Core.Sections.HatchMode.Styles),
+                    reportOverlaps: refreshOverlap, overlapOnly: overlapOnly);
+                result._diagnostics.AddRange(styledRegions.Diagnostics.Select(d => SectionRegionEngine.IsOverlapDiagnostic(d.Message) ?
+                    $"{d.SourceId}: {d.Status}: {d.Message}" : d.Message));
                 foreach (var region in styledRegions.Regions)
                 {
                     var entry = original.Regions.Where(r => r.Region.SourceIds.Any(region.SourceIds.Contains))
