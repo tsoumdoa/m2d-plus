@@ -45,7 +45,7 @@ internal static class SectionDrawing
         var failedClipFootprints = new List<BoundingBox>();
         SectionResult? preparedSections = null;
         var result = new ViewDrawing { Reuse = DrawingReuse.Reusable, Name = view.Name, Settings = view.Settings, Tolerance = view.Settings?.Tolerance ?? scene.Tolerance, MultipleThreads = settings.MultipleThreads,
-            Frame = resolvedFrame ?? DrawingFrames.Resolve(view, sources, scene.Bounds, view.Settings?.Tolerance ?? scene.Tolerance) };
+            Frame = resolvedFrame ?? DrawingFrames.Resolve(view, scene.FrameBounds, scene.Bounds, view.Settings?.Tolerance ?? scene.Tolerance) };
         var cut = view.Cut!; var tol = view.Settings?.Tolerance ?? scene.Tolerance;
         var request = new SectionRequest(cut.Plane, tol, .001, cut.Crop, CutMode.Separate, HatchMode.Styles);
         var autoDepth = scene.Bounds.IsValid ? Math.Max(0, -scene.Bounds.GetCorners().Min(cut.Plane.DistanceTo)) + tol * 10 : tol * 10;
