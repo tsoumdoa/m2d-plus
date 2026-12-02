@@ -80,7 +80,12 @@ public static class ViewBoxFill
 }
 
 /// <summary>An axis-aligned box in model coordinates.</summary>
-public readonly record struct Bounds3(Vector3 Min, Vector3 Max);
+public readonly record struct Bounds3(Vector3 Min, Vector3 Max)
+{
+    /// <summary>The projected half-extent of an axis-aligned box along an axis.</summary>
+    internal static double ProjectedRadius(Vector3 half, Vector3 axis) =>
+        Math.Abs(half.X * axis.X) + Math.Abs(half.Y * axis.Y) + Math.Abs(half.Z * axis.Z);
+}
 
 /// <summary>A view box's front face: the rectangle [0, Width] × [0, Height] in <paramref name="Plane"/>, whose origin
 /// is the lower-left corner and whose Z points at the viewer (the view looks along −Z).</summary>
@@ -122,12 +127,11 @@ public static class CutHint
         var centre = (box.Min + box.Max) * .5;
         var half = (box.Max - box.Min) * .5;
         var local = centre - plane.Origin;
-        static double Reach(Vector3 half, Vector3 axis) => Math.Abs(half.X * axis.X) + Math.Abs(half.Y * axis.Y) + Math.Abs(half.Z * axis.Z);
-        var w = local.Dot(plane.Z); var rw = Reach(half, plane.Z);
+        var w = local.Dot(plane.Z); var rw = Bounds3.ProjectedRadius(half, plane.Z);
         if (!(w - rw < -tolerance && w + rw > tolerance)) return false;
-        var u = local.Dot(plane.X); var ru = Reach(half, plane.X);
+        var u = local.Dot(plane.X); var ru = Bounds3.ProjectedRadius(half, plane.X);
         if (!(u - ru < face.Width - tolerance && u + ru > tolerance)) return false;
-        var v = local.Dot(plane.Y); var rv = Reach(half, plane.Y);
+        var v = local.Dot(plane.Y); var rv = Bounds3.ProjectedRadius(half, plane.Y);
         return v - rv < face.Height - tolerance && v + rv > tolerance;
     }
 

@@ -141,11 +141,11 @@ public static class ViewBoxDepth
             var centre = (box.Min + box.Max) * .5;
             var half = (box.Max - box.Min) * .5;
             var local = centre - plane.Origin;
-            var w = local.Dot(plane.Z); var rw = Reach(half, plane.Z);
+            var w = local.Dot(plane.Z); var rw = Bounds3.ProjectedRadius(half, plane.Z);
             if (!(w - rw < -tolerance)) continue; // nothing behind the frame plane
-            var u = local.Dot(plane.X); var ru = Reach(half, plane.X);
+            var u = local.Dot(plane.X); var ru = Bounds3.ProjectedRadius(half, plane.X);
             if (!(u - ru < face.Width - tolerance && u + ru > tolerance)) continue;
-            var v = local.Dot(plane.Y); var rv = Reach(half, plane.Y);
+            var v = local.Dot(plane.Y); var rv = Bounds3.ProjectedRadius(half, plane.Y);
             if (!(v - rv < face.Height - tolerance && v + rv > tolerance)) continue;
             count++;
             back = Math.Max(back, rw - w);
@@ -202,7 +202,6 @@ public static class ViewBoxDepth
     public static string FormatDepth(double depth, double metresPerDocumentUnit) =>
         UnitSuffix(metresPerDocumentUnit) is { } suffix ? $"{DepthChoice.Format(depth)} {suffix}" : DepthChoice.Format(depth);
 
-    private static double Reach(Vector3 half, Vector3 axis) => Math.Abs(half.X * axis.X) + Math.Abs(half.Y * axis.Y) + Math.Abs(half.Z * axis.Z);
     private static double Checked(double metresPerDocumentUnit) => double.IsFinite(metresPerDocumentUnit) && metresPerDocumentUnit > 0
         ? metresPerDocumentUnit : throw new ArgumentOutOfRangeException(nameof(metresPerDocumentUnit));
 
