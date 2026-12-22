@@ -150,7 +150,12 @@ internal static class StableSectionCertificate
                     Math.Max(box.Min.DistanceTo(Point3d.Origin), box.Max.DistanceTo(Point3d.Origin)));
                 var slab = delta + request.Tolerance;
                 var faceBounds = face.GetBoundingBox(Transform.PlaneToPlane(request.Plane, Plane.WorldXY));
-                if (faceBounds.IsValid && (faceBounds.Min.Z > slab + roundoff || faceBounds.Max.Z < -slab - roundoff)) continue;
+                var side = !faceBounds.IsValid ? 0 : faceBounds.Min.Z > slab + roundoff ? 1 : faceBounds.Max.Z < -slab - roundoff ? -1 : 0;
+                if (side != 0)
+                {
+                    var limit = request.Plane; limit.Origin += side * slab * limit.Normal;
+                    if (!SectionGeometry.ReachesPlane(face, limit, request.Tolerance)) continue;
+                }
                 if (face.TryGetSphere(out var sphere, roundoff))
                 {
                     if (Math.Abs(request.Plane.DistanceTo(sphere.Center)) - sphere.Radius > slab + roundoff) continue;

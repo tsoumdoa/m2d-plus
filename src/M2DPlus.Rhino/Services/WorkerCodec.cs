@@ -9,10 +9,10 @@ using Rhino.Geometry;
 
 namespace M2DPlus.Rhino.Services;
 
-/// <summary>Schema 6 carries source-document identity and per-request threading policy, retaining withheld section geometry for overlap refresh. Exact assembly fingerprints identify the engine.</summary>
+/// <summary>Schema 7 carries each definition's enclosing box, so workers cull on the box the reuse key was built from. Schema 6 added source-document identity and per-request threading policy, retaining withheld section geometry for overlap refresh. Exact assembly fingerprints identify the engine.</summary>
 internal static class WorkerCodec
 {
-    internal const int Schema = 6;
+    internal const int Schema = 7;
     internal static JsonSerializerOptions Json { get; } = Options();
     private static JsonSerializerOptions Options()
     {
@@ -20,6 +20,7 @@ internal static class WorkerCodec
         options.Converters.Add(new WorkerSettingsConverter());
         options.Converters.Add(new ShapeConverter<Point3d>(p => [p.X,p.Y,p.Z], a => new(a[0],a[1],a[2])));
         options.Converters.Add(new ShapeConverter<Vector3d>(p => [p.X,p.Y,p.Z], a => new(a[0],a[1],a[2])));
+        options.Converters.Add(new ShapeConverter<BoundingBox>(b => [b.Min.X,b.Min.Y,b.Min.Z,b.Max.X,b.Max.Y,b.Max.Z], a => new(a[0],a[1],a[2],a[3],a[4],a[5])));
         options.Converters.Add(new ShapeConverter<Interval>(p => [p.T0,p.T1], a => new(a[0],a[1])));
         options.Converters.Add(new ShapeConverter<Plane>(p => [p.OriginX,p.OriginY,p.OriginZ,p.XAxis.X,p.XAxis.Y,p.XAxis.Z,p.YAxis.X,p.YAxis.Y,p.YAxis.Z,p.ZAxis.X,p.ZAxis.Y,p.ZAxis.Z],
             a => new Plane { Origin = new(a[0],a[1],a[2]), XAxis = new(a[3],a[4],a[5]), YAxis = new(a[6],a[7],a[8]), ZAxis = new(a[9],a[10],a[11]) }));
@@ -49,7 +50,7 @@ internal static class WorkerCodec
         Hash(Encoding.UTF8.GetBytes(Hash(File.ReadAllBytes(typeof(WorkerCodec).Assembly.Location)) + Hash(File.ReadAllBytes(typeof(SceneCost).Assembly.Location)))),
         Environment.Version.ToString(), global::Rhino.RhinoApp.VersionControlRevision);
     internal static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
-    internal sealed record Definition(string Archive, string? Conversion);
+    internal sealed record Definition(string Archive, string? Conversion, [property: JsonRequired] BoundingBox Enclosure);
     internal sealed record Leaf(string Identity, string Key, int[] Path, Transform[] Chain, SourceSection Section, int SourceItem);
     internal sealed record Scene(string Revision, double Tolerance, Dictionary<string,Definition> Definitions, Leaf[] Leaves, Dictionary<string,int> Unsupported, bool Millimetres, double AngleTolerance, double MillimetresPerUnit, uint DocumentSerial = 0);
     internal static byte[] Capture(PreparedScene scene, CancellationToken token)
@@ -60,7 +61,7 @@ internal static class WorkerCodec
             token.ThrowIfCancellationRequested();
             if (definitions.ContainsKey(leaf.Key)) continue;
             using var copy = leaf.Geometry.Value.Copy();
-            definitions.Add(leaf.Key,new(Archive(copy),leaf.Geometry.Value.Conversion));
+            definitions.Add(leaf.Key,new(Archive(copy),leaf.Geometry.Value.Conversion,leaf.Geometry.Value.Enclosure));
         }
         return Encode(new Scene(scene.Revision,scene.Tolerance,definitions,scene.TransportLeaves.Select(l=>new Leaf(l.Identity,l.Key,l.Path,l.Chain,l.Section,l.SourceItem)).ToArray(),new(scene.Unsupported),scene.Millimetres,scene.AngleTolerance,scene.MillimetresPerUnit,scene.DocumentSerial));
     }
@@ -69,7 +70,7 @@ internal static class WorkerCodec
         var dto=Decode<Scene>(bytes);var owners=new Dictionary<string,LeaseEntry<OwnedGeometry>>();var leaves=new List<SceneLeaf>();
         try
         {
-            foreach(var d in dto.Definitions) owners.Add(d.Key,new(new OwnedGeometry(Restore(d.Value.Archive),d.Value.Conversion)));
+            foreach(var d in dto.Definitions) owners.Add(d.Key,new(new OwnedGeometry(Restore(d.Value.Archive),d.Value.Conversion,d.Value.Enclosure)));
             foreach(var l in dto.Leaves) leaves.Add(new(l.Identity,l.Key,l.Path,l.Chain,owners[l.Key].Acquire(),l.Section){SourceItem=l.SourceItem});
             return new(dto.Revision,leaves,dto.Unsupported,dto.Tolerance,dto.Millimetres,dto.AngleTolerance,dto.MillimetresPerUnit,completedVerdicts,dto.DocumentSerial);
         }

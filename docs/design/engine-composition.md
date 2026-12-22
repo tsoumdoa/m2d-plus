@@ -49,8 +49,8 @@ Candidate ownership is independent of occluder participation:
 * Points use the same union. Hidden points are withheld. Uncertain points are
   withheld and counted/reported; they are never published confidently.
 
-Before route selection, shared parallel-view source separation can omit sources whose complete
-view-frame bounds miss the crop or lie beyond a participating far plane, reserving modelling
+Before route selection, shared parallel-view source separation can omit sources whose enclosing
+bounds (never Rhino's tight boxes, which stop short of curved surfaces) miss the crop or lie beyond a participating far plane, reserving modelling
 tolerance and the section-bound floating-point margin. It retains uncertain/contact bounds and
 leaves near-plane handling to the selected route. Preparation already expands blocks with their complete instance transforms.
 No filtered source list is retained across solves: view revisions/settings and source content remain the keys;

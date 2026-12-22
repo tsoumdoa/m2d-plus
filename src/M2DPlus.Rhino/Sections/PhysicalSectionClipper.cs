@@ -121,6 +121,8 @@ public static class PhysicalSectionClipper
             : SectionGeometry.Classify(id, 0, source, request, out evidence);
         status = classification.Status;
         using var certificate = evidence;
+        if (classification.Certificate.StartsWith(SectionGeometry.Grazing, StringComparison.Ordinal))
+            diagnostics.Add(new(id, classification.Status, classification.Certificate));
         if (classification.Status == SectionStatus.Behind) return new() { source.DuplicateBrep() };
         if (classification.Status == SectionStatus.InFront) return new();
         if (classification.Status == SectionStatus.Uncertain)
@@ -179,7 +181,7 @@ public static class PhysicalSectionClipper
             {
                 if (retained.IsSolid && retained.SolidOrientation == BrepSolidOrientation.Inward) retained.Flip();
                 var bounds = retained.GetBoundingBox(Transform.PlaneToPlane(request.Plane, Plane.WorldXY));
-                if (bounds.Max.Z > request.Tolerance || bounds.Min.Z >= -Roundoff(source) ||
+                if (bounds.Max.Z > request.Tolerance || bounds.Min.Z >= -Roundoff(source) && Side(retained, request.Plane) >= -Roundoff(source) ||
                     source.IsSolid && Math.Abs(retained.GetVolume()) <= request.Tolerance * request.Tolerance * request.Tolerance)
                     throw new SectionFailure("Degenerate or wrong-side trim/cap result.", reusable: true);
             }
@@ -215,14 +217,23 @@ public static class PhysicalSectionClipper
             foreach (var piece in split)
             {
                 var box = piece.GetBoundingBox(Transform.PlaneToPlane(request.Plane, Plane.WorldXY));
-                if (box.Max.Z <= request.Tolerance && box.Min.Z < -request.Tolerance) kept.Add(piece);
-                else if (!(box.Min.Z >= -request.Tolerance && box.Max.Z > request.Tolerance))
+                var below = box.Min.Z < -request.Tolerance; var above = box.Max.Z > request.Tolerance;
+                if (!below && !above) { var side = Side(piece, request.Plane); below = side < -request.Tolerance; above = side > request.Tolerance; }
+                if (below && !above) kept.Add(piece);
+                else if (below || !above)
                     throw new SectionFailure("Split halfspace has an ambiguous or straddling piece.", reusable: true);
             }
             return kept.ToArray();
         }
         catch { kept.Clear(); throw; }
         finally { foreach (var piece in split) if (!kept.Contains(piece)) piece.Dispose(); }
+    }
+
+    // The tight box of a shallow curved cap can miss its whole depth; its centroid cannot.
+    private static double Side(Brep piece, Plane plane)
+    {
+        using var mass = AreaMassProperties.Compute(piece);
+        return mass is null ? 0 : plane.DistanceTo(mass.Centroid);
     }
 
     private static double Roundoff(Brep source) => 64 * 2.2204460492503131e-16 *

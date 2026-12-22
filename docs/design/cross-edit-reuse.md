@@ -134,8 +134,8 @@ independent stays in the key.
 `ViewSourceCull.Dependencies` returns the sources a view can use. It leaves out a
 source only when its world box is
 
-- outside the crop, or beyond the far clip for a clipping participant, as
-  `ViewSourceCull.Filter` tests before every route; or
+- outside the crop, or beyond the far clip for a clipping participant. `ViewSourceCull.Filter`
+  asks the same question before every route, with the same test on the same box; or
 - for a clipping participant, wholly in front of the cut. `Filter` keeps these, but
   `SectionProjectionBounds` excludes such bodies, `ClipCurve` returns nothing for such
   curves, and such points are skipped, so none reaches sections or HLD. Bodies left out
@@ -145,12 +145,13 @@ source only when its world box is
 The keyed set must be a superset of the used set. A solve decides each source from that
 source and the view alone, so equal keyed content then gives an equal used set.
 
-- The first test uses a box that encloses the one `Filter` reads: the definition's
-  non-tight box, placed in the world. Rhino's tight boxes will not do. On curved surfaces
-  they can be several percent small, by a different amount in each frame, and smaller
-  still under a transform without translation.
-- Rhino rounds mesh vertices to single precision for a box in another frame, even when they
-  are stored in double. The margin adds float's epsilon, 2⁻²³ of the coordinate size (1.2 mm
+- The first test uses a box that encloses the source: the definition's non-tight box, placed
+  in the world (`SceneLeaf.Enclosure`; preparation hands it on to the solve, and schema 7 to workers). Rhino's tight
+  boxes will not do. On doubly curved surfaces they can be several percent small, by a
+  different amount in each frame. Culling on them lost the lines of bodies that only just
+  crossed a crop side or the far clip (fixed 2026-12-22).
+- Placing a mesh rounds its vertices to single precision, even when they are stored in
+  double, so they can leave that box. The margin adds float's epsilon, 2⁻²³ of the coordinate size (1.2 mm
   at 10⁷ mm); the error is at most half of that.
 - The in-front test reads the same box as `SectionProjectionBounds`, from a copy placed
   as preparation places it. That box is not transformed, so

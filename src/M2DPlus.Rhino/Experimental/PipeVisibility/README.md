@@ -29,8 +29,9 @@ disagreement at the owner's central Top junction remains known. General valid
 closed Breps are admitted but have not been accuracy-certified.
 
 Box views are admitted when participating solids are strictly separated from the
-front and active back depth planes. Plane-frame geometry enclosures, with modelling
-and arithmetic margins, only shortcut clear separation/exclusion. Ambiguous solids
+front and active back depth planes. Plane-frame boxes, with modelling and arithmetic
+margins, only shortcut clear separation/exclusion, and only when a non-tight box or a
+plane intersection agrees: tight boxes stop short of curved surfaces. Ambiguous solids
 undergo Brep/plane intersection; any loci (including tolerance contacts) fall back
 with per-plane object counts. No loci or invalid bounds do not prove separation:
 these fall back with a "separation cannot be certified" remark. This deliberately

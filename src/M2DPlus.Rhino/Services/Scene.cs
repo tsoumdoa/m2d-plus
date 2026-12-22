@@ -44,9 +44,10 @@ internal sealed class OwnedGeometry : IDisposable
     internal long MeshTriangles { get; }
     /// <summary>Encloses the whole shape. Rhino's tight boxes do not: on curved surfaces they can be several percent small.</summary>
     internal BoundingBox Enclosure { get; }
-    internal OwnedGeometry(GeometryBase geometry, string? conversion)
+    /// <param name="enclosure">The box measured at capture, for a transported copy: archiving can change it, and the reuse key was built from the original.</param>
+    internal OwnedGeometry(GeometryBase geometry, string? conversion, BoundingBox? enclosure = null)
     {
-        _geometry = geometry; Conversion = conversion; Bytes = (long)geometry.MemoryEstimate(); Enclosure = geometry.GetBoundingBox(false);
+        _geometry = geometry; Conversion = conversion; Bytes = (long)geometry.MemoryEstimate(); Enclosure = enclosure ?? geometry.GetBoundingBox(false);
         BrepFaces = geometry is Brep brep ? brep.Faces.Count : 0;
         if (geometry is Brep curved)
         {
@@ -70,7 +71,11 @@ internal sealed class OwnedGeometry : IDisposable
 
 internal sealed record SceneLeaf(string Identity, string Key, int[] Path,
     Transform[] Chain, LeaseEntry<OwnedGeometry>.Lease Geometry, SourceSection Section)
-{ internal int SourceItem { get; init; } }
+{
+    internal int SourceItem { get; init; }
+    /// <summary>World box of the definition's enclosing box: contains the placed source and its tight frame box.</summary>
+    internal BoundingBox Enclosure => Geometry.Value.Enclosure is { IsValid: true } box ? new(box.GetCorners(), PreparedScene.Combined(Chain)) : BoundingBox.Unset;
+}
 internal sealed record PreparedLeaf(string Identity, int[] Path, GeometryBase Geometry)
 {
     internal int SourceItem { get; init; }
@@ -81,6 +86,8 @@ internal sealed record PreparedLeaf(string Identity, int[] Path, GeometryBase Ge
     internal Transform? Placement { get; init; }
     /// <summary>The cache key of the definition (stable identity and content fingerprint), and the cache for work kept under it.</summary>
     internal string? DefinitionKey { get; init; }
+    /// <summary>Set by preparation, so the solve culls on exactly the box its key was built from.</summary>
+    internal BoundingBox? Enclosure { get; init; }
 }
 
 /// <summary>Owns definition-local leases and lazily prepared world copies. Access serialized by the global scheduler.</summary>
@@ -210,7 +217,8 @@ public sealed class PreparedScene : IDisposable
                     // Transform reverses closed-solid orientation for odd reflections. Normalize after the whole chain.
                     if (geometry is Brep { SolidOrientation: BrepSolidOrientation.Inward } brep) brep.Flip();
                     if (geometry is Mesh { IsClosed: true } mesh && mesh.SolidOrientation() < 0) mesh.Flip(true, true, true);
-                    prepared.Add(new(leaf.Identity, leaf.Path, geometry) { Section = leaf.Section, SourceItem = leaf.SourceItem, Canonical = Canonical(leaf, transform), Placement = transform, DefinitionKey = leaf.Key });
+                    prepared.Add(new(leaf.Identity, leaf.Path, geometry) { Section = leaf.Section, SourceItem = leaf.SourceItem, Canonical = Canonical(leaf, transform), Placement = transform, DefinitionKey = leaf.Key,
+                        Enclosure = leaf.Enclosure });
                 }
                 catch { geometry.Dispose(); throw; }
             }
