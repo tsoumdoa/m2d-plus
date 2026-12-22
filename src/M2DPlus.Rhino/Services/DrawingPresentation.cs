@@ -81,7 +81,7 @@ public sealed class DrawingCache : IDisposable
 }
 public static class DrawingPresentation
 {
-    internal static bool ExecutionDiagnostic(string text) => new[] { "Worker", "Admission:", "Compute:", "Raster threading:", "Section work:", "In-process", "Route:", "culled " }.Any(p => text.StartsWith(p, StringComparison.Ordinal));
+    internal static bool ExecutionDiagnostic(string text) => new[] { "Worker", "Admission:", "Compute:", "Raster threading:", M2DPlus.Core.Experimental.IntervalVisibility.IntervalPolicy.Label + " threading:", "Section work:", "In-process", "Route:", "culled " }.Any(p => text.StartsWith(p, StringComparison.Ordinal));
     public static Plane3 Plain(Plane p) => new(new(p.OriginX, p.OriginY, p.OriginZ),
         new(p.XAxis.X, p.XAxis.Y, p.XAxis.Z), new(p.YAxis.X, p.YAxis.Y, p.YAxis.Z));
     public static Plane RhinoPlane(Plane3 p) => new(new Point3d(p.Origin.X, p.Origin.Y, p.Origin.Z),

@@ -5,7 +5,7 @@ stage 1 candidate-ray correction. Right-click **Visibility engine > Raster
 (experimental)** or wire `visibility = raster`. HLD stays the default. The HLD
 adapter, policy string and default settings/run/cache key text are unchanged.
 
-`RasterProjectionRoute` receives the complete ordered prepared registration batch
+`ProjectionRoute` (in `../Shared`, also used by M2D+) receives the complete ordered prepared registration batch
 at the same boundary as HLD: source culling, block transforms, normalized
 SubD/extrusion/surfaces, clear-glass substitution, Route C physical near/far
 trim/caps and curve/point clipping have already run. The engine never invokes HLD.

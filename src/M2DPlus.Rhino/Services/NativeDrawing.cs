@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using M2DPlus.Rhino.Experimental.PipeVisibility;
-using M2DPlus.Rhino.Experimental.RasterVisibility;
+using M2DPlus.Rhino.Experimental.Shared;
 using M2DPlus.Core;
+using M2DPlus.Core.Experimental.IntervalVisibility;
+using M2DPlus.Core.Experimental.RasterVisibility;
 using M2DPlus.Rhino.Sections;
 using Rhino.DocObjects;
 using Rhino.Geometry;
@@ -13,11 +15,11 @@ public sealed record NativeSettings
     // NativeScheduler.Global on Windows; sized from RAM on hosts without workers (HostPlatform).
     internal NativeScheduler Scheduler { get; init; } = HostPlatform.Scheduler;
     internal bool IsWorker { get; init; }
-    // Set only while holding the scheduler reservation for this batch. Zero refuses Raster before allocation.
-    internal long RasterBudgetBytes { get; init; }
-    internal Action? RasterStarting { get; init; }
+    // Set only while holding the scheduler reservation for this batch. Zero refuses Raster and M2D+ before allocation.
+    internal long MeshEngineBudgetBytes { get; init; }
+    internal Action? MeshEngineStarting { get; init; }
     internal int AdmissionViewCount { get; init; }
-    internal bool AdmissionRaster { get; init; }
+    internal bool AdmissionMeshEngine { get; init; }
     /// <summary>In-process-only hosts (macOS): re-admits with live memory once the native slot is held, before any
     /// preparation, because a queued job may start long after its first check. Null on Windows.</summary>
     internal Func<string?>? AdmitInSlot { get; init; }
@@ -114,7 +116,9 @@ public sealed class ViewDrawing : IDisposable
     public int RasterTriangles { get; internal set; }
     public int RasterCandidates { get; internal set; }
     public long RasterEstimatedBytes { get; internal set; }
-    public string EngineSummary => RasterRan ? $"Engine: Raster (experimental); approximate, pixel {RasterPixel:G6} mm; visibility not certified" : Report.Route == "pipes (experimental)" ? "Engine: pipes (experimental); surface visibility; known junction errors" : NativeCalls == 0 ? Settings?.CutOnly == true
+    /// <summary>The M2D+ engine drew this view. Read from the report, which already travels with the drawing.</summary>
+    public bool IntervalRan => Report.Route.EndsWith(IntervalPolicy.Name, StringComparison.Ordinal);
+    public string EngineSummary => IntervalRan ? $"Engine: {IntervalPolicy.Name}; curved faces approximated; visibility not certified" : RasterRan ? $"Engine: Raster (experimental); approximate, pixel {RasterPixel:G6} mm; visibility not certified" : Report.Route == "pipes (experimental)" ? "Engine: pipes (experimental); surface visibility; known junction errors" : NativeCalls == 0 ? Settings?.CutOnly == true
         ? "Engine: sections only; HLD not run" : "Engine: HLD not run"
         : $"Engine: Rhino HLD; {(MultipleThreads ? "multithreaded" : "single-threaded")}; visibility not certified";
     private string JointsDisclosure => Settings is { } settings && settings["joints"].AssignedBy != SettingSource.Default
@@ -223,10 +227,10 @@ public static class NativeDrawing
             var admissionCount = Math.Max(views.Count, settings.AdmissionViewCount);
             if (settings.IsWorker ? scene.Cost.Estimate(admissionCount) > settings.Scheduler.BudgetBytes : !HostPlatform.Admitted(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes))
                 throw new InvalidOperationException($"{SceneCost.Refusal} (estimate {scene.Cost.Estimate(admissionCount):N0} bytes; {scene.Cost.BrepFaces} Brep faces; {scene.Cost.MeshTriangles} triangles; {views.Count} views).");
-            var rasterBytes = settings.AdmissionRaster || views.Any(v => v.Settings is { Visibility: VisibilityMode.Raster, CutOnly: false })
-                ? M2DPlus.Core.Experimental.RasterVisibility.RasterPolicy.ProjectionReservation(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes) : 0;
-            settings = settings with { RasterBudgetBytes = rasterBytes };
-            return await settings.Scheduler.RunAsync(checked(scene.Cost.Estimate(admissionCount) + M2DPlus.Core.Experimental.RasterVisibility.RasterPolicy.AdditionalReservation(scene.Cost, rasterBytes)), ct =>
+            var meshBytes = settings.AdmissionMeshEngine || views.Any(v => v.Settings is { CutOnly: false } s && s.Visibility.UsesMeshes())
+                ? RasterPolicy.ProjectionReservation(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes) : 0;
+            settings = settings with { MeshEngineBudgetBytes = meshBytes };
+            return await settings.Scheduler.RunAsync(checked(scene.Cost.Estimate(admissionCount) + RasterPolicy.AdditionalReservation(scene.Cost, meshBytes)), ct =>
             {
                 var results = new List<ViewDrawing>();
                 try
@@ -331,7 +335,7 @@ public static class NativeDrawing
             if (view.Settings?.CutOnly == true)
             { ReportPhase("sections"); result._diagnostics.Add(ViewNotices.CutOnlyEmpty); return result; }
             result._diagnostics.Add($"Admission: {scene.Cost.GeometryBytes} geometry bytes; {scene.Cost.BrepFaces} faces; {scene.Cost.MeshTriangles} triangles; {scene.SourceCount} sources.");
-            RasterProjectionRoute.Solve(glass.Sources.Select(s => new VisibilityInput(s.Geometry, s)).ToArray(), result, view, settings, scene, token);
+            ProjectionRoute.Solve(glass.Sources.Select(s => new VisibilityInput(s.Geometry, s)).ToArray(), result, view, settings, scene, token);
             quarantine |= result.RoutingQuarantine;
             if (view.Named is { Crop: true })
                 foreach (var piece in result.Pieces.ToArray())
@@ -352,15 +356,16 @@ public static class NativeDrawing
             HldProjection.ApplyFailure(result, quarantine, [], tolerance, token);
         }
         catch (OperationCanceledException) { result.Reuse = DrawingReuse.NonReusable; result.Dispose(); throw; }
-        catch (Exception ex) when (view.Settings?.Visibility != VisibilityMode.Raster || RasterProjectionRoute.CanFallback(ex))
+        catch (Exception ex) when (view.Settings?.Visibility.UsesMeshes() != true || ProjectionRoute.CanFallback(ex))
         { result.Reuse = DrawingReuse.NonReusable; result.Dispose(); result.Error = ex.Message; }
         catch { result.Dispose(); throw; }
         finally
         {
             result._diagnostics.Add($"Compute: {HldProjection.Policy}; fingerprint={WorkerCodec.Fingerprint()}; processors={System.Environment.ProcessorCount}.");
             result.Pieces.Sort(ComparePieces);
-            result.Report = new(result.RasterRan ? "raster (experimental)" : "Rhino HLD", result.Items.Count(p => p.Class == LineClass.Unresolved), result.RoutingInvalid,
-                scene.Unsupported, scene.Conversions, quarantine) { ValidationDomain = result.RasterRan ? "Raster approximate visibility; not certified" : "Rhino HLD; visibility not certified" };
+            var interval = result.IntervalRan;
+            result.Report = new(interval ? IntervalPolicy.Name : result.RasterRan ? "raster (experimental)" : "Rhino HLD", result.Items.Count(p => p.Class == LineClass.Unresolved), result.RoutingInvalid,
+                scene.Unsupported, scene.Conversions, quarantine) { ValidationDomain = interval ? IntervalPolicy.Label + " visibility, curved faces approximated; not certified" : result.RasterRan ? "Raster approximate visibility; not certified" : "Rhino HLD; visibility not certified" };
             result.Seconds = timer.Elapsed.TotalSeconds;
         }
         return result;

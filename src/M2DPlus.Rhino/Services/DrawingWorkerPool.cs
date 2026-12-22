@@ -84,7 +84,7 @@ public sealed class DrawingWorkerPool : IDisposable
                 try{resident+=slot.Client?.ResidentBytes??0;retained|=slot.Client is not null;}finally{slot.Gate.Release();}
             }
             memory=memory with{AvailableBytes=Math.Min(memory.PhysicalBytes,checked(memory.AvailableBytes+resident))};
-            long extra=settings.AdmissionRaster || views.Any(v=>v.Settings?.Visibility==VisibilityMode.Raster && v.Settings.CutOnly==false) ? RasterPolicy.WorkerExtra(cost) : 0;
+            long extra=settings.AdmissionMeshEngine || views.Any(v=>v.Settings is {CutOnly:false} s && s.Visibility.UsesMeshes()) ? RasterPolicy.WorkerExtra(cost) : 0;
             var admittedWorkers=Math.Min(_options.Count,_options.CurrentHldWorkerLimit);
             var plan=WorkerMemoryPolicy.Size(cost,Math.Max(views.Count,settings.AdmissionViewCount),admittedWorkers,memory,_options.MemoryBytes,extra);
             if(plan.Count==0 && retained)
@@ -236,7 +236,7 @@ public sealed class DrawingWorkerPool : IDisposable
             async Task<ViewDrawing> SolveView(Slot slot,int index,long cap,bool isolatedRetry,long replyLimit)
             {
                 slot.Client??=await WorkerClient.StartAsync(_options with{MemoryBytes=cap,ProcessorLimit=isolatedRetry?WorkerMemoryPolicy.CpuLimit(Environment.ProcessorCount):processors},fingerprint,token).ConfigureAwait(false);
-                if(slot.Client.SceneRevision!=identity.SceneRevision || views[index].Settings?.Visibility==VisibilityMode.Raster && sceneMetadataKey is not null && slot.Client.SceneMetadataKey!=sceneMetadataKey)
+                if(slot.Client.SceneRevision!=identity.SceneRevision || views[index].Settings?.Visibility.UsesMeshes()==true && sceneMetadataKey is not null && slot.Client.SceneMetadataKey!=sceneMetadataKey)
                 {
                     progress?.Report(new(JobPhase.Drawing,Volatile.Read(ref done),views.Count){Workers=plan.Count,Step="sending scene"});
                     await slot.Client.CallAsync("scene",payload.Value,_options.SolveTimeout,token,bytes=>bytes,_replies,replyLimit).ConfigureAwait(false);
@@ -364,12 +364,12 @@ public static class DrawingExecution
         NativeSettings settings,CancellationToken token,IProgress<JobProgress>? progress,DrawingWorkerPool? workers=null,IReadOnlyList<ViewRequest>? fullRequest=null)
     {
         fullRequest ??= views;
-        settings = settings with { AdmissionViewCount = fullRequest.Count, AdmissionRaster = fullRequest.Any(v => v.Settings is { Visibility: VisibilityMode.Raster, CutOnly: false }) };
+        settings = settings with { AdmissionViewCount = fullRequest.Count, AdmissionMeshEngine = fullRequest.Any(v => v.Settings is { CutOnly: false } s && s.Visibility.UsesMeshes()) };
         if(!HostPlatform.IsolatedWorkers)return await SolveInProcessOnlyAsync(scene,identity,views,settings,token,progress).ConfigureAwait(false);
         var pool=workers??DrawingWorkerPool.Shared;
-        var rasterExtra=settings.AdmissionRaster ? RasterPolicy.MinimumReservation(scene.Cost) : 0;
+        var meshExtra=settings.AdmissionMeshEngine ? RasterPolicy.MinimumReservation(scene.Cost) : 0;
         var hldAdmitted=scene.Cost.Admitted(fullRequest.Count,settings.Scheduler.BudgetBytes);
-        var admitted=hldAdmitted && scene.Cost.Estimate(fullRequest.Count)+rasterExtra<=settings.Scheduler.BudgetBytes;
+        var admitted=hldAdmitted && scene.Cost.Estimate(fullRequest.Count)+meshExtra<=settings.Scheduler.BudgetBytes;
         if((fullRequest.Count>1 || !admitted) && pool.Installed)
         {
             try{return await pool.SolveAsync(scene,identity,views,settings,token,progress).ConfigureAwait(false);}
@@ -380,8 +380,8 @@ public static class DrawingExecution
                 foreach(var view in fallback.Views){view.Reuse=DrawingReuse.NonReusable;view._diagnostics.Add(ex.Message);}return fallback;
             }
         }
-        // A light scene may safely fall back as a whole to HLD: Raster's runtime admission
-        // rejects its extra memory before allocation. Heavy scenes retain the ordinary refusal.
+        // A light scene may safely fall back as a whole to HLD: the mesh engines' runtime admission
+        // rejects their extra memory before allocation. Heavy scenes retain the ordinary refusal.
         return await NativeDrawing.SolveBorrowedAsync(scene,identity,views,settings,token,progress).ConfigureAwait(false);
     }
     /// <summary>macOS (no worker route): every view draws in Rhino's process, one after another, when the scene fits

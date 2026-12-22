@@ -169,3 +169,9 @@ parity. Run on .NET 8 and .NET 10, including Release. These fixtures own one hos
 and at most one worker and need no owner models. `CompletedSectionVerdictsTests`
 is managed-only and checks byte/entry bounds, LRU and concurrent Clear epochs.
 See [3B](../../docs/design/cross-edit-reuse.md#3b--validation-across-scene-revisions).
+
+`--filter FullyQualifiedName~IntervalVisibilityRhinoTests` covers the opt-in M2D+ engine: fixtures without HLD
+calls, exact repeats across runs, threads, workers and the macOS route, unchanged HLD keys and output, points,
+hidden, tangents and seams, sections, crop and glass, a round hole with a known answer, round outlines, whole-view
+fallback, coarser meshes and their reuse, curves drawn on a pipe, and cancellation. First run 2026-12-22 on Rhino 8.36: all pass on .NET 8 and .NET 10.
+Run `~RasterVisibilityTests` with it: Raster's extraction code moved to `Experimental/Shared` at the same time.

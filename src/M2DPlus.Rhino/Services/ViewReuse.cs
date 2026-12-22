@@ -46,8 +46,8 @@ internal static class ViewReuseKey
             // Camera radius, inferred far clip, auto depth and raster resolution. An uncropped cut also frames input
             // boxes (DrawingFrames), but only parts inside its depth, so only those of the sources below.
             Point(scene.Bounds.Min); Point(scene.Bounds.Max);
-            // Raster's memory budget, and so its sampling, follows the cost of the whole scene.
-            if (view.Settings?.Visibility == VisibilityMode.Raster) hash.Add(System.Text.Encoding.UTF8.GetString(WorkerCodec.Encode(scene.Cost)));
+            // The memory budget of Raster and M2D+, and so their sampling and meshes, follows the cost of the whole scene.
+            if (view.Settings?.Visibility.UsesMeshes() == true) hash.Add(System.Text.Encoding.UTF8.GetString(WorkerCodec.Encode(scene.Cost)));
             hash.Add(sources.Count);
             foreach (var l in sources)
             {

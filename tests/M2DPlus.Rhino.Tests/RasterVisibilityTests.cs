@@ -1,6 +1,7 @@
 using M2DPlus.Core;
 using M2DPlus.Core.Experimental.RasterVisibility;
 using M2DPlus.Rhino.Experimental.RasterVisibility;
+using M2DPlus.Rhino.Experimental.Shared;
 using M2DPlus.Rhino.Services;
 using Rhino;
 using Rhino.Geometry;
@@ -119,7 +120,7 @@ public sealed class RasterVisibilityTests(RhinoHost host)
         var view = ViewRequest.Parse("Top");
         var frame = new Rectangle3d(Plane.WorldXY,10,10);
         var budget = M2DPlus.Core.Experimental.RasterVisibility.RasterPolicy.MeshBytes(1) + 1024*1024;
-        var error = Assert.Throws<NotSupportedException>(() =>
+        var error = Assert.ThrowsAny<NotSupportedException>(() =>
         {
             using var result = RasterProjection.Solve([new(mesh,source)],view,frame,.1,.01,64,1,budgetBytes:budget);
         });
@@ -152,12 +153,12 @@ public sealed class RasterVisibilityTests(RhinoHost host)
         var view=View(scene.Value,"SW"); var frame=view.Resolve(scene.Value.Bounds,.001);
         var input=scene.Value.Prepare(default).Select(s=>new VisibilityInput(s.Geometry,s)).ToArray();
         using var fallback=new ViewDrawing {Frame=frame,Tolerance=.001,Settings=view.Settings};
-        RasterProjectionRoute.Solve(input,fallback,view,new() {Scheduler=new(1024*1024)},scene.Value,default);
+        ProjectionRoute.Solve(input,fallback,view,new() {Scheduler=new(1024*1024)},scene.Value,default);
         Assert.Equal(1,fallback.NativeCalls); Assert.False(fallback.RasterRan);
         Assert.Contains(fallback.Diagnostics,d=>d.StartsWith("raster engine:") && d.Contains("whole view")); Assert.NotEmpty(fallback.Items);
         var hld=View(scene.Value,"SW","hld"); using var actual=new ViewDrawing{Frame=frame,Tolerance=.001,Settings=hld.Settings};
         using var expected=new ViewDrawing{Frame=frame,Tolerance=.001,Settings=hld.Settings};
-        RasterProjectionRoute.Solve(input,actual,hld,new(),scene.Value,default);
+        ProjectionRoute.Solve(input,actual,hld,new(),scene.Value,default);
         HldProjection.Solve(input,expected,hld,new(),scene.Value.Bounds,default);
         Assert.Equal(1,actual.NativeCalls); Assert.False(actual.RasterRan); HldFixtureComparison.Equal(expected,actual);
         Assert.DoesNotContain(actual.Diagnostics,d=>d.StartsWith("raster engine:"));
@@ -218,7 +219,7 @@ public sealed class RasterVisibilityTests(RhinoHost host)
         Assert.Equal(hash,GeometryFingerprint.Compute(prepared)); Assert.Empty(prepared.FaceNormals);
         var calls=NativeDrawing.HldCalls; using var cancel=new CancellationTokenSource(); cancel.Cancel();
         using var output=new ViewDrawing{Frame=view.Resolve(scene.Value.Bounds,.001),Tolerance=.001};
-        Assert.ThrowsAny<OperationCanceledException>(()=>RasterProjectionRoute.Solve([new(prepared,scene.Value.Prepare(default).Single())],
+        Assert.ThrowsAny<OperationCanceledException>(()=>ProjectionRoute.Solve([new(prepared,scene.Value.Prepare(default).Single())],
             output,view,new(),scene.Value,cancel.Token));
         Assert.Equal(calls,NativeDrawing.HldCalls); Assert.Empty(output.Items);
     });
@@ -275,16 +276,16 @@ public sealed class RasterVisibilityTests(RhinoHost host)
             new AggregateException(new OutOfMemoryException("injected parallel allocation failure")), new AccessViolationException("injected critical failure") })
         {
             var calls=NativeDrawing.HldCalls;
-            var settings=new NativeSettings { IsWorker=true, Scheduler=new(6*WorkerMemoryPolicy.GiB), RasterStarting=()=>throw error };
+            var settings=new NativeSettings { IsWorker=true, Scheduler=new(6*WorkerMemoryPolicy.GiB), MeshEngineStarting=()=>throw error };
             Assert.Same(error, Assert.ThrowsAny<Exception>(()=>Solve(scene.Value,View(scene.Value,source),settings)));
             Assert.Equal(calls,NativeDrawing.HldCalls);
         }
         using var ordinary=Solve(scene.Value,View(scene.Value,"SW"),new() { IsWorker=true, Scheduler=new(6*WorkerMemoryPolicy.GiB),
-            RasterStarting=()=>throw new InvalidOperationException("injected ordinary geometry failure") });
+            MeshEngineStarting=()=>throw new InvalidOperationException("injected ordinary geometry failure") });
         Assert.Equal(1,ordinary.Views[0].NativeCalls); Assert.False(ordinary.Views[0].RasterRan);
         Assert.Contains(ordinary.Views[0].Diagnostics,d=>d.Contains("injected ordinary geometry failure") && d.Contains("whole view"));
-        Assert.True(RasterProjectionRoute.CanFallback(new InvalidOperationException("ordinary geometry failure")));
-        Assert.False(RasterProjectionRoute.CanFallback(new AggregateException(new OperationCanceledException())));
+        Assert.True(ProjectionRoute.CanFallback(new InvalidOperationException("ordinary geometry failure")));
+        Assert.False(ProjectionRoute.CanFallback(new AggregateException(new OperationCanceledException())));
     });
     [RhinoFact] public void EmptyRasterAndThreadingCountersDescribeTheActualProjection() => host.Run(()=>
     {
@@ -293,7 +294,7 @@ public sealed class RasterVisibilityTests(RhinoHost host)
         using var cache=new SceneCache(); using var scene=BaselineTests.Capture(doc,cache,[new(body,[],"body")]);
         var view=View(scene.Value,"SW");
         using var empty=new ViewDrawing { Settings=view.Settings };
-        RasterProjectionRoute.Solve([],empty,view,new(),scene.Value,default);
+        ProjectionRoute.Solve([],empty,view,new(),scene.Value,default);
         Assert.True(empty.RasterRan); Assert.False(empty.MultipleThreads); Assert.Equal(0,empty.NativeCalls);
         foreach (var worker in new[] { false, true })
         {

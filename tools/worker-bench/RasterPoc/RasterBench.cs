@@ -7,6 +7,7 @@ using M2DPlus.Core.Experimental.RasterVisibility;
 using M2DPlus.Measurements;
 using M2DPlus.Rhino.Services;
 using M2DPlus.Rhino.Experimental.RasterVisibility;
+using M2DPlus.Rhino.Experimental.Shared;
 using Rhino;
 using Rhino.DocObjects;
 using Rhino.Geometry;
@@ -366,7 +367,7 @@ internal static class RasterBench
         }
         finally { foreach (var input in registered) input.Geometry.Dispose(); }
     }
-    private static ViewDrawing Millimetres(ViewDrawing source, double factor)
+    internal static ViewDrawing Millimetres(ViewDrawing source, double factor)
     {
         var drawing = new ViewDrawing { Name = source.Name, Frame = source.Frame, Tolerance = source.Tolerance * factor };
         var transform = Transform.Scale(Point3d.Origin, factor);
@@ -440,7 +441,7 @@ internal static class RasterBench
         }
         finally { mutex.ReleaseMutex(); }
     }
-    private static void Errors(string folder, ViewDrawing raster, ViewDrawing hld, List<RasterProjection.Candidate> candidates, double scale)
+    private static void Errors(string folder, ViewDrawing raster, ViewDrawing hld, List<Candidate> candidates, double scale)
     {
         var hidden = DrawingComparison.WrongHiddenSpans(raster, hld);
         var visible = DrawingComparison.WrongHiddenSpans(hld, raster);
@@ -500,7 +501,7 @@ internal static class RasterBench
         finally { foreach (var curve in curves) curve.Dispose(); }
     }
     private static void Write(string path, object value) => File.WriteAllText(path, JsonSerializer.Serialize(value, Json));
-    private sealed class MemorySample : IDisposable
+    internal sealed class MemorySample : IDisposable
     {
         private readonly Process _process = Process.GetCurrentProcess(); private readonly System.Threading.Timer _timer;
         internal long PeakPrivate { get; private set; } internal long PeakWorking { get; private set; }
