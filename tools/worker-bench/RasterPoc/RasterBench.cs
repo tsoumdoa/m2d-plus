@@ -7,6 +7,7 @@ using M2DPlus.Core.Experimental.RasterVisibility;
 using M2DPlus.Measurements;
 using M2DPlus.Rhino.Services;
 using M2DPlus.Rhino.Experimental.RasterVisibility;
+using M2DPlus.Rhino.Experimental.Shared;
 using Rhino;
 using Rhino.DocObjects;
 using Rhino.Geometry;
@@ -440,7 +441,7 @@ internal static class RasterBench
         }
         finally { mutex.ReleaseMutex(); }
     }
-    private static void Errors(string folder, ViewDrawing raster, ViewDrawing hld, List<RasterProjection.Candidate> candidates, double scale)
+    private static void Errors(string folder, ViewDrawing raster, ViewDrawing hld, List<Candidate> candidates, double scale)
     {
         var hidden = DrawingComparison.WrongHiddenSpans(raster, hld);
         var visible = DrawingComparison.WrongHiddenSpans(hld, raster);

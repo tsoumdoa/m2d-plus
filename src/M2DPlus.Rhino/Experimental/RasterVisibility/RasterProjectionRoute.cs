@@ -1,5 +1,6 @@
 using M2DPlus.Core;
 using M2DPlus.Core.Experimental.RasterVisibility;
+using M2DPlus.Rhino.Experimental.Shared;
 using M2DPlus.Rhino.Services;
 using Rhino.Geometry;
 
@@ -28,7 +29,7 @@ internal static class RasterProjectionRoute
                 throw new NotSupportedException("raster memory admission: insufficient reserved projection budget");
             settings.RasterStarting?.Invoke();
             if (!(scene.MillimetresPerUnit > 0) || !double.IsFinite(scene.MillimetresPerUnit))
-                throw new RasterSourceRefusal("document unit scale unavailable");
+                throw new ProjectionSourceRefusal("document unit scale unavailable");
             using var phase = output.Phases.Start("raster visibility");
             var span = scene.Bounds.Diagonal.Length;
             var resolution = Math.Clamp((int)Math.Min(RasterPolicy.MaximumResolution, span / (output.Tolerance * 64)), 64, RasterPolicy.MaximumResolution);
@@ -68,7 +69,7 @@ internal static class RasterProjectionRoute
             HldProjection.Solve(inputs, output, view, settings, scene.Bounds, token);
         }
     }
-    private static bool ReusableRefusal(Exception error) => error is RasterSourceRefusal ||
+    private static bool ReusableRefusal(Exception error) => error is ProjectionSourceRefusal ||
         error is AggregateException aggregate && aggregate.InnerExceptions.All(ReusableRefusal);
     internal static bool CanFallback(Exception error) => error switch
     {
@@ -78,6 +79,3 @@ internal static class RasterProjectionRoute
         _ => true
     };
 }
-
-/// <summary>A deterministic source/domain refusal, distinct from live memory admission or native failure.</summary>
-internal sealed class RasterSourceRefusal(string message) : NotSupportedException(message);
