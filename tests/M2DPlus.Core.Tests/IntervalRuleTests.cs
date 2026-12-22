@@ -1,10 +1,11 @@
+using M2DPlus.Core.Experimental;
 using M2DPlus.Core.Experimental.IntervalVisibility;
 using Xunit;
 using static M2DPlus.Core.Experimental.RasterVisibility.RasterBuffer;
 
 namespace M2DPlus.Core.Tests;
 
-/// <summary>What may and may not hide a line, one case for each fault the independent review of 2026-12-22 found in the engine.</summary>
+/// <summary>What may and may not hide a line, one case for each fault the independent reviews of 2026-12-22 found in the engine.</summary>
 public sealed class IntervalRuleTests
 {
     private const double Tolerance = .5;
@@ -59,10 +60,12 @@ public sealed class IntervalRuleTests
     {
         // A facet as near an outline: half a millimetre wide and 25 deep, so 0.1 mm sideways is 5 mm in depth.
         Triangle[] facet = [Tri(0, 9.5, 0, 2, 10, 0, 27, 9.5, 100, 2), Tri(0, 10, 0, 27, 10, 100, 27, 9.5, 100, 2)];
-        IntervalLine At(double z, double error = .1) => new([9.55, 10, z, 9.55, 90, z], 0, -1, error);
-        Assert.Equal(80, Hidden(facet, At(0)), 3);    // 4.5 behind it, and 2 below its lowest corner
+        IntervalLine At(double z, double error = .1) => new([9.55, 10, z, 9.55, 89, z], 0, -1, error);
+        Assert.Equal(79, Hidden(facet, At(0)), 3);    // 4.5 behind it, and 2 below its lowest corner
         Assert.Equal(0, Hidden(facet, At(3)), 3);     // beside the facet, 0.03 from it
-        Assert.Equal(80, Hidden(facet, At(3, .01)), 3);
+        Assert.Equal(79, Hidden(facet, At(3, .01)), 3);
+        // Known limit: a facet does not know its neighbour. Here the nearest point lies across the diagonal, for a few mm of line.
+        Assert.InRange(Hidden(facet, new IntervalLine([9.55, 10, 3, 9.55, 100, 3], 0, -1, .1)), 0, 6.5);
         // A line that dives past the facet's lowest corner is hidden from there.
         Assert.Equal(48, Hidden(facet, new IntervalLine([9.55, 10, 3.9, 9.55, 90, -1.1], 0, -1, .1)) * 80 / Math.Sqrt(80 * 80 + 25), 0);
     }
@@ -78,13 +81,112 @@ public sealed class IntervalRuleTests
         Triangle[] whole = [Tri(0, -10, -10, 0, 2500, -10, 0, -10, 2500, 0)];
         static Triangle[] Plate(params double[] cuts) => [.. cuts.Zip(cuts.Skip(1)).SelectMany(c => new[] { Tri(0, c.First, 0, 0, c.Second, 0, 0, c.Second, 100, 0), Tri(0, c.First, 0, 0, c.Second, 100, 0, c.First, 100, 0) })];
         IntervalLine Sinking(double depth) => new([0, 50, -.001, 1000, 50, -depth]);
-        // Hidden from where it is the tolerance behind, and for twice the tolerance before that.
-        var expected = 1000 * .1 / .599 + 1;
-        foreach (var plate in new[] { whole, Plate(0, 1000), Plate(0, 500, 1000), Plate(0, 833, 1000), Plate(0, 832.9, 833.2, 833.21, 1000) }) Assert.Equal(expected, Hidden(plate, Sinking(.6)), 3);
-        Assert.Equal(0, Hidden(whole, Sinking(.4999)));
-        Assert.InRange(Hidden(whole, Sinking(.5001)), .1, 1.3);
+        // Hidden from where it is the tolerance behind, less what it sinks over four tolerances of its length.
+        double Expected(double depth) { double slope = (depth - .001) / Math.Sqrt(1e6 + Math.Pow(depth - .001, 2)); return Math.Max(0, (depth - (Tolerance - 4 * Tolerance * slope)) / slope); }
+        foreach (var plate in new[] { whole, Plate(0, 1000), Plate(0, 500, 1000), Plate(0, 833, 1000), Plate(0, 832.9, 833.2, 833.21, 1000) }) Assert.Equal(Expected(.6), Hidden(plate, Sinking(.6)), 3);
+        Assert.Equal(0, Hidden(whole, Sinking(.49)));
+        Assert.InRange(Hidden(whole, Sinking(.5001)) - Hidden(whole, Sinking(.4999)), .1, 1);
         // An edge that goes behind a face at an ordinary angle disappears where it meets the face.
         Assert.Equal(500 * Math.Sqrt(2), Hidden(whole, new IntervalLine([0, 50, 500, 1000, 50, -500])), 2);
+    }
+
+    [Fact] public void ALineFlushOnAPlateKeepsItsLengthBesideWhatCrossesInFront()
+    {
+        // 0.005 behind a plate and 100 behind twenty posts of 1 mm. Only the posts hide anything.
+        List<Triangle> triangles = [Tri(0, 0, 0, .005, 1000, 0, .005, 1000, 100, .005), Tri(0, 0, 0, .005, 1000, 100, .005, 0, 100, .005)];
+        for (var k = 0; k < 20; k++) { double x = 25 + 50 * k; triangles.Add(Tri(1 + k, x, 0, 100, x + 1, 0, 100, x + 1, 100, 100)); triangles.Add(Tri(1 + k, x, 0, 100, x + 1, 100, 100, x, 100, 100)); }
+        Assert.Equal(20, Hidden([.. triangles], new IntervalLine([0, 50, 0, 1000, 50, 0])), 2);
+    }
+
+    [Fact] public void ALongTiltedFacetHidesWhatIsPastItsSideAtEveryHeight()
+    {
+        // As near the outline of a long tilted pipe: half a millimetre wide, 1000 long, rising 500 along its length and 25 across.
+        static double Z(double x, double y) => 50 * (x - 9.5) + .5 * y;
+        Triangle[] facet = [Tri(0, 9.5, 0, Z(9.5, 0), 10, 0, Z(10, 0), 10, 1000, Z(10, 1000)), Tri(0, 9.5, 0, Z(9.5, 0), 10, 1000, Z(10, 1000), 9.5, 1000, Z(9.5, 1000))];
+        // At x = 9.53 the facet is 1.5 above its edge. A line 4 behind it is 2.5 below that edge; one 1.4 behind lies beside the facet.
+        IntervalLine Behind(double depth) => new([9.53, 800, Z(9.53, 800) - depth, 9.53, 900, Z(9.53, 900) - depth], 0, -1, .1);
+        Assert.Equal(Length(Behind(4)), Hidden(facet, Behind(4)), 3);
+        Assert.Equal(0, Hidden(facet, Behind(1.4)));
+    }
+
+    [Theory] [InlineData(20, 45)] [InlineData(20, 80)] [InlineData(60, 30)] [InlineData(300, 60)] [InlineData(300, 5)]
+    public void RingsOnATiltedPipeAgreeWithTheTrueCylinder(double radius, double tilt)
+    {
+        // True circles against facets turned by a third of a step. A point is seen when the true surface faces the viewer there. Left out:
+        // where the facets, which lie inside the true outline, cannot tell. That is twice the mesh error, measured across the outline.
+        const double error = .1, length = 4000; double c = Math.Cos(tilt * Math.PI / 180), s = Math.Sin(tilt * Math.PI / 180);
+        double[] At(double angle, double along) { double x = radius * Math.Cos(angle), up = radius * Math.Sin(angle); return [x, c * along - s * up, s * along + c * up]; }
+        var sides = (int)Math.Ceiling(Math.PI / Math.Acos(1 - error / radius)); Triangle[] pipe = [.. Enumerable.Range(0, sides).SelectMany(k =>
+        {
+            double a = 2 * Math.PI * (k + .33) / sides, b = 2 * Math.PI * (k + 1.33) / sides;
+            return new[] { Tri(0, [.. At(a, 0), .. At(b, 0), .. At(b, length)]), Tri(0, [.. At(a, 0), .. At(b, length), .. At(a, length)]) };
+        })];
+        double[] places = [600, 1000, 1400]; // far enough from both open ends that the wall in front is there
+        IntervalLine[] rings = [.. places.Select(z => new IntervalLine([.. Enumerable.Range(0, 1441).SelectMany(k => At(2 * Math.PI * (k % 1440) / 1440, z))], 0, -1, error * 1.1))];
+        var pieces = Solve(pipe, rings); var unclear = Math.Acos(1 - 2 * error / radius); var wrong = new List<string>();
+        for (var ring = 0; ring < rings.Length; ring++) for (var i = 0; i < 7200; i++)
+        {
+            double f = (i + .5) / 7200, angle = 2 * Math.PI * f, away = Math.Asin(Math.Abs(Math.Sin(angle))); if (away < unclear) continue;
+            if (pieces.First(p => p.Line == ring && f <= p.To).Visible != angle < Math.PI) wrong.Add($"ring {ring} at {angle:F3}");
+        }
+        Assert.True(wrong.Count == 0, $"{wrong.Count}: {string.Join(", ", wrong.Take(5))}");
+    }
+
+    [Fact] public void EveryLineNeedsWholeVertices()
+    {
+        foreach (var points in new double[]?[] { null, [], [1, 2], [0, 0, 0, 1] }) Assert.Throws<ArgumentException>(() => Solve([], new([0, 0, 0, 1, 0, 0]), new(points!)));
+    }
+
+    [Fact] public void SolvesAtTheSameTimeDoNotAffectEachOther()
+    {
+        var scenes = Enumerable.Range(0, 8).Select(i => Tangle(500 + i, 60 + 300 * (i % 2))).ToArray(); var alone = scenes.Select(s => IntervalEngine.Solve(s.Triangles, s.Lines, Tolerance, 1).Pieces).ToArray();
+        Parallel.For(0, 64, new ParallelOptions { MaxDegreeOfParallelism = 8 }, i => Assert.Equal(alone[i % 8], IntervalEngine.Solve(scenes[i % 8].Triangles, scenes[i % 8].Lines, Tolerance, 1 + i % 4).Pieces));
+    }
+
+    [Fact] public void ABudgetNearTheRealSizeIsEnough()
+    {
+        // Growing lists count the new and the old copy only while both exist, and lists that have been copied into place no longer count.
+        var random = new Random(7); double F(double lo, double hi) => lo + random.NextDouble() * (hi - lo);
+        Triangle[] triangles = [.. Enumerable.Range(0, 60000).Select(_ => { double x = F(0, 1000), y = F(0, 1000), z = F(0, 50); return Tri(0, x, y, z, x + 6, y, z, x, y + 6, z); })];
+        IntervalLine[] lines = [.. Enumerable.Range(0, 20000).Select(_ => { double x = F(0, 1000), y = F(0, 1000), z = F(0, 50); return new IntervalLine([x, y, z, x + F(-9, 9), y + F(-9, 9), z]); })];
+        var whole = IntervalEngine.Solve(triangles, lines, Tolerance, 4);
+        long low = whole.EstimatedBytes / 2, high = whole.EstimatedBytes * 4;
+        while (high - low > whole.EstimatedBytes / 50)
+        {
+            var middle = (low + high) / 2;
+            try { IntervalEngine.Solve(triangles, lines, Tolerance, 4, middle); high = middle; } catch (Exception e) when (MemoryRefusal.Is(e)) { low = middle; }
+        }
+        Assert.True(high < whole.EstimatedBytes * 1.25, $"needs {high / (double)whole.EstimatedBytes:F2} times the estimate");
+    }
+
+    [Fact] public void LinesStackedOnTheSidesOfTrianglesAreNotCutForever()
+    {
+        // Furniture seen edge-on at floor level: many lines at one height, each at its own depth, and faces that all start there,
+        // less than the rounding allowance above it: they hide the lines, but never cover the whole box round them.
+        var random = new Random(3); double F(double lo, double hi) => lo + random.NextDouble() * (hi - lo);
+        Triangle[] faces = [.. Enumerable.Range(0, 300).Select(i => { double x = F(0, 900), z = F(0, 400); const double y = 2.5e-5; return Tri(i, x, y, z, x + F(20, 100), y, z, x + F(0, 100), F(1, 20), z); })];
+        IntervalLine[] lines = [.. Enumerable.Range(0, 600).Select(_ => { double x = F(0, 900), z = F(0, 400); return new IntervalLine([x, 0, z, x + F(20, 100), 0, z]); })];
+        // The hidden stretches are what grows with needless cuts. They take a few times the tables, not hundreds of times.
+        var free = IntervalEngine.Solve(faces, lines, Tolerance, 1); var solved = IntervalEngine.Solve(faces, lines, Tolerance, 1, free.EstimatedBytes * 20);
+        // The plain rule has no rounding allowance, so it is asked just inside the faces.
+        IntervalLine Inside(IntervalLine l) => l with { Points = [l.Points[0], 2.6e-5, l.Points[2], l.Points[3], 2.6e-5, l.Points[5]] };
+        for (var i = 0; i < lines.Length; i++) Assert.Equal(Plain(faces, Inside(lines[i])).Sum(h => h.B - h.A) * Length(lines[i]), solved.Pieces.Where(p => p.Line == i && !p.Visible).Sum(p => p.To - p.From) * Length(lines[i]), 2);
+    }
+
+    [Fact] public void AnyMemoryRefusalGetsOneCoarserAttempt()
+    {
+        // The engine itself refuses the fine mesh, from parallel work too, and has room for the coarse one.
+        IntervalLine[] lines = [new([0, 5, 0, 900, 5, 0])]; List<double> asked = [];
+        IntervalResult Draw(double mesh, long budget)
+        {
+            asked.Add(mesh); var count = (int)(1000 / mesh); return IntervalEngine.Solve([.. Enumerable.Range(0, count).Select(i => Tri(0, i * .1, 0, 9, i * .1 + 1, 0, 9, i * .1, 9, 9))], lines, Tolerance, 4, budget);
+        }
+        var need = Draw(.1, long.MaxValue).EstimatedBytes; asked.Clear();
+        var fine = IntervalPolicy.WithinMemory(.1, 1, m => Draw(m, need * 2)); Assert.False(fine.Coarser); Assert.Equal([.1], asked); asked.Clear();
+        var coarse = IntervalPolicy.WithinMemory(.1, 1, m => Draw(m, need / 2)); Assert.True(coarse.Coarser); Assert.Equal(2, asked.Count); Assert.Equal(.8, asked[1], 12); asked.Clear();
+        Assert.True(MemoryRefusal.Is(Record.Exception(() => IntervalPolicy.WithinMemory(.1, 1, m => Draw(m, 1000)))!)); Assert.Equal(2, asked.Count); asked.Clear();
+        Assert.False(MemoryRefusal.Is(new AggregateException(new MemoryRefusal("full"), new InvalidOperationException("other")))); Assert.False(MemoryRefusal.Is(new NotSupportedException()));
+        Assert.Throws<InvalidOperationException>(() => IntervalPolicy.WithinMemory<int>(.1, 1, m => { asked.Add(m); throw new InvalidOperationException(); })); Assert.Single(asked);
     }
 
     [Fact] public void AShortEdgeBehindAWallIsHiddenInALargeSite()
@@ -128,7 +230,7 @@ public sealed class IntervalRuleTests
     /// <summary>The rule itself, for every line against every triangle: no boxes, no order, nothing left out.</summary>
     private static List<(double A, double B)> Plain(Triangle[] triangles, IntervalLine line)
     {
-        var p = line.Points; double length = Length(line); List<(double A, double B, bool Sure)> found = [];
+        var p = line.Points; double length = Length(line); List<(double A, double B)> found = [];
         foreach (var t in triangles)
         {
             double[] xs = [t.A.X, t.B.X, t.C.X], ys = [t.A.Y, t.B.Y, t.C.Y], zs = [t.A.Z, t.B.Z, t.C.Z];
@@ -144,10 +246,20 @@ public sealed class IntervalRuleTests
             if (!Enumerable.Range(0, 3).All(i => Where(w0[i], w1[i], ref lo, ref hi))) continue;
             double gap0 = w0.Zip(zs).Sum(q => q.First * q.Second) - p[2], gap1 = w1.Zip(zs).Sum(q => q.First * q.Second) - p[5];
             double dx = ((zs[1] - zs[0]) * (ys[2] - ys[0]) - (zs[2] - zs[0]) * (ys[1] - ys[0])) / area, dy = ((xs[1] - xs[0]) * (zs[2] - zs[0]) - (xs[2] - xs[0]) * (zs[1] - zs[0])) / area, slope = Math.Sqrt(1 + dx * dx + dy * dy);
-            double least = Math.Max(Tolerance * 1e-3, Tolerance * 2e-4 * slope), own = t.Face == line.FaceA || t.Face == line.FaceB ? line.OwnError * slope : 0, bottom = zs.Min() - line.OwnError;
-            void Add(double a, double b, double beyond, bool sure) { if (Where(gap0 - beyond, gap1 - beyond, ref a, ref b)) found.Add((a, b, sure)); }
-            Add(lo, hi, Math.Max(least, own), false); Add(lo, hi, Math.Max(Math.Max(least, own), Tolerance), true);
-            if (own > least && Where(bottom - p[2], bottom - p[5], ref lo, ref hi)) { Add(lo, hi, least, false); Add(lo, hi, Math.Max(least, Tolerance), true); }
+            double least = Math.Max(Tolerance * 1e-3, Tolerance * 2e-4 * slope), sink = Math.Abs(gap1 - gap0) / length; var own = line.OwnError > 0 && (t.Face == line.FaceA || t.Face == line.FaceB);
+            var needed = Math.Max(least, own ? Tolerance : Tolerance - 4 * Tolerance * sink);
+            if (!Where(gap0 - needed, gap1 - needed, ref lo, ref hi)) continue;
+            if (!own) { found.Add((lo, hi)); continue; }
+            // Own facet: only where the line is further from it than its error, square to its plane or past one of its sides within the plane.
+            void Add(double at0, double at1) { double a = lo, b = hi; if (Where(at0, at1, ref a, ref b)) found.Add((a, b)); }
+            Add(gap0 / slope - line.OwnError, gap1 / slope - line.OwnError);
+            for (var i = 0; i < 3; i++)
+            {
+                int k = (i + 1) % 3; double ex = xs[k] - xs[i], ey = ys[k] - ys[i], ez = zs[k] - zs[i], e = Math.Sqrt(ex * ex + ey * ey + ez * ez) * slope * Math.Sign(area);
+                double mx = (ey + ez * dy) / e, my = (-ez * dx - ex) / e, mz = (-ex * dy + ey * dx) / e; // side x normal: outwards within the plane
+                double Out(int v) => mx * (p[v] - xs[i]) + my * (p[v + 1] - ys[i]) + mz * (p[v + 2] - zs[i]) - line.OwnError;
+                Add(Out(0), Out(3));
+            }
         }
         List<(double A, double B)> Union(IEnumerable<(double A, double B)> parts)
         {
@@ -155,8 +267,7 @@ public sealed class IntervalRuleTests
             foreach (var (a, b) in parts.Order()) if (all.Count == 0 || a > all[^1].B + .005 / length) all.Add((a, b)); else all[^1] = (all[^1].A, Math.Max(all[^1].B, b));
             return all;
         }
-        var any = Union(found.Select(f => (f.A, f.B))); var reach = 2 * Tolerance / length;
-        return Union(Union(found.Where(f => f.Sure).Select(f => (f.A, f.B))).Where(s => (s.B - s.A) * length > .005).Select(s => { var near = any.First(a => a.B >= s.B); return (Math.Max(near.A, s.A - reach), Math.Min(near.B, s.B + reach)); }));
+        return [.. Union(found).Where(s => (s.B - s.A) * length > .005)];
     }
     /// <summary>Length hidden in the first and not in the second.</summary>
     private static double Beyond(IEnumerable<(double A, double B)> first, IEnumerable<(double A, double B)> second)

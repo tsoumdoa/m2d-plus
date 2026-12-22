@@ -1,4 +1,5 @@
 using M2DPlus.Core;
+using M2DPlus.Core.Experimental;
 using M2DPlus.Core.Experimental.IntervalVisibility;
 using M2DPlus.Core.Experimental.RasterVisibility;
 using M2DPlus.Rhino.Experimental.IntervalVisibility;
@@ -209,7 +210,60 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         using var coarse = Run(IntervalPolicy.MeshBytes(fine.Triangles * 6L / 10) + 16 * RasterPolicy.MiB);
         Assert.True(coarse.Coarser); Assert.Equal(.8, coarse.MeshTolerance, 12); Assert.True(coarse.Triangles < fine.Triangles / 2);
         Assert.DoesNotContain(coarse.Drawing.Items, p => p.Class == LineClass.Hidden); // The outline survives the coarser mesh too.
-        Assert.Throws<MeshBudgetExceeded>(() => Run(IntervalPolicy.MeshBytes(1)));
+        Assert.Throws<MemoryRefusal>(() => Run(IntervalPolicy.MeshBytes(1)));
+    });
+
+    /// <summary>A view's key does not know how much memory was free, so a coarser drawing would be shown again when there is enough.</summary>
+    [RhinoFact] public void ACoarserDrawingIsNotReused() => host.Run(() =>
+    {
+        using var doc = Document(.1); using var ball = new Sphere(Point3d.Origin, 10_000).ToBrep();
+        using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(ball, [], "ball")]);
+        var view = View(scene.Value, "Top"); var input = scene.Value.Prepare(default).Select(s => new VisibilityInput(s.Geometry, s)).ToArray();
+        ViewDrawing Draw(long budget)
+        {
+            var output = new ViewDrawing { Frame = view.Resolve(scene.Value.Bounds, .1), Tolerance = .1, Settings = view.Settings, Reuse = DrawingReuse.Reusable };
+            ProjectionRoute.Solve(input, output, view, new() { IsWorker = true, MeshEngineBudgetBytes = budget }, scene.Value, default); return output;
+        }
+        using var whole = IntervalProjection.Solve(input, view, view.Resolve(scene.Value.Bounds, .1), .1, .01, 1, 8, true, long.MaxValue, new(), default);
+        var small = IntervalPolicy.MeshBytes(whole.Triangles * 6L / 10); Assert.True(small > RasterPolicy.MinimumProjection(scene.Value.Cost));
+        using var fine = Draw(long.MaxValue); Assert.True(fine.IntervalRan, fine.Info); Assert.Equal(DrawingReuse.Reusable, fine.Reuse); Assert.DoesNotContain("coarser than usual", fine.Info);
+        using var coarse = Draw(small); Assert.True(coarse.IntervalRan, coarse.Info); Assert.Equal(DrawingReuse.NonReusable, coarse.Reuse); Assert.Contains("coarser than usual", coarse.Info);
+    });
+
+    /// <summary>A line of many short segments inside a box: next to nothing to mesh or to draw, much work for the engine.</summary>
+    private static PolylineCurve Zigzag(int count) => new(Enumerable.Range(0, count).Select(i => new Point3d(1 + 8d * i / count, 1 + 8 * (i & 1), 5)));
+
+    [RhinoFact] public void WhenTheEngineItselfRefusesForMemoryTheWholeViewGoesToHld() => host.Run(() =>
+    {
+        using var doc = Document(); using var body = Cube(); using var line = Zigzag(400_000);
+        using var cache = new SceneCache(); using var small = BaselineTests.Capture(doc, cache, [new(body, [], "body")]);
+        var view = View(small.Value, "Top", extra: "hidden=off"); var frame = view.Resolve(small.Value.Bounds, .001);
+        VisibilityInput[] input = [.. small.Value.Prepare(default).Select(s => new VisibilityInput(s.Geometry, s)), new(line, new PreparedLeaf("line", [], line))];
+        long Run(long budget) { using var result = IntervalProjection.Solve(input, view, frame, .001, .01, 1, 8, true, budget, new(), default); return result.EstimatedBytes; }
+        // The largest budget that is still too small is the one where only the last step, the engine, does not fit.
+        long low = 64 * RasterPolicy.MiB, high = Run(long.MaxValue) * 2;
+        while (high - low > RasterPolicy.MiB) { var middle = (low + high) / 2; try { Run(middle); high = middle; } catch (Exception e) when (MemoryRefusal.Is(e)) { low = middle; } }
+        Assert.Contains("hidden-line work exceeds", Assert.IsType<MemoryRefusal>(Record.Exception(() => Run(low))).Message);
+        Assert.True(low > RasterPolicy.MinimumProjection(small.Value.Cost), $"{low} bytes");
+        using var output = new ViewDrawing { Frame = frame, Tolerance = .001, Settings = view.Settings, Reuse = DrawingReuse.Reusable }; var report = output.Report;
+        ProjectionRoute.Solve(input, output, view, new() { IsWorker = true, MeshEngineBudgetBytes = low }, small.Value, default);
+        Assert.Equal(1, output.NativeCalls); Assert.False(output.IntervalRan); Assert.Equal(report, output.Report); Assert.NotEmpty(output.Items); Assert.Equal(DrawingReuse.NonReusable, output.Reuse);
+        Assert.Contains(output.Diagnostics, d => d.StartsWith(IntervalPolicy.Label + " engine:") && d.Contains("hidden-line work exceeds") && d.Contains("whole view"));
+    });
+
+    [RhinoFact] public void CancellingWhileTheEngineWorksStopsItAndNeverStartsHld() => host.Run(() =>
+    {
+        using var doc = Document(); using var body = Cube(); using var line = Zigzag(1_000_000);
+        using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(body, [], "body")]);
+        var view = View(scene.Value, "Top"); VisibilityInput[] input = [.. scene.Value.Prepare(default).Select(s => new VisibilityInput(s.Geometry, s)), new(line, new PreparedLeaf("line", [], line))];
+        using var output = new ViewDrawing { Frame = view.Resolve(scene.Value.Bounds, .001), Tolerance = .001, Settings = view.Settings, Reuse = DrawingReuse.Reusable };
+        using var cancel = new CancellationTokenSource(); var calls = NativeDrawing.HldCalls; var done = false;
+        // Meshing, edges and outlines are over, so the lines are being solved.
+        var watch = Task.Run(() => { SpinWait.SpinUntil(() => Volatile.Read(ref done) || output.Phases.Seconds.Count >= 3); cancel.Cancel(); });
+        try { Assert.ThrowsAny<OperationCanceledException>(() => ProjectionRoute.Solve(input, output, view, new() { IsWorker = true, MeshEngineBudgetBytes = long.MaxValue }, scene.Value, cancel.Token)); }
+        finally { Volatile.Write(ref done, true); watch.Wait(); }
+        Assert.Contains(IntervalProjection.Outlines, output.Phases.Seconds.Keys);
+        Assert.Equal(calls, NativeDrawing.HldCalls); Assert.Empty(output.Items); Assert.Equal(DrawingReuse.NonReusable, output.Reuse);
     });
 
     [RhinoFact] public void BorrowedMeshesStayUnchangedAndCancellationNeverStartsHld() => host.Run(() =>

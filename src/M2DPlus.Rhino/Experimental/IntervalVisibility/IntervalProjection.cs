@@ -1,4 +1,5 @@
 using M2DPlus.Core;
+using M2DPlus.Core.Experimental;
 using M2DPlus.Core.Experimental.IntervalVisibility;
 using M2DPlus.Core.Experimental.RasterVisibility;
 using M2DPlus.Rhino.Experimental.Shared;
@@ -27,6 +28,13 @@ internal static class IntervalProjection
     internal static Result Solve(IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame, double tolerance, double angle,
         double millimetresPerUnit, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token)
     {
+        var (result, coarser) = IntervalPolicy.WithinMemory(IntervalPolicy.MeshTolerance(tolerance, millimetresPerUnit), millimetresPerUnit,
+            mesh => Draw(inputs, view, frame, tolerance, angle, mesh, threads, parallelNative, budgetBytes, phases, token));
+        return result with { Coarser = coarser };
+    }
+    private static Result Draw(IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame, double tolerance, double angle,
+        double meshTolerance, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         using var phase = phases.Start(Meshing);
         var batch = new ProjectionBatch(IntervalPolicy.Label, IntervalPolicy.MeshBytes, inputs, view, frame, tolerance, angle, threads, parallelNative, budgetBytes, token);
@@ -34,13 +42,7 @@ internal static class IntervalProjection
         var sampled = Array.Empty<Sampled?>(); var output = Array.Empty<List<DrawingPiece>?>();
         try
         {
-            var meshTolerance = IntervalPolicy.MeshTolerance(tolerance, millimetresPerUnit); var coarser = false;
-            try { batch.Tessellate(meshTolerance); }
-            catch (Exception error) when (MeshTooLarge(error))
-            {
-                coarser = true; meshTolerance = IntervalPolicy.CoarserMeshTolerance(meshTolerance, millimetresPerUnit);
-                batch.Tessellate(meshTolerance);
-            }
+            batch.Tessellate(meshTolerance);
             batch.RetainedBytes = IntervalPolicy.MeshBytes(batch.Triangles.Length);
             phase.Next(Edges); batch.AddEdges(); batch.DisposeMeshes(); // The triangles are copied; only mesh edges needed the meshes.
             phase.Next(Outlines); var silhouettes = batch.AddSilhouettes(faces: true);
@@ -55,7 +57,7 @@ internal static class IntervalProjection
                 sampled[i] = line;
                 var used = Interlocked.Add(ref sampleBytes, line.Points.LongLength * 8 + line.Parameters.LongLength * 8 + (long)line.Curve.MemoryEstimate() + 128);
                 if (batch.RetainedBytes + batch.CandidateBytes + used > budgetBytes)
-                    throw new NotSupportedException(IntervalPolicy.Label + " memory admission: sampled lines exceed budget");
+                    throw new MemoryRefusal(IntervalPolicy.Label + " memory admission: sampled lines exceed budget");
             });
             var drawn = sampled.OfType<Sampled>().ToArray();
             var lines = new List<IntervalLine>(drawn.Length);
@@ -91,7 +93,7 @@ internal static class IntervalProjection
             });
             foreach (var made in output) { drawing.Pieces.AddRange(made!); made!.Clear(); }
             batch.AddPoints(drawing, (i, _) => pieces[first[pointLine[i]]].Visible);
-            return new(drawing, meshTolerance, coarser, batch.Triangles.Length, candidates.Count, silhouettes, batch.InvalidInputs,
+            return new(drawing, meshTolerance, false, batch.Triangles.Length, candidates.Count, silhouettes, batch.InvalidInputs,
                 checked(batch.RetainedBytes + batch.CandidateBytes + batch.OutputBytes));
         }
         catch
@@ -106,9 +108,6 @@ internal static class IntervalProjection
             batch.DisposeCandidates(); batch.DisposeMeshes();
         }
     }
-
-    private static bool MeshTooLarge(Exception error) => error is MeshBudgetExceeded ||
-        error is AggregateException aggregate && aggregate.Flatten().InnerExceptions.All(e => e is MeshBudgetExceeded);
 
     /// <summary>The candidate as a polyline within <paramref name="error"/> of the curve, or null when it projects to nothing.</summary>
     private static Sampled? Sample(Candidate candidate, Transform worldToLocal, double error, double tolerance)

@@ -1,3 +1,4 @@
+using M2DPlus.Core.Experimental;
 using M2DPlus.Core.Experimental.RasterVisibility;
 using M2DPlus.Core;
 using M2DPlus.Rhino.Services;
@@ -157,7 +158,7 @@ internal sealed class ProjectionBatch
             // These retained indices are covered by the per-triangle mesh envelope.
             var minimumCount = batch.Sum(p => (long)p.Mesh.Faces.Count);
             if (_meshBytes(Interlocked.Add(ref meshTriangles, minimumCount)) > _budget)
-                throw new MeshBudgetExceeded(_engine);
+                throw new MemoryRefusal(_engine + " memory admission: tessellation exceeds projection budget");
             var faces = meshFaces[i] = new int[batch.Count][];
             long count = 0;
             for (var m = 0; m < batch.Count; m++)
@@ -171,7 +172,7 @@ internal sealed class ProjectionBatch
             }
             triangleCounts[i] = checked((int)count);
             if (_meshBytes(Interlocked.Add(ref meshTriangles, count - minimumCount)) > _budget)
-                throw new MeshBudgetExceeded(_engine);
+                throw new MemoryRefusal(_engine + " memory admission: tessellation exceeds projection budget");
         });
         var triangles = new RasterBuffer.Triangle[checked((int)meshTriangles)];
         var triangleOffsets = new int[_inputs.Count + 1];
@@ -193,7 +194,7 @@ internal sealed class ProjectionBatch
                 try
                 {
                     if (_meshBytes(meshTriangles) + active > _budget)
-                        throw new NotSupportedException(_engine + " memory admission: bulk vertex extraction exceeds budget");
+                        throw new MemoryRefusal(_engine + " memory admission: bulk vertex extraction exceeds budget");
                     var vertices = mesh.Vertices.ToPoint3dArray();
                     for (var v = 0; v < vertices.Length; v++)
                     {
@@ -225,7 +226,7 @@ internal sealed class ProjectionBatch
     {
         _curves.Add(curve);
         var used = Interlocked.Add(ref _candidateBytes, checked((long)curve.MemoryEstimate() + 256 + adjacent.Length * 4));
-        if (RetainedBytes + used > _budget) throw new NotSupportedException(_engine + " memory admission: candidate curves exceed budget");
+        if (RetainedBytes + used > _budget) throw new MemoryRefusal(_engine + " memory admission: candidate curves exceed budget");
         return new(curve, input, adjacent, feature, profile);
     }
 
@@ -325,7 +326,7 @@ internal sealed class ProjectionBatch
         {
             var used = Interlocked.Add(ref _outputBytes, checked((long)part.MemoryEstimate() + (long)depth.MemoryEstimate() + 1024));
             if (RetainedBytes + _candidateBytes + used > _budget)
-                throw new NotSupportedException(_engine + " memory admission: output fragments exceed budget");
+                throw new MemoryRefusal(_engine + " memory admission: output fragments exceed budget");
             return new(part, candidate.Input.Source, visible ? LineClass.Visible : LineClass.Hidden, depth)
             { Profile = candidate.Profile, FarCandidate = candidate.Input.Far };
         }
@@ -360,5 +361,3 @@ internal sealed class ProjectionBatch
 /// <summary>A deterministic source/domain refusal, distinct from live memory admission or native failure.</summary>
 internal sealed class ProjectionSourceRefusal(string message) : NotSupportedException(message);
 
-/// <summary>The meshes alone are too large. A coarser mesh may fit.</summary>
-internal sealed class MeshBudgetExceeded(string engine) : NotSupportedException(engine + " memory admission: tessellation exceeds projection budget");

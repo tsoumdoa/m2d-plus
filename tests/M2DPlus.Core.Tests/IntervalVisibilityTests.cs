@@ -1,3 +1,4 @@
+using M2DPlus.Core.Experimental;
 using M2DPlus.Core.Experimental.IntervalVisibility;
 using M2DPlus.Core.Experimental.RasterVisibility;
 using Xunit;
@@ -193,7 +194,7 @@ public sealed class IntervalVisibilityTests
         foreach (var budget in new[] { 1000, whole.EstimatedBytes }) foreach (var threads in new[] { 1, 4 })
         {
             var error = Assert.ThrowsAny<Exception>(() => IntervalEngine.Solve(triangles, scene.Lines, Tolerance, threads, budget));
-            Assert.All<Exception>(error is AggregateException many ? many.Flatten().InnerExceptions : new[] { error }, e => Assert.Contains("memory admission", Assert.IsType<NotSupportedException>(e).Message));
+            Assert.All<Exception>(error is AggregateException many ? many.Flatten().InnerExceptions : new[] { error }, e => Assert.Contains("memory admission", Assert.IsType<MemoryRefusal>(e).Message));
         }
         Assert.Equal(whole.Pieces, IntervalEngine.Solve(triangles, scene.Lines, Tolerance, 4, 64 * RasterPolicy.MiB).Pieces);
         using var cancel = new CancellationTokenSource(); cancel.Cancel();

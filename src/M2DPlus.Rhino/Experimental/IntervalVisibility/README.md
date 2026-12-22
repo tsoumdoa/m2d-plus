@@ -15,7 +15,8 @@ yet**. No time or picture from a real drawing exists.
 3. `IntervalEngine` (Core) computes where triangles hide each line. A triangle hides a straight
    segment where four linear conditions hold, so each hidden stretch is solved directly. There
    are no pixels and no samples. The work is divided over boxes of the drawing plane, and stops
-   at the first solid layer in each box.
+   at the first solid layer in each box. Two cuts in a row that leave most of the pairs of a line and a triangle end it
+   too: lines stacked at one height, such as a floor seen edge-on, never come apart.
 4. The pieces are cut from the true curves and go through the ordinary crop, Cut precedence,
    min visible, tree/Key, placement, preview and Bake.
 
@@ -26,15 +27,16 @@ and another compares the engine with the plain rule, every line against every tr
 
 ## Flush surfaces
 
-A surface up to the drawing tolerance in front of a line hides nothing by itself. Where the line sinks further, it is
-hidden from the point where it is the tolerance behind, and for up to twice the tolerance along the line
-before that. Without this second part, an edge going behind a face would leave a short stub at most corners.
+A surface up to the drawing tolerance in front of a line that runs along it hides nothing. Where a line sinks into a
+surface at an angle, that would leave a visible stub past the crossing at most corners, so the tolerance shrinks with
+the angle: by the depth the line gains over four tolerances of its length. At slopes above about 1:4 nothing is left of it.
 
-- The answer is the same however a flat face is cut into triangles.
-- The price: a line that sinks into a face at a very flat angle stays visible until it is the tolerance deep.
-  At a slope of 1:100 and a tolerance of 0.5 mm that is about 49 mm of line past the true crossing.
-- A longer reach was worse on the public house. From four times the tolerance, visible edges of nearly flush roof
-  tiles were lost: 16 mm of drawn line in jh-top at 4 times, 784 mm at 100 times, none at twice.
+- Only the line and the plane of one triangle count. The answer is the same however a flat face is cut into
+  triangles, and whatever else stands in front of the line.
+- The price: a line that sinks at a very flat angle stays visible until it is almost the tolerance deep. With a tolerance
+  of 0.5 mm that is about 4 mm of line at 1:12, 8 mm at 1:20 and 48 mm at 1:100.
+- Four is measured on the public house. 1 leaves stubs at many corners, 4 to 10 score the same, and from 15 up
+  visible edges of nearly flush roof tiles are lost.
 
 ## Curved faces
 
@@ -49,8 +51,10 @@ house, 848 mm were the rims and outlines of round parts, hidden by their own fac
   line error and the edge's own tolerance together, measured square to the facet. A silhouette
   gets the drawing tolerance instead of an edge tolerance, because Rhino computes it to that.
   A full turn of a face, such as the near side of a pipe, still hides lines on its far side.
-- **Steep facets:** near an outline, 0.1 mm sideways can be many millimetres in depth. The allowance therefore
-  applies only as deep as the facet itself goes. A line below the facet's lowest corner is hidden.
+- **Steep facets:** near an outline, 0.1 mm sideways can be many millimetres in depth. The distance is therefore
+  measured to the facet itself, not to its endless plane: a line past one of the facet's sides by more than the
+  allowance is hidden as well.
+- **Own faces keep the whole flush tolerance**, at any angle, because a facet's angle is not that of the true face.
 - **Mesh inputs** are exact, so their edges get no allowance.
 
 Checked outside Rhino with exact rays on the public house, with the mesh deliberately shifted
@@ -58,9 +62,9 @@ against the reference (mm of line, of about 1,831 m in jh-iso):
 
 | View | Wrongly hidden | Wrongly visible | Lost ink | Not scored |
 | --- | --- | --- | --- | --- |
-| jh-iso | 24.2 | 268.0 | 0 | 39 m |
-| jh-top | 21.1 | 29.8 | 0 | 408 m |
-| jh-plan | 0.1 | 20.1 | 0.1 | 697 m |
+| jh-iso | 21.8 | 264.8 | 0 | 39 m |
+| jh-top | 10.5 | 29.8 | 0 | 408 m |
+| jh-plan | 0.6 | 20.1 | 0.1 | 697 m |
 
 The prototype, without the own-face rule, wrongly hid 868.7, 423.9 and 0.1 mm, and lost 412.0, 60.1 and 0.1 mm of ink.
 
@@ -73,7 +77,10 @@ Known limits:
 - A line can still be wrong by about the mesh error where **another** round part touches or grazes it.
   This is the remaining wrongly visible length above.
 - A round wall made of two half cylinders has two faces, and the second does not know the rim of
-  the first. In a steep view of 16 holes, 44 mm of 7,056 mm stayed wrongly hidden, in stretches up to 4.4 mm.
+  the first. In a steep view of 16 holes, 71 mm of 7,056 mm stayed wrongly hidden, in stretches up to 6.9 mm.
+- A facet does not know its neighbours. Where the nearest point of a steep own face lies across the side of a facet,
+  a few millimetres of line can be hidden.
+- Sites of hundreds of kilometres: the rounding allowance grows with the drawing, so a steep, narrow wall may hide nothing.
 - Lines that coincide can be drawn twice, as in Raster.
 
 ## When HLD takes over
@@ -87,7 +94,7 @@ Cut-only and zero-depth views keep their path without projection.
 
 The reservation, worker sizing and macOS check are Raster's (`RasterPolicy`). If the fine mesh does
 not fit, one coarser mesh is tried (8 times, and never finer than 0.1 mm), with a grey remark. If that
-does not fit either, HLD draws the view. The engine counts its own tables against the same budget, in 64 bits.
+does not fit either, HLD draws the view. A coarser drawing is not kept for reuse. The engine counts its own tables against the same budget, in 64 bits.
 These are estimates, not hard limits; the worker's Job Object is the hard limit.
 
 ## Keys and transport

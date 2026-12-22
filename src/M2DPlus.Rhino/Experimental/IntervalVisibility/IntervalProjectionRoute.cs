@@ -20,7 +20,10 @@ internal static class IntervalProjectionRoute
         const string Name = IntervalPolicy.Label;
         output._diagnostics.Add(FormattableString.Invariant($"{Name} engine: experimental; curved faces are approximated by flat facets within about {result.MeshTolerance * scene.MillimetresPerUnit:G3} mm; small gaps, contacts, grazing faces and duplicate strokes may differ from HLD; visibility not certified. Policy={IntervalPolicy.Identity}."));
         if (result.Coarser)
+        {
+            output.Reuse = DrawingReuse.NonReusable; // The view's key does not know how much memory was free.
             output._diagnostics.Add($"{Name} engine: a finer mesh did not fit the memory reserved for this view, so curved faces are coarser than usual.");
+        }
         if (result.InvalidInputs > 0)
             output._diagnostics.Add($"{Name} engine: {result.InvalidInputs} prepared geometries fail Rhino validity checks; their tessellations and linework are approximate, not certified.");
         output._diagnostics.Add($"{Name} threading: native={(settings.IsWorker && threads > 1 ? "parallel (isolated worker)" : "serial")}; managed={(threads > 1 ? "parallel" : "serial")}; reserved projection bytes={budget}.");
