@@ -101,6 +101,16 @@ public sealed class PreparedScene : IDisposable
     public BoundingBox Bounds { get; }
     /// <summary>World input bounds captured once with the scene, shared by all view previews without native reads.</summary>
     internal IReadOnlyList<(BoundingBox Bounds, SourceSection Section)> FrameBounds { get; }
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, BoundingBox> _loose = new();
+    /// <summary>Whether <see cref="FrameBounds"/> describes the prepared geometry of a leaf; a nonuniform transform rebuilds it.</summary>
+    internal bool HasFaithfulBounds(int leaf) => _leaves[leaf].Chain.Length == 0 ||
+        Combined(_leaves[leaf].Chain).SimilarityType != TransformSimilarityType.NotSimilarity;
+    /// <summary>The non-tight world box section classification reads from the prepared leaf, without preparing the scene.</summary>
+    internal BoundingBox LooseBounds(int leaf) => _loose.GetOrAdd(leaf, i =>
+    {
+        using var copy = _leaves[i].Geometry.Value.Copy();
+        return copy.Transform(Combined(_leaves[i].Chain)) ? copy.GetBoundingBox(false) : BoundingBox.Unset;
+    });
     public double Tolerance { get; }
     internal bool Millimetres { get; }
     internal double MillimetresPerUnit { get; }

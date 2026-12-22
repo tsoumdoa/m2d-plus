@@ -28,4 +28,14 @@ internal static class SectionProjectionBounds
         if (nearSide > 0 || farSide > 0) return SectionProjectionRelation.Excluded;
         return nearSide < 0 && farSide < 0 ? SectionProjectionRelation.Projection : SectionProjectionRelation.Section;
     }
+
+    /// <summary>The near half of <see cref="Classify"/> for a box already read: wholly on the viewer's side of the cut.</summary>
+    internal static bool InFront(BoundingBox bounds, Plane near, double tolerance)
+    {
+        if (!bounds.IsValid) return false;
+        var corners = bounds.GetCorners();
+        double magnitude = corners.Max(p => Math.Max(p.DistanceTo(Point3d.Origin), near.Origin.DistanceTo(Point3d.Origin)));
+        double margin = ViewSourceCull.Margin(tolerance, magnitude);
+        return corners.All(p => near.DistanceTo(p) > margin);
+    }
 }
