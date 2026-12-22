@@ -56,6 +56,17 @@ public sealed class IntervalRuleTests
         Assert.True(Hidden([flat, steep], line) >= Hidden([steep], line) - 1e-6);
     }
 
+    [Fact] public void AFreeCurveNearASlopeIsMeasuredSquareToIt()
+    {
+        // The slope rises 5 in 1 across the line, so 2 in front along the view is .39 square to it, and 4 is .78.
+        Triangle[] Slope(double gap) => [Tri(0, -10, -50, gap - 250, 110, -50, gap - 250, 110, 50, gap + 250), Tri(0, -10, -50, gap - 250, 110, 50, gap + 250, -10, 50, gap + 250)];
+        double[] line = [0, 0, 0, 100, 0, 0];
+        Assert.Equal(0, Hidden(Slope(2), new IntervalLine(line, OwnError: .6))); // drawn on it, as far as anyone can tell
+        Assert.Equal(100, Hidden(Slope(4), new IntervalLine(line, OwnError: .6)), 3);
+        Assert.Equal(100, Hidden(Slope(2), new IntervalLine(line, 1, -1, .6)), 3); // the edge of another face
+        Assert.Equal(100, Hidden(Slope(2), new IntervalLine(line)), 3);
+    }
+
     [Fact] public void ASteepOwnFacetHidesWhatLiesDeeperThanTheFacet()
     {
         // A facet as near an outline: half a millimetre wide and 25 deep, so 0.1 mm sideways is 5 mm in depth.
@@ -162,7 +173,7 @@ public sealed class IntervalRuleTests
         for (var i = 0; i < lines.Length; i++) Assert.Equal(Plain(faces, Inside(lines[i])).Sum(h => h.B - h.A) * Length(lines[i]), solved.Pieces.Where(p => p.Line == i && !p.Visible).Sum(p => p.To - p.From) * Length(lines[i]), 2);
     }
 
-    [Fact] public void AnyMemoryRefusalGetsOneCoarserAttempt()
+    [Fact] public void AViewGetsTheFinestMeshThatFits()
     {
         // The engine itself refuses the fine mesh, from parallel work too, and has room for the coarse one.
         IntervalLine[] lines = [new([0, 5, 0, 900, 5, 0])]; List<double> asked = [];
@@ -172,8 +183,10 @@ public sealed class IntervalRuleTests
         }
         var need = Draw(.1, long.MaxValue).EstimatedBytes; asked.Clear();
         var fine = IntervalPolicy.WithinMemory(.1, 1, m => Draw(m, need * 2)); Assert.False(fine.Coarser); Assert.Equal([.1], asked); asked.Clear();
-        var coarse = IntervalPolicy.WithinMemory(.1, 1, m => Draw(m, need / 2)); Assert.True(coarse.Coarser); Assert.Equal(2, asked.Count); Assert.Equal(.8, asked[1], 12); asked.Clear();
-        Assert.True(MemoryRefusal.Is(Record.Exception(() => IntervalPolicy.WithinMemory(.1, 1, m => Draw(m, 1000)))!)); Assert.Equal(2, asked.Count); asked.Clear();
+        var coarse = IntervalPolicy.WithinMemory(.1, 1, m => Draw(m, need / 2)); Assert.True(coarse.Coarser); Assert.Equal([.1, .2, .4], asked); asked.Clear();
+        Assert.True(MemoryRefusal.Is(Record.Exception(() => IntervalPolicy.WithinMemory(.1, 1, m => Draw(m, 1000)))!)); Assert.Equal([.1, .2, .4, .8], asked); asked.Clear();
+        // A very fine document tolerance first gives way to 0.1 mm. Here the document is in metres.
+        Assert.True(MemoryRefusal.Is(Record.Exception(() => IntervalPolicy.WithinMemory(1e-6, 1000, m => Draw(m * 1000, 1000)))!)); Assert.Equal([.001, .1, .2, .4, .8], asked.Select(m => Math.Round(m, 9))); asked.Clear();
         Assert.False(MemoryRefusal.Is(new AggregateException(new MemoryRefusal("full"), new InvalidOperationException("other")))); Assert.False(MemoryRefusal.Is(new NotSupportedException()));
         Assert.Throws<InvalidOperationException>(() => IntervalPolicy.WithinMemory<int>(.1, 1, m => { asked.Add(m); throw new InvalidOperationException(); })); Assert.Single(asked);
     }
@@ -235,7 +248,7 @@ public sealed class IntervalRuleTests
             if (!Enumerable.Range(0, 3).All(i => Where(w0[i], w1[i], ref lo, ref hi))) continue;
             double gap0 = w0.Zip(zs).Sum(q => q.First * q.Second) - p[2], gap1 = w1.Zip(zs).Sum(q => q.First * q.Second) - p[5];
             double dx = ((zs[1] - zs[0]) * (ys[2] - ys[0]) - (zs[2] - zs[0]) * (ys[1] - ys[0])) / area, dy = ((xs[1] - xs[0]) * (zs[2] - zs[0]) - (xs[2] - xs[0]) * (zs[1] - zs[0])) / area, slope = Math.Sqrt(1 + dx * dx + dy * dy);
-            double least = Math.Max(Tolerance * 1e-3, Tolerance * 2e-4 * slope), sink = Math.Abs(gap1 - gap0) / length; var own = line.OwnError > 0 && (t.Face == line.FaceA || t.Face == line.FaceB);
+            double least = Math.Max(Tolerance * 1e-3, Tolerance * 2e-4 * slope), sink = Math.Abs(gap1 - gap0) / length; var own = line.OwnError > 0 && (line.FaceA < 0 || t.Face == line.FaceA || t.Face == line.FaceB);
             var needed = Math.Max(least, own ? Tolerance : Tolerance - 4 * Tolerance * sink);
             if (!Where(gap0 - needed, gap1 - needed, ref lo, ref hi)) continue;
             if (!own) { found.Add((lo, hi)); continue; }

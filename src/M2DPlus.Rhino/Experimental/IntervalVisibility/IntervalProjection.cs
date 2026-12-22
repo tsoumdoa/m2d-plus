@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using M2DPlus.Core;
 using M2DPlus.Core.Experimental;
 using M2DPlus.Core.Experimental.IntervalVisibility;
@@ -28,23 +29,39 @@ internal static class IntervalProjection
     internal static Result Solve(IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame, double tolerance, double angle,
         double millimetresPerUnit, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token)
     {
-        var (result, coarser) = IntervalPolicy.WithinMemory(IntervalPolicy.MeshTolerance(tolerance, millimetresPerUnit), millimetresPerUnit,
-            mesh => Draw(inputs, view, frame, tolerance, angle, mesh, threads, parallelNative, budgetBytes, phases, token));
+        var finest = IntervalPolicy.MeshTolerance(tolerance, millimetresPerUnit);
+        var sample = inputs.Where((_, i) => i % IntervalPolicy.SampleStep == IntervalPolicy.SampleStep - 1).ToArray();
+        var (result, coarser) = IntervalPolicy.WithinMemory(finest, millimetresPerUnit, mesh =>
+        {
+            if (sample.Length > 0 && !IntervalPolicy.IsCoarsest(mesh, millimetresPerUnit)) RefuseEarly(mesh);
+            return Draw(inputs, view, frame, tolerance, angle, mesh, IntervalPolicy.FreeCurveError(finest, mesh), threads, parallelNative, budgetBytes, phases, token);
+        });
         return result with { Coarser = coarser };
+
+        // Meshing part of the scene first saves most of a mesh that would be thrown away. The guess depends on the scene only.
+        void RefuseEarly(double mesh)
+        {
+            using var phase = phases.Start(Meshing);
+            var part = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, sample, view, frame, tolerance, angle, threads, parallelNative, budgetBytes, token);
+            try { part.Tessellate(mesh); } finally { part.DisposeMeshes(); }
+            if (RasterPolicy.MeshBytes(part.Triangles.LongLength * inputs.Count / sample.Length) > budgetBytes)
+                throw new MemoryRefusal(IntervalPolicy.Label + " memory admission: tessellation is expected to exceed projection budget");
+        }
     }
     private static Result Draw(IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame, double tolerance, double angle,
-        double meshTolerance, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token)
+        double meshTolerance, double freeCurveError, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using var phase = phases.Start(Meshing);
-        var batch = new ProjectionBatch(IntervalPolicy.Label, IntervalPolicy.MeshBytes, inputs, view, frame, tolerance, angle, threads, parallelNative, budgetBytes, token);
+        var batch = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, inputs, view, frame, tolerance, angle, threads, parallelNative, budgetBytes, token);
         var drawing = new ViewDrawing { Name = view.Name, Frame = frame, Settings = view.Settings, Tolerance = tolerance };
         var sampled = Array.Empty<Sampled?>(); var output = Array.Empty<List<DrawingPiece>?>();
         try
         {
             batch.Tessellate(meshTolerance);
-            batch.RetainedBytes = IntervalPolicy.MeshBytes(batch.Triangles.Length);
+            batch.RetainedBytes = RasterPolicy.MeshBytes(batch.Triangles.Length);
             phase.Next(Edges); batch.AddEdges(); batch.DisposeMeshes(); // The triangles are copied; only mesh edges needed the meshes.
+            batch.RetainedBytes = batch.Triangles.LongLength * Unsafe.SizeOf<RasterBuffer.Triangle>(); // The engine's own table takes less than the meshes did.
             phase.Next(Outlines); var silhouettes = batch.AddSilhouettes(faces: true);
             phase.Next(Lines);
 
@@ -65,7 +82,8 @@ internal static class IntervalProjection
             {
                 var faces = line.Candidate.Faces;
                 // A mesh edge is a side of its own triangles. Every other line and its faces are approximated separately.
-                var error = line.Candidate.Input.Geometry is Mesh ? 0 : meshTolerance + lineTolerance + line.Candidate.Error;
+                // A curve without a face may have been drawn on any of them.
+                var error = line.Candidate.Input.Geometry is Mesh ? 0 : faces.Length == 0 ? freeCurveError : meshTolerance + lineTolerance + line.Candidate.Error;
                 lines.Add(new(line.Points, faces.Length > 0 ? faces[0] : -1, faces.Length > 1 ? faces[1] : -1, error));
             }
             var pointLine = new Dictionary<int, int>();
@@ -73,10 +91,8 @@ internal static class IntervalProjection
                 if (inputs[i].Geometry is Point point)
                 { var p = batch.Local(point.Location); pointLine[i] = lines.Count; lines.Add(new([p.X, p.Y, p.Z])); }
 
-            // The engine charges its own triangle table, so only Rhino's meshes and the extracted triangles count here.
-            var held = checked(RasterPolicy.MeshBytes(batch.Triangles.Length) + sampleBytes);
-            // Surfaces of a coarser mesh are flush within its own error, not the drawing tolerance.
-            var solved = IntervalEngine.Solve(batch.Triangles, lines, Math.Max(tolerance, meshTolerance), threads,
+            var held = checked(batch.RetainedBytes + sampleBytes);
+            var solved = IntervalEngine.Solve(batch.Triangles, lines, tolerance, threads,
                 budgetBytes - held - batch.CandidateBytes, token);
             batch.RetainedBytes = checked(held + solved.EstimatedBytes);
 

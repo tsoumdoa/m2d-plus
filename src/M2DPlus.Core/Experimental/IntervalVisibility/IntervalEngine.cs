@@ -6,7 +6,7 @@ namespace M2DPlus.Core.Experimental.IntervalVisibility;
 
 /// <summary>One line to classify, in view space: X right, Y up, larger Z nearer the viewer.</summary>
 /// <param name="Points">xyz of each vertex. One vertex is a point, which gets a single piece.</param>
-/// <param name="FaceA">A face this line lies on, or -1.</param>
+/// <param name="FaceA">A face this line lies on, or -1 when that is not known: it may then lie on any of them.</param>
 /// <param name="OwnError">How far the line and its own faces' facets may disagree, square to the facet. Its own faces
 /// hide it only when they are further in front than this.</param>
 public readonly record struct IntervalLine(double[] Points, int FaceA = -1, int FaceB = -1, double OwnError = 0);
@@ -422,7 +422,7 @@ public sealed class IntervalEngine
     private static double Lowest(in Segment g, in Part p) => Math.Min(g.Z + g.Dz * p.T0, g.Z + g.Dz * p.T1);
     /// <summary>How far in front a line's own approximated face must be before it hides the line; 0 for all other faces.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private double Allowance(in Tri f, in Segment g) => g.OwnError > 0 && (f.Face == g.FaceA || f.Face == g.FaceB) ? Math.Max(_tolerance, g.OwnError * f.Slope) : 0;
+    private double Allowance(in Tri f, in Segment g) => g.OwnError > 0 && (g.FaceA < 0 || f.Face == g.FaceA || f.Face == g.FaceB) ? Math.Max(_tolerance, g.OwnError * f.Slope) : 0;
     /// <summary>
     /// The cover hides all that f could hide inside the box, whatever the line. Being in front is not enough where the cover needs a
     /// larger distance than f before it counts: by its slope, by its angle to the line, or as the own face of a line here

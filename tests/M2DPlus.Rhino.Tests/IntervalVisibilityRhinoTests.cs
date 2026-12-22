@@ -198,20 +198,30 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
 
     [RhinoFact] public void TooLittleMemoryFirstMakesTheMeshCoarserThenRefuses() => host.Run(() =>
     {
-        using var ball = new Sphere(Point3d.Origin, 10_000).ToBrep(); var source = new PreparedLeaf("ball", [], ball);
-        var view = ViewRequest.Parse("Top"); var frame = new Rectangle3d(Plane.WorldXY, new Interval(-10_000, 10_000), new Interval(-10_000, 10_000));
+        using var ball = new Sphere(Point3d.Origin, 5_000).ToBrep(); var source = new PreparedLeaf("ball", [], ball);
+        var view = ViewRequest.Parse("Top"); var frame = new Rectangle3d(Plane.WorldXY, new Interval(-5_000, 5_000), new Interval(-5_000, 5_000));
         IntervalProjection.Result Run(long budget) => IntervalProjection.Solve([new(ball, source)], view, frame, .1, .01, 1, 4, false, budget, new(), default);
         using var fine = Run(long.MaxValue); Assert.False(fine.Coarser); Assert.Equal(.1, fine.MeshTolerance);
-        using var coarse = Run(IntervalPolicy.MeshBytes(fine.Triangles * 6L / 10) + 16 * RasterPolicy.MiB);
-        Assert.True(coarse.Coarser); Assert.Equal(.8, coarse.MeshTolerance, 12); Assert.True(coarse.Triangles < fine.Triangles / 2);
+        using var coarse = Run(RasterPolicy.MeshBytes(fine.Triangles * 7L / 10));
+        Assert.True(coarse.Coarser); Assert.Equal(.2, coarse.MeshTolerance, 12); Assert.True(coarse.Triangles < fine.Triangles * 6L / 10);
         Assert.DoesNotContain(coarse.Drawing.Items, p => p.Class == LineClass.Hidden); // The outline survives the coarser mesh too.
-        Assert.Throws<MemoryRefusal>(() => Run(IntervalPolicy.MeshBytes(1)));
+        Assert.Throws<MemoryRefusal>(() => Run(RasterPolicy.MeshBytes(1)));
     });
 
-    /// <summary>A view's key does not know how much memory was free, so a coarser drawing would be shown again when there is enough.</summary>
-    [RhinoFact] public void ACoarserDrawingIsNotReused() => host.Run(() =>
+    [RhinoFact] public void ASampleMaySkipAMeshButNeverSendsAViewToHld() => host.Run(() =>
     {
-        using var doc = Document(.1); using var ball = new Sphere(Point3d.Origin, 10_000).ToBrep();
+        // The sample is every sixteenth input: here both balls and none of the boxes, so it expects sixteen times too much.
+        using var ball = new Sphere(Point3d.Origin, 5_000).ToBrep(); using var box = Cube();
+        VisibilityInput[] input = [.. Enumerable.Range(1, 2 * IntervalPolicy.SampleStep).Select(i => { var g = i % IntervalPolicy.SampleStep == 0 ? ball : box; return new VisibilityInput(g, new PreparedLeaf("i" + i, [], g)); })];
+        var frame = new Rectangle3d(Plane.WorldXY, new Interval(-5_000, 5_000), new Interval(-5_000, 5_000));
+        using var drawn = IntervalProjection.Solve(input, ViewRequest.Parse("Top"), frame, .1, .01, 1, 8, true, RasterPolicy.MeshBytes(500_000), new(), default);
+        Assert.True(drawn.Coarser); Assert.Equal(.8, drawn.MeshTolerance, 12); Assert.NotEmpty(drawn.Drawing.Items);
+    });
+
+    /// <summary>A view's key holds the scene's cost and so the full reservation, but not that less memory was free.</summary>
+    [RhinoFact] public void ACoarserDrawingIsReusedOnlyWhenItHadTheFullReservation() => host.Run(() =>
+    {
+        using var doc = Document(.1); using var ball = new Sphere(Point3d.Origin, 20_000).ToBrep(); // 0.1 mm takes 3 million triangles, more than one face reserves.
         using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(ball, [], "ball")]);
         var view = View(scene.Value, "Top"); var input = scene.Value.Prepare(default).Select(s => new VisibilityInput(s.Geometry, s)).ToArray();
         ViewDrawing Draw(long budget)
@@ -219,10 +229,21 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
             var output = new ViewDrawing { Frame = view.Resolve(scene.Value.Bounds, .1), Tolerance = .1, Settings = view.Settings, Reuse = DrawingReuse.Reusable };
             ProjectionRoute.Solve(input, output, view, new() { IsWorker = true, MeshEngineBudgetBytes = budget }, scene.Value, default); return output;
         }
-        using var whole = IntervalProjection.Solve(input, view, view.Resolve(scene.Value.Bounds, .1), .1, .01, 1, 8, true, long.MaxValue, new(), default);
-        var small = IntervalPolicy.MeshBytes(whole.Triangles * 6L / 10); Assert.True(small > RasterPolicy.MinimumProjection(scene.Value.Cost));
+        var full = RasterPolicy.ProjectionEstimate(scene.Value.Cost); var small = RasterPolicy.MinimumProjection(scene.Value.Cost);
         using var fine = Draw(long.MaxValue); Assert.True(fine.IntervalRan, fine.Info); Assert.Equal(DrawingReuse.Reusable, fine.Reuse); Assert.DoesNotContain("coarser than usual", fine.Info);
-        using var coarse = Draw(small); Assert.True(coarse.IntervalRan, coarse.Info); Assert.Equal(DrawingReuse.NonReusable, coarse.Reuse); Assert.Contains("coarser than usual", coarse.Info);
+        using var coarse = Draw(full); Assert.True(coarse.IntervalRan, coarse.Info); Assert.Equal(DrawingReuse.Reusable, coarse.Reuse); Assert.Contains("coarser than usual", coarse.Info);
+        using var again = Draw(full); Assert.Equal(Lines(coarse), Lines(again));
+        using var least = Draw(small); Assert.True(least.IntervalRan, least.Info); Assert.Equal(DrawingReuse.NonReusable, least.Reuse); Assert.Contains("coarser than usual", least.Info);
+    });
+
+    [RhinoFact] public void ACurveDrawnOnAPipeShowsAndOneInsideItDoesNot() => host.Run(() =>
+    {
+        // Half way down the side, where the depth below the wall is 1.4 times the distance to it.
+        using var doc = Document(.1); using var pipe = new Cylinder(new Circle(Plane.WorldYZ, 100), 1000).ToBrep(true, true); double Side(double depth) => (100 - depth) * Math.Sqrt(.5);
+        using var on = new LineCurve(new Point3d(100, Side(.12), Side(.12)), new Point3d(900, Side(.12), Side(.12))); using var inside = new LineCurve(new Point3d(100, -Side(.5), Side(.5)), new Point3d(900, -Side(.5), Side(.5)));
+        using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(pipe, [], "pipe"), new(on, [], "on"), new(inside, [], "inside")]);
+        using var batch = Solve(scene.Value, View(scene.Value, "Top")); var drawing = batch.Views[0]; Assert.True(drawing.IntervalRan, drawing.Info);
+        Assert.Equal(800, Length(drawing, "on", LineClass.Visible), 3); Assert.Equal(800, Length(drawing, "inside", LineClass.Hidden), 3);
     });
 
     /// <summary>A line of many short segments inside a box: next to nothing to mesh or to draw, much work for the engine.</summary>
@@ -230,7 +251,7 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
 
     [RhinoFact] public void WhenTheEngineItselfRefusesForMemoryTheWholeViewGoesToHld() => host.Run(() =>
     {
-        using var doc = Document(); using var body = Cube(); using var line = Zigzag(100_000);
+        using var doc = Document(); using var body = Cube(); using var line = Zigzag(500_000);
         using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(body, [], "body")]);
         var view = View(scene.Value, "Top", extra: "hidden=off"); var frame = view.Resolve(scene.Value.Bounds, .001);
         VisibilityInput[] cube = [.. scene.Value.Prepare(default).Select(s => new VisibilityInput(s.Geometry, s))], input = [.. cube, new(line, new PreparedLeaf("line", [], line))];

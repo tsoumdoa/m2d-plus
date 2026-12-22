@@ -1,4 +1,5 @@
 using M2DPlus.Core.Experimental.IntervalVisibility;
+using M2DPlus.Core.Experimental.RasterVisibility;
 using M2DPlus.Rhino.Services;
 
 namespace M2DPlus.Rhino.Experimental.IntervalVisibility;
@@ -21,7 +22,8 @@ internal static class IntervalProjectionRoute
         output._diagnostics.Add(FormattableString.Invariant($"{Name} engine: experimental; curved faces are approximated by flat facets within about {result.MeshTolerance * scene.MillimetresPerUnit:G3} mm; small gaps, contacts, grazing faces and duplicate strokes may differ from HLD; visibility not certified. Policy={IntervalPolicy.Identity}."));
         if (result.Coarser)
         {
-            output.Reuse = DrawingReuse.NonReusable; // The view's key does not know how much memory was free.
+            // The view's key holds the scene's cost, and with it the full reservation. It does not know that less was free.
+            if (budget < RasterPolicy.ProjectionEstimate(scene.Cost)) output.Reuse = DrawingReuse.NonReusable;
             output._diagnostics.Add($"{Name} engine: a finer mesh did not fit the memory reserved for this view, so curved faces are coarser than usual.");
         }
         if (result.InvalidInputs > 0)
