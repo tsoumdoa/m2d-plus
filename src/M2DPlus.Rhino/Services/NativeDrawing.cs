@@ -237,22 +237,20 @@ public static class NativeDrawing
                     var prepared = scene.Prepare(ct, (done, total) => progress?.Report(new(JobPhase.Preparing, done, total)));
                     progress?.Report(new(JobPhase.Preparing, scene.SourceCount, scene.SourceCount));
                     double preparationSeconds = prepareTimer.Elapsed.TotalSeconds;
-                    var edgeCensus = new Dictionary<double, int>(); // per distinct drawing tolerance (overrides may differ per view)
+                    var edgeCensus = new Dictionary<(double, string), int>(); // per drawing tolerance (overrides may differ per view) and source
                     for (var index = 0; index < views.Count; index++)
                     {
                         ct.ThrowIfCancellationRequested();
                         var name = views[index].Name; var at = index;
                         progress?.Report(new(JobPhase.Drawing, index, views.Count) { View = name });
                         Steps.Value = progress is null ? null : new StepStatus((step, fraction) => progress.Report(new(JobPhase.Drawing, at, views.Count) { View = name, Step = step, StepFraction = fraction }));
-                        ViewDrawing drawing;
-                        try { drawing = SolveView(scene, prepared, views[index], settings, ct); }
+                        ViewDrawing drawing; IReadOnlyList<PreparedLeaf> drawn;
+                        try { drawing = SolveView(scene, prepared, views[index], settings, ct, out drawn); }
                         finally { Steps.Value = null; }
                         drawing.Phases.Add("normalisation", preparationSeconds / views.Count);
                         results.Add(drawing);
                         using var censusPhase = drawing.Phases.Start("tolerance census");
-                        if (!edgeCensus.TryGetValue(drawing.Tolerance, out var census))
-                            edgeCensus[drawing.Tolerance] = census = ToleranceDiagnostics.SourceEdgeCensus(prepared, drawing.Tolerance, ct);
-                        ToleranceDiagnostics.Apply(drawing, prepared, census, ct);
+                        ToleranceDiagnostics.Apply(drawing, drawn, ToleranceDiagnostics.SourceEdgeCensus(drawn, drawing.Tolerance, edgeCensus, ct), ct);
                     }
                     BeforeCompletion?.Invoke();
                     ct.ThrowIfCancellationRequested(); progress?.Report(new(JobPhase.Complete, views.Count, views.Count));
@@ -261,7 +259,8 @@ public static class NativeDrawing
                 catch { foreach (var result in results) result.Dispose(); throw; }
             }, token, ahead => progress?.Report(new(JobPhase.Queued, 0, views.Count) { Ahead = ahead })).ConfigureAwait(false);
     }
-    private static ViewDrawing SolveView(PreparedScene scene, IReadOnlyList<PreparedLeaf> sources, ViewRequest view, NativeSettings settings, CancellationToken token)
+    private static ViewDrawing SolveView(PreparedScene scene, IReadOnlyList<PreparedLeaf> sources, ViewRequest view, NativeSettings settings, CancellationToken token,
+        out IReadOnlyList<PreparedLeaf> drawn)
     {
         using var reuse = new ReuseScope();
         Interlocked.Increment(ref _visibilitySolves);
@@ -274,6 +273,8 @@ public static class NativeDrawing
             ReportPhase("source culling");
             sources = ViewSourceCull.Filter(sources, view, scene.Bounds, tolerance, token);
         }
+        // The detail census must not mention sources this view cannot draw: their edits leave its drawing reusable.
+        drawn = settings.CullSources ? ViewSourceCull.Drawn(sources, view, scene.Bounds, tolerance) : sources;
         var cullSeconds = cullTimer.Elapsed.TotalSeconds;
         var meshTimer = Stopwatch.StartNew();
         using var meshCrop = new MeshViewCrop(sources, view, scene.Bounds, tolerance, token, settings.CullSources);

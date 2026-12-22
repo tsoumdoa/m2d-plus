@@ -5,8 +5,8 @@ namespace M2DPlus.Rhino.Services;
 /// <summary>Detail-risk census; never guesses what the native solver silently omitted.</summary>
 internal static class ToleranceDiagnostics
 {
-    /// <summary>View-independent: counts source edges at or below 2 x tolerance. Run once per prepared scene.</summary>
-    internal static int SourceEdgeCensus(IReadOnlyList<PreparedLeaf> sources, double tolerance, CancellationToken token)
+    /// <summary>Counts source edges at or below 2 x tolerance. Each source is counted once per tolerance for all views.</summary>
+    internal static int SourceEdgeCensus(IReadOnlyList<PreparedLeaf> sources, double tolerance, Dictionary<(double, string), int> counts, CancellationToken token)
     {
         var threshold = 2 * tolerance;
         bool Short(Curve c)
@@ -18,10 +18,11 @@ internal static class ToleranceDiagnostics
             var error = 64 * 2.2204460492503131e-16 * Math.Max(scale, threshold);
             return c.GetLength() <= threshold + error;
         }
-        var count = 0;
+        var total = 0;
         foreach (var source in sources)
         {
             token.ThrowIfCancellationRequested();
+            if (counts.TryGetValue((tolerance, source.Identity), out var count)) { total += count; continue; }
             if (source.Geometry is Brep b) count += b.Edges.Count(Short);
             else if (source.Geometry is Curve c)
             {
@@ -37,11 +38,12 @@ internal static class ToleranceDiagnostics
                     if ((i & 255) == 0) token.ThrowIfCancellationRequested();
                     if (m.Vertices.Point3dAt(a).DistanceTo(m.Vertices.Point3dAt(z)) <= threshold) count++;
                 }
+            counts[(tolerance, source.Identity)] = count; total += count;
         }
-        return count;
+        return total;
     }
 
-    /// <summary>Per view: applies the scene-wide edge census and a linear-size adjacent-box gap census.</summary>
+    /// <summary>Per view: applies the edge census and a linear-size adjacent-box gap census.</summary>
     internal static void Apply(ViewDrawing drawing, IReadOnlyList<PreparedLeaf> sources, int sourceEdgeCensus, CancellationToken token)
     {
         drawing.SubToleranceSourceEdges = sourceEdgeCensus;

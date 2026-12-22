@@ -588,6 +588,8 @@ make Beyond a fuzzy band. Keeping both costs one extra key and maps one-to-one t
   at or below 2 × tolerance** (risk, not a measured loss), and **uncertain section components** at the selected tolerance.
   Native HLD does not expose every internal omission, so these counts are observations, not a completeness certificate.
   Source-edge risk includes bounded floating-point error at the threshold and edges hidden in the view.
+  Both counts cover only sources the view can draw: a view with a crop or far clip leaves out what it culls and, in a
+  cut, what lies wholly in front of the cut.
   Info also counts positive gaps ≤ 2 × tolerance between adjacent source bounds in view X/Y. This inexpensive
   conservative check catches the abutting-plate fixture; it is not an exhaustive geometry-distance search.
 
@@ -946,8 +948,8 @@ layer names, Grasshopper geometry) is drawn whatever its visibility.
 | On a view-box request: `farclip` or `tolerance` (any source), or a Rectangle's explicit depth (the capture volume changes) | 1 | only newly retained objects | reused if retained in cache | re-solve |
 | Settings/menu/view-object `bake` only (`BakeLayoutTests`) | 0 | 0 | 0 | 0, and no presentation: the same drawing is republished |
 | View box moved (its capture volume changes) | 1 | only newly retained objects | reused if retained in cache | re-solve |
-| A drawn object moved | 1 | only that object | 1 | re-solve |
-| Geometry input changed | 1 | only new objects | 1 | re-solve |
+| A drawn object moved | 1 | only that object | 1 | re-solve views that can draw it, before or after the move; reuse the others |
+| Geometry input changed | 1 | only new objects | 1 | re-solve views that can draw what changed; all views if the scene bounds or source paths change |
 
 Capture excludes objects outside every requested view box before reading geometry. It applies only
 when every view has a volume defined by its source: a view box, GH Box, or Rectangle with explicit

@@ -90,8 +90,8 @@ measurements recapture every move and verify both survivor identities and
 
 `ViewReuseKey` hashes a versioned sequence of typed, length-prefixed structural
 fields (`SceneHash`, with JSON value records for compound fields): the **full
-WorkerFingerprint**, HLD and section policies, scene
-`VisibilityRevision`, culling flag, threading control, document unit scale, all view
+WorkerFingerprint**, HLD and section policies, the scene content the view depends
+on (see [What a view depends on](#what-a-view-depends-on)), culling flag, threading control, document unit scale, all view
 value fields (including kind, cut scope/depth/crop and named-view frame), and
 `VisibilityKey()`. Neither generation nor slot index keys a realization.
 The selected engine is included by `VisibilityKey`; experimental policy strings
@@ -99,7 +99,7 @@ are not separately added to HLD keys.
 Duplicates can borrow one owner in different current slots. Source/Target planes
 and presentation settings are reapplied to every slot.
 
-For cut views (including inferred far-clipping volumes), each source keys only
+For cut views (including inferred far-clipping volumes), each source the view depends on keys only
 its **effective style admission outcome/refusal message**, the presence of the
 fixed viewport-background remark, and its **style compatibility class**. Selection
 uses the same `CutFrame.Style` resolver as clipping, including sectioner overrides
@@ -123,9 +123,88 @@ set. Later exact hits use those remarks without an overlap pass. Clear, cancelle
 or failed presentation cannot publish new remark state; only the latest set's
 full keys retain it. Returning to the original classes uses the raw remarks. An invalid→valid
 admission repair must miss to restore withheld clips. No full style snapshot,
-pattern name/definition identity, colour or weight value enters the key. The
-whole-scene revision remains conservative: a changed pre-capture survivor
-invalidates every sibling. Per-source/subset independence is not claimed.
+pattern name/definition identity, colour or weight value enters the key.
+
+### What a view depends on
+
+2026-12-22; replaces the whole-scene revision that stage 3A kept out of caution. A
+missed dependency is a wrong drawing on screen, so anything not shown to be
+independent stays in the key.
+
+`ViewSourceCull.Dependencies` returns the sources a view can use. It leaves out a
+source only when its world box is
+
+- outside the crop, or beyond the far clip for a clipping participant, as
+  `ViewSourceCull.Filter` tests before every route; or
+- for a clipping participant, wholly in front of the cut. `Filter` keeps these, but
+  `SectionProjectionBounds` excludes such bodies, `ClipCurve` returns nothing for such
+  curves, and such points are skipped, so none reaches sections or HLD. Bodies left out
+  of the clipping scope are foreground occluders and always stay. Pipes eligibility
+  inspects front bodies, so a Pipes view keeps them too.
+
+The keyed set must be a superset of the used set. A solve decides each source from that
+source and the view alone, so equal keyed content then gives an equal used set.
+
+- The first test uses a box that encloses the one `Filter` reads: the definition's
+  non-tight box, placed in the world. Rhino's tight boxes will not do. On curved surfaces
+  they can be several percent small, by a different amount in each frame, and smaller
+  still under a transform without translation.
+- Rhino rounds mesh vertices to single precision for a box in another frame, even when they
+  are stored in double. The margin adds float's epsilon, 2⁻²³ of the coordinate size (1.2 mm
+  at 10⁷ mm); the error is at most half of that.
+- The in-front test reads the same box as `SectionProjectionBounds`, from a copy placed
+  as preparation places it. That box is not transformed, so
+  it is exact and needs no extra margin.
+
+Invalid boxes always stay. A view with neither
+crop nor far clip, or with culling off, still keys `VisibilityRevision`, the whole scene.
+
+Each kept source contributes identity, definition key, path, transforms, glass flag and
+object/layer scope ids, in scene order. Still scene-wide in every key: tolerance, angle
+tolerance, units, unsupported-type counts and the exact scene bounds (camera radius,
+inferred far clip, automatic depth, Raster resolution). Raster views add the scene cost,
+which sets their memory budget. A frame inferred from input boxes needs nothing more: only
+box parts inside the view's depth count, and their sources are kept. For that reason a
+source counts as in front only when its `FrameBounds` box is in front too.
+
+Values that follow the whole scene without affecting the solve are not keyed:
+
+- source ordinals (`SourceItem`), layer/colour/style metadata and conversion notes are
+  taken from the current scene when a view is presented;
+- "culled N sources" describes one solve and is dropped on reuse, like "Admission";
+- the tolerance detail census now counts only sources the view can draw. It used to
+  count the whole scene. In views that cull, the short-edge count can only fall; the gap
+  count compares neighbours in sorted order, so leaving sources out can also raise it.
+
+Known limit: a source that cannot be prepared (for example an unsupported nonuniform
+transform) fails a solve even when it is out of view; a set served wholly from reuse does
+not notice it until something redraws.
+
+Moving one object 20 mm, over every object, weighted by measured view seconds:
+
+| Set | Culled sources only | Also in front of the cut |
+|---|---:|---:|
+| owner-2: Plan A, Plan B, Top | 6.8% | 23.3% |
+| japanese-house-v2.3dm: plan, section, top, south, iso | 0% | 17.2% |
+
+The remaining misses are objects the view can draw, and views that cull nothing. Scene
+bounds changed for at most three objects per model and direction.
+
+One real edit each, on the warm product worker route (Release, .NET 8, two workers), one
+observation per side. The time covers capture, lookup, workers and presentation:
+
+| Set | Before | After | Redrawn |
+|---|---:|---:|---|
+| owner-2 | 129.7 s | 72.9 s | 3 → 1 (Top) |
+| japanese-house-v2.3dm | 34.6 s | 27.2 s | 5 → 3 (top, south, iso) |
+
+Each edit moves an object that no bounded view can draw, so this is the gain when reuse
+applies, not an average. Keys for a whole set take about 0.05 s for 3280 sources (0.13 s
+the first time). On both models the keyed set equalled the solve's used set in every
+bounded view.
+
+Tests: `ViewScopeKeyTests`. Evidence: `evidence/view-scope-key-2026-12-22` under the
+models root.
 
 ### Explicit outcomes and routes
 
