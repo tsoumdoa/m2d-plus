@@ -19,7 +19,22 @@ yet**. No time or picture from a real drawing exists.
 4. The pieces are cut from the true curves and go through the ordinary crop, Cut precedence,
    min visible, tree/Key, placement, preview and Bake.
 
-The result does not depend on the number of threads: ties are broken on index.
+The result does not depend on the number of threads: ties are broken on index. Whether a triangle hides
+a line is decided from those two alone, and boxes only leave out what a kept triangle hides as well.
+One more surface in front therefore never brings a line back. A test checks this on random scenes,
+and another compares the engine with the plain rule, every line against every triangle.
+
+## Flush surfaces
+
+A surface up to the drawing tolerance in front of a line hides nothing by itself. Where the line sinks further, it is
+hidden from the point where it is the tolerance behind, and for up to twice the tolerance along the line
+before that. Without this second part, an edge going behind a face would leave a short stub at most corners.
+
+- The answer is the same however a flat face is cut into triangles.
+- The price: a line that sinks into a face at a very flat angle stays visible until it is the tolerance deep.
+  At a slope of 1:100 and a tolerance of 0.5 mm that is about 49 mm of line past the true crossing.
+- A longer reach was worse on the public house. From four times the tolerance, visible edges of nearly flush roof
+  tiles were lost: 16 mm of drawn line in jh-top at 4 times, 784 mm at 100 times, none at twice.
 
 ## Curved faces
 
@@ -34,23 +49,31 @@ house, 848 mm were the rims and outlines of round parts, hidden by their own fac
   line error and the edge's own tolerance together, measured square to the facet. A silhouette
   gets the drawing tolerance instead of an edge tolerance, because Rhino computes it to that.
   A full turn of a face, such as the near side of a pipe, still hides lines on its far side.
+- **Steep facets:** near an outline, 0.1 mm sideways can be many millimetres in depth. The allowance therefore
+  applies only as deep as the facet itself goes. A line below the facet's lowest corner is hidden.
 - **Mesh inputs** are exact, so their edges get no allowance.
 
 Checked outside Rhino with exact rays on the public house, with the mesh deliberately shifted
 against the reference (mm of line, of about 1,831 m in jh-iso):
 
-| View | Wrongly hidden, before → after | Wrongly visible, after | Lost ink, before → after |
-| --- | --- | --- | --- |
-| jh-iso | 868.7 → 19.1 | 378.5 | 412.0 → 0 |
-| jh-top | 423.9 → 9.2 | 29.8 | 60.1 → 0 |
-| jh-plan | 0.1 → 0.1 | 20.1 | 0.1 → 0.1 |
+| View | Wrongly hidden | Wrongly visible | Lost ink | Not scored |
+| --- | --- | --- | --- | --- |
+| jh-iso | 24.2 | 268.0 | 0 | 39 m |
+| jh-top | 21.1 | 29.8 | 0 | 408 m |
+| jh-plan | 0.1 | 20.1 | 0.1 | 697 m |
+
+The prototype, without the own-face rule, wrongly hid 868.7, 423.9 and 0.1 mm, and lost 412.0, 60.1 and 0.1 mm of ink.
+
+"Not scored" is line too close to another surface or outline for the reference to call, so these
+figures say nothing about it. That is a large part of jh-top and jh-plan. Exact rays (2 million per view) agree with
+the table where they can decide, and leave out the same places.
 
 Known limits:
 
 - A line can still be wrong by about the mesh error where **another** round part touches or grazes it.
   This is the remaining wrongly visible length above.
 - A round wall made of two half cylinders has two faces, and the second does not know the rim of
-  the first. In a steep view of 16 holes, 30 mm of 7,056 mm stayed wrongly hidden, in stretches up to 3.2 mm.
+  the first. In a steep view of 16 holes, 44 mm of 7,056 mm stayed wrongly hidden, in stretches up to 4.4 mm.
 - Lines that coincide can be drawn twice, as in Raster.
 
 ## When HLD takes over
@@ -64,7 +87,7 @@ Cut-only and zero-depth views keep their path without projection.
 
 The reservation, worker sizing and macOS check are Raster's (`RasterPolicy`). If the fine mesh does
 not fit, one coarser mesh is tried (8 times, and never finer than 0.1 mm), with a grey remark. If that
-does not fit either, HLD draws the view. The engine counts its own tables against the same budget.
+does not fit either, HLD draws the view. The engine counts its own tables against the same budget, in 64 bits.
 These are estimates, not hard limits; the worker's Job Object is the hard limit.
 
 ## Keys and transport
@@ -84,6 +107,6 @@ is Raster's documented exception (owner, 2026-11-30), used here in the same way.
 
 ## Tests and bench
 
-- `IntervalVisibilityTests`, `IntervalSettingTests`, `EngineKeyTextTests` (Core): no Rhino needed.
+- `IntervalVisibilityTests`, `IntervalRuleTests`, `IntervalSettingTests`, `EngineKeyTextTests` (Core): no Rhino needed.
 - `IntervalVisibilityRhinoTests` (licensed): **not run yet**. See the [test instructions](../../../../tests/M2DPlus.Rhino.Tests/README.md).
 - `tools/worker-bench/Run-M2DBench.ps1`: **not run yet**. See the [bench instructions](../../../../tools/worker-bench/README.md).
