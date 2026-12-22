@@ -63,7 +63,7 @@ public sealed class DrawingCache : IDisposable
                 try
                 {
                     var overlapRemarks = Enumerable.Range(0, views.Count).Select(i => raw.PresentationState(i) as string[]).ToArray();
-                    presented = DrawingPresentation.ApplySnapshot(values, identity, views, targets, scene.Value.SourceMetadata, sources,
+                    presented = DrawingPresentation.ApplySnapshot(values, identity, views, targets, scene.Value, sources,
                         Enumerable.Range(0, views.Count).Select(raw.IsHit).ToArray(),
                         Enumerable.Range(0, views.Count).Select(i => raw.IsFallbackHit(i) && overlapRemarks[i] is null).ToArray(), overlapRemarks);
                     token.ThrowIfCancellationRequested();
@@ -81,7 +81,7 @@ public sealed class DrawingCache : IDisposable
 }
 public static class DrawingPresentation
 {
-    internal static bool ExecutionDiagnostic(string text) => new[] { "Worker", "Admission:", "Compute:", "Raster threading:", "Section work:", "In-process", "Route:" }.Any(p => text.StartsWith(p, StringComparison.Ordinal));
+    internal static bool ExecutionDiagnostic(string text) => new[] { "Worker", "Admission:", "Compute:", "Raster threading:", "Section work:", "In-process", "Route:", "culled " }.Any(p => text.StartsWith(p, StringComparison.Ordinal));
     public static Plane3 Plain(Plane p) => new(new(p.OriginX, p.OriginY, p.OriginZ),
         new(p.XAxis.X, p.XAxis.Y, p.XAxis.Z), new(p.YAxis.X, p.YAxis.Y, p.YAxis.Z));
     public static Plane RhinoPlane(Plane3 p) => new(new Point3d(p.Origin.X, p.Origin.Y, p.Origin.Z),
@@ -91,13 +91,17 @@ public static class DrawingPresentation
         => ApplySnapshot(raw.Views, identity, views, targets, null, sources);
 
     internal static DrawingBatch ApplySnapshot(DrawingBatch raw, RequestIdentity identity, IReadOnlyList<ViewRequest> views, IReadOnlyList<Plane> targets,
-        IReadOnlyDictionary<string, SourceSection>? metadata, IReadOnlyList<Plane>? sources = null)
-        => ApplySnapshot(raw.Views, identity, views, targets, metadata, sources);
+        PreparedScene? scene, IReadOnlyList<Plane>? sources = null)
+        => ApplySnapshot(raw.Views, identity, views, targets, scene, sources);
 
     internal static DrawingBatch ApplySnapshot(IReadOnlyList<ViewDrawing> raw, RequestIdentity identity, IReadOnlyList<ViewRequest> views, IReadOnlyList<Plane> targets,
-        IReadOnlyDictionary<string, SourceSection>? metadata, IReadOnlyList<Plane>? sources = null, IReadOnlyList<bool>? reused = null,
+        PreparedScene? scene, IReadOnlyList<Plane>? sources = null, IReadOnlyList<bool>? reused = null,
         IReadOnlyList<bool>? refreshOverlaps = null, IReadOnlyList<string[]?>? overlapRemarks = null)
     {
+        // A reused drawing may come from an earlier scene: names, styles, ordinals and scene-wide notes are always the current ones.
+        var metadata = scene?.SourceMetadata;
+        var items = scene?.TransportLeaves.ToDictionary(l => l.Identity, l => l.SourceItem, StringComparer.Ordinal);
+        int Item(string identity, int solved) => items is not null && items.TryGetValue(identity, out var item) ? item : solved;
         var placements = raw.Select((v, i) =>
         {
             var frame = v.Frame.IsValid ? v.Frame : new Rectangle3d(Plane.WorldXY, 1, 1);
@@ -123,7 +127,7 @@ public static class DrawingPresentation
                 var result = new ViewDrawing { Name = views[i].Name, Error = original.Error, Frame = original.Frame, Reuse = original.Reuse, Reused = reusedView, Realization = original.Realization,
                     RasterRan = original.RasterRan, RasterPixel = original.RasterPixel, RasterTriangles = original.RasterTriangles,
                     RasterCandidates = original.RasterCandidates, RasterEstimatedBytes = original.RasterEstimatedBytes,
-                    Report = original.Report, Settings = settings, Seconds = reusedView ? 0 : original.Seconds, Tolerance = original.Tolerance,
+                    Report = scene is null ? original.Report : original.Report with { Normalisation = scene.Conversions }, Settings = settings, Seconds = reusedView ? 0 : original.Seconds, Tolerance = original.Tolerance,
                     NativeEdges = original.NativeEdges, NativeCalls = original.NativeCalls,
                     FastNativeSources = original.FastNativeSources,
                     CurvedCandidateEdges = original.CurvedCandidateEdges, NativeFragments = original.NativeFragments,
@@ -212,14 +216,14 @@ public static class DrawingPresentation
                             if (minVisible > 0) Note(result.Pieces.Count, part, kind, item.SourceIdentity);
                             if (!part.Transform(transform)) throw new InvalidOperationException("Placement failed.");
                             ownedDepth = depths.Duplicate();
-                            result.Pieces.Add(new(part, new PreparedLeaf(item.SourceIdentity, item.SourcePath, part) { Section = metadata?.GetValueOrDefault(item.SourceIdentity) ?? item.Source, SourceItem = item.SourceItem }, kind, ownedDepth)
+                            result.Pieces.Add(new(part, new PreparedLeaf(item.SourceIdentity, item.SourcePath, part) { Section = metadata?.GetValueOrDefault(item.SourceIdentity) ?? item.Source, SourceItem = Item(item.SourceIdentity, item.SourceItem) }, kind, ownedDepth)
                             { Profile = item.Profile, Depths = span, Intensity = range?.Intensity(span, kind) ?? 1 });
                             ownedDepth = null;
                         }
                         catch { part.Dispose(); ownedDepth?.Dispose(); throw; }
                     }
                 }
-                if (droppedUnresolved != 0) result.Report = original.Report with { UncertainCount = original.Report.UncertainCount - droppedUnresolved };
+                if (droppedUnresolved != 0) result.Report = result.Report with { UncertainCount = original.Report.UncertainCount - droppedUnresolved };
                 if (minVisible > 0)
                 {
                     phase.Next("min visible");
@@ -268,7 +272,7 @@ public static class DrawingPresentation
                             {
                                 depth = loop.Curve.DuplicateCurve();
                                 result.Pieces.Add(new(curve, new PreparedLeaf(region.SourceIds[0], entry.SourcePath, curve)
-                                    { Section = metadata?.GetValueOrDefault(region.SourceIds[0]) ?? entry.Source, SourceItem = entry.SourceItem },
+                                    { Section = metadata?.GetValueOrDefault(region.SourceIds[0]) ?? entry.Source, SourceItem = Item(region.SourceIds[0], entry.SourceItem) },
                                     LineClass.Unresolved, depth));
                             }
                             catch { curve.Dispose(); depth?.Dispose(); throw; }
@@ -284,7 +288,7 @@ public static class DrawingPresentation
                         hatch = (Hatch?)region.Hatch?.Duplicate();
                         if (hatch is not null && !hatch.Transform(transform)) throw new InvalidOperationException("Hatch placement failed.");
                         result.Regions.Add(new(copy with { Hatch = hatch }, (int[])entry.SourcePath.Clone())
-                        { Source = metadata?.GetValueOrDefault(entry.Region.SourceIds[0]) ?? entry.Source, SourceItem = entry.SourceItem });
+                        { Source = metadata?.GetValueOrDefault(entry.Region.SourceIds[0]) ?? entry.Source, SourceItem = Item(entry.Region.SourceIds[0], entry.SourceItem) });
                         copy = null; hatch = null;
                     }
                     finally { copy?.Dispose(); hatch?.Dispose(); }
