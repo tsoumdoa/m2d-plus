@@ -163,7 +163,7 @@ crop nor far clip, or with culling off, still keys `VisibilityRevision`, the who
 Each kept source contributes identity, definition key, path, transforms, glass flag and
 object/layer scope ids, in scene order. Still scene-wide in every key: tolerance, angle
 tolerance, units, unsupported-type counts and the exact scene bounds (camera radius,
-inferred far clip, automatic depth, Raster resolution). Raster views add the scene cost,
+inferred far clip, automatic depth, Raster resolution). Raster and M2D+ views add the scene cost,
 which sets their memory budget. A frame inferred from input boxes needs nothing more: only
 box parts inside the view's depth count, and their sources are kept. For that reason a
 source counts as in front only when its `FrameBounds` box is in front too.

@@ -111,7 +111,7 @@ Layered cache keys use content fingerprints plus stable identity, never CRC alon
 Pre-HLD exclusion (owner, 2026-11-19): before capture, objects and block instances whose cheap bounding box lies completely outside every requested view volume (outside the profile; for cut participants, wholly in front of the front face or beyond the back face where far clip applies) are excluded: their geometry is never copied, fingerprinted or normalised, though they stay watch dependencies. Applies only when every view has a fixed volume: an M2D+ view box, a GH Box, or a Rectangle with authored axes and explicit depth; other requests keep the whole scene. Scene bounds are the survivors' bounds, which changes only the HLD camera radius, so outputs are compared by locus, not bytes.
 
 Visibility defaults to threaded Rhino HLD, using physical Route C sections. No joint
-suppression. Two opt-in exceptions: **Pipes (experimental)** (owner, 2026-11-19),
+suppression. Three opt-in exceptions: **Pipes (experimental)** (owner, 2026-11-19),
 `visibility = pipes`, a surface ray classifier in `src/M2DPlus.Rhino/Experimental/PipeVisibility`
 ([README](src/M2DPlus.Rhino/Experimental/PipeVisibility/README.md)). It must stay opt-in,
 never change HLD output or cache identity, and fall back to HLD with a remark for any
@@ -121,8 +121,13 @@ Info. **Raster (experimental)** (owner, 2026-11-28), `visibility = raster`, live
 plain raster logic may live in Core. It is approximate and pixel-limited, never certified.
 It consumes the complete prepared HLD registration batch and never calls HLD for any part
 of an admitted view. Whole-view HLD fallback with a remark is required on refusal/failure.
-Both exceptions stay opt-in and must never change default HLD output or cache identity.
-Don't extend either experiment beyond these folders (and Raster's plain Core logic), or add
+**M2D+ (experimental)** (owner, 2026-12-22), `visibility = m2d`, is our own engine: hidden stretches
+computed from triangles, in Core's and Rhino's `Experimental/IntervalVisibility`
+([README](src/M2DPlus.Rhino/Experimental/IntervalVisibility/README.md)). It approximates curved
+faces, is never certified, and has Raster's boundary and whole-view fallback. The code both share
+is in `src/M2DPlus.Rhino/Experimental/Shared`. The engine's name lives only in `IntervalPolicy`.
+All three stay opt-in and must never change default HLD output or cache identity.
+Don't extend an experiment beyond these folders (and the plain Core logic), or add
 another custom classifier without the owner. Legacy engine/joints values load with
 deduplicated grey remarks and do not key compute/run/timing identity. Hidden is
 a projection key; hidden-off disables min-visible. Exact engine archive:

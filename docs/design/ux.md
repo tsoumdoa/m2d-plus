@@ -1174,7 +1174,7 @@ Run automatically            ✓
 Run now
 Cancel                            (only while running)
 ────────────────
-Visibility engine ▸ Rhino HLD ✓ · Pipes (experimental) · Raster (experimental)   visibility = hld | pipes | raster
+Visibility engine ▸ Rhino HLD ✓ · Pipes (experimental) · Raster (experimental) · M2D+ (experimental)   visibility = hld | pipes | raster | m2d
 Hidden lines                 ✓        hidden   = on | off
 Tangent edges                         tangents = off | on
 Seams                                 seams    = off | on
@@ -1556,7 +1556,7 @@ new in revision 3** and follow from the two decisions.
     styling only and must not invalidate the drawing cache. Neither does `min visible` (§3.9).
     Cut keys include the style admission outcome and incompatible-source-pair state, not full style or pattern identity. Invalid→valid repairs rebuild withheld clips; compatibility changes reuse raw visibility through a narrower key and refresh overlap remarks during restyle.
     Visibility keys: `depth`, `farclip`, `crop`, `hidden`, `tangents`, `seams`, `glass`, `tolerance`,
-    `cutonly`, `visibility` (only when `pipes` or `raster`, so HLD keys are unchanged), scene/view/scope and policy/fingerprints. Cut-only omits hidden, tangents and seams; glass remains keyed for excluded foreground region admission.
+    `cutonly`, `visibility` (only when `pipes`, `raster` or `m2d`, so HLD keys are unchanged), scene/view/scope and policy/fingerprints. Cut-only omits hidden, tangents and seams; glass remains keyed for excluded foreground region admission.
     Tolerance keys the effective distance in document units: `document` / `auto` and unset share a visibility key only when their effective distances match;
     choosing a different physical preset (from any source, including the menu) re-solves visibility.
     Legacy engine/joints never key compute/run/timing; beyond/cuts/Target remain presentation.
@@ -1571,3 +1571,12 @@ remark show the actual physical pixel size and any whole-view HLD fallback reaso
 It uses the ordinary sections, crop, presentation, Source/Target, tree/Key, preview
 and Bake paths. No component input/output or GUID changes. Precision is an internal
 versioned adaptive policy with a memory cap; there is no new precision control.
+
+### M2D+ experimental visibility (owner, 2026-12-22)
+
+The menu adds **M2D+ (experimental)** after Raster, and settings accept `visibility = m2d`.
+HLD remains the default. The engine is ours, approximates curved faces with flat facets
+(normally within 0.1 mm) and is never certified. Info and a grey remark say so, with the
+facet tolerance used and any whole-view HLD fallback reason. Everything after visibility is
+the ordinary path, as for Raster. There is no new input, output or precision control. The name
+is defined once in `IntervalPolicy`; the owner may still change it.
