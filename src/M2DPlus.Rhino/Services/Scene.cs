@@ -44,9 +44,10 @@ internal sealed class OwnedGeometry : IDisposable
     internal long MeshTriangles { get; }
     /// <summary>Encloses the whole shape. Rhino's tight boxes do not: on curved surfaces they can be several percent small.</summary>
     internal BoundingBox Enclosure { get; }
-    internal OwnedGeometry(GeometryBase geometry, string? conversion)
+    /// <param name="enclosure">The box measured at capture, for a transported copy: archiving can change it, and the reuse key was built from the original.</param>
+    internal OwnedGeometry(GeometryBase geometry, string? conversion, BoundingBox? enclosure = null)
     {
-        _geometry = geometry; Conversion = conversion; Bytes = (long)geometry.MemoryEstimate(); Enclosure = geometry.GetBoundingBox(false);
+        _geometry = geometry; Conversion = conversion; Bytes = (long)geometry.MemoryEstimate(); Enclosure = enclosure ?? geometry.GetBoundingBox(false);
         BrepFaces = geometry is Brep brep ? brep.Faces.Count : 0;
         if (geometry is Brep curved)
         {

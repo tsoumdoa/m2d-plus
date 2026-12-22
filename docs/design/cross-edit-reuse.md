@@ -146,7 +146,7 @@ The keyed set must be a superset of the used set. A solve decides each source fr
 source and the view alone, so equal keyed content then gives an equal used set.
 
 - The first test uses a box that encloses the source: the definition's non-tight box, placed
-  in the world (`SceneLeaf.Enclosure`; preparation hands it on to the solve). Rhino's tight
+  in the world (`SceneLeaf.Enclosure`; preparation hands it on to the solve, and schema 7 to workers). Rhino's tight
   boxes will not do. On doubly curved surfaces they can be several percent small, by a
   different amount in each frame. Culling on them lost the lines of bodies that only just
   crossed a crop side or the far clip (fixed 2026-12-22).

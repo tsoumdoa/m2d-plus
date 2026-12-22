@@ -116,7 +116,9 @@ public sealed class EnclosingBoundsTests(RhinoHost host)
             using var doc = Document(shape, worst.Place, placement == "direct"); using var scenes = new SceneCache(); using var scene = BaselineTests.Capture(doc, scenes);
             using var off = Solve(scene, view, false); using var on = Solve(scene, view, true);
             // The pipe's far sliver is under half a millimetre, too thin to certify a trim: it is reported, not drawn.
-            if (!far || kind != "pipe") Assert.True(off.Items.Count > 0, $"nothing drawn (far {far}, frame {frame.Origin}, {d} mm)");
+            if (far && kind == "pipe") Assert.Contains(on.Diagnostics, note => note.Contains(SectionGeometry.Grazing, StringComparison.Ordinal) ||
+                note.Contains("No trustworthy halfspace certificate", StringComparison.Ordinal));
+            else Assert.True(off.Items.Count > 0, $"nothing drawn (far {far}, frame {frame.Origin}, {d} mm)");
             HldFixtureComparison.Equal(off, on);
             Assert.Contains("culled 0 sources outside the view", on.Diagnostics);
         }
@@ -165,5 +167,49 @@ public sealed class EnclosingBoundsTests(RhinoHost host)
         using var drawing = Solve(scene, view, true);
         Assert.Contains(drawing.Diagnostics, note => note.Contains(SectionGeometry.Grazing, StringComparison.Ordinal));
         Assert.Contains(drawing.Items, p => p.Class == LineClass.Visible); Assert.DoesNotContain(drawing.Items, p => p.Class == LineClass.Unresolved);
+    });
+
+    /// <summary>An open surface has no certificate to fall back from, so a graze its tight box misses must leave it untrimmed.</summary>
+    [RhinoTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnOpenSurfaceGrazingAPlaneKeepsItsLines(bool far) => host.Run(() =>
+    {
+        using var ball = Shape("sphere"); using var bowl = Assert.Single(ball.Trim(Plane.WorldXY, Tolerance)); Assert.False(bowl.IsSolid);
+        var samples = Samples(bowl); var random = new Random(5); var turns = 0; var lost = "";
+        for (var i = 0; i < 20; i++)
+        {
+            var place = Placed("direct", Turn(random)); var real = new BoundingBox(samples, place); var z = far ? real.Min.Z : real.Max.Z;
+            using var body = bowl.DuplicateBrep(); body.Transform(Transform.Translation(-At.X, -At.Y, -z) * place);
+            var box = body.GetBoundingBox(Transform.Identity); if ((far ? box.Min.Z : -box.Max.Z) < 1) continue;
+            turns++; using var doc = Document(bowl, place, true); using var scenes = new SceneCache(); using var scene = BaselineTests.Capture(doc, scenes);
+            double Visible(double inside)
+            {
+                var cut = far ? real.Max.Z + 200 : z - inside; var depth = far ? cut - z - inside : 2000;
+                using var drawing = Solve(scene, PerViewReuseTests.Resolve(new Box(new Plane(new Point3d(At.X, At.Y, cut), Vector3d.ZAxis),
+                    new Interval(-3000, 3000), new Interval(-3000, 3000), new Interval(-depth, 0))), true);
+                Assert.Null(drawing.Error); Assert.DoesNotContain(drawing.Items, p => p.Class == LineClass.Unresolved);
+                return drawing.Items.Where(p => p.Class == LineClass.Visible).Sum(p => { using var g = p.CopyGeometry(); return g is Curve c ? c.GetLength() : 0; });
+            }
+            var clear = Visible(-5); Assert.True(clear > 1000);
+            foreach (var inside in new[] { .001, .01 }) if (Math.Abs(Visible(inside) - clear) > 1) lost += $"turn {i}, {inside} mm: {Visible(inside):F0} of {clear:F0} mm; ";
+        }
+        Assert.True(turns > 5); Assert.True(lost == "", lost);
+    });
+
+    /// <summary>Archiving can change a non-tight box: an extrusion's Brep comes back 20% wider. Workers must cull on the captured box.</summary>
+    [RhinoFact] public void WorkersCullOnTheBoxTheKeyWasBuiltFrom() => host.Run(() =>
+    {
+        using var doc = RhinoDoc.CreateHeadless(null); doc.ModelUnitSystem = UnitSystem.Millimeters; doc.ModelAbsoluteTolerance = Tolerance;
+        using var extrusion = Extrusion.Create(new Circle(300).ToNurbsCurve(), 500, true); Assert.NotEqual(Guid.Empty, doc.Objects.AddExtrusion(extrusion));
+        using var scenes = new SceneCache(); using var scene = BaselineTests.Capture(doc, scenes);
+        using var restored = WorkerCodec.RestoreScene(WorkerCodec.Capture(scene.Value, default));
+        var captured = Assert.Single(scene.Value.TransportLeaves).Enclosure; Assert.True(captured.IsValid);
+        Assert.Equal(captured, Assert.Single(restored.TransportLeaves).Enclosure);
+        // Just clear of the captured box.
+        var view = PerViewReuseTests.Resolve(new Box(new Plane(new Point3d(0, 0, 2000), Vector3d.ZAxis), new Interval(captured.Max.X + 5, 900), new Interval(-900, 900), new Interval(-3000, 0)));
+        Assert.Empty(ViewSourceCull.Dependencies(scene.Value, view, true)!);
+        Assert.Empty(ViewSourceCull.Filter(scene.Value.Prepare(default), view, scene.Value.Bounds, Tolerance, default));
+        Assert.Empty(ViewSourceCull.Filter(restored.Prepare(default), view, restored.Bounds, Tolerance, default));
     });
 }

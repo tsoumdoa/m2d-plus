@@ -104,7 +104,9 @@ internal sealed class PipeRayFaces : IDisposable
                 else
                 {
                     // Tight boxes are exact for the faces above, but stop short of double curvature: a crossing outside would be lost.
-                    patch.Box = trimmed.GetBoundingBox(false); patch.Box.Inflate(tol);
+                    patch.Box = trimmed.GetBoundingBox(false);
+                    patch.ViewBox = new(patch.Box.GetCorners(), transform); patch.ViewBox.Inflate(tol);
+                    patch.Box.Inflate(tol);
                     patch.Ruled = RuledRay.TryBuild(face, eye, tol);
                 }
             }

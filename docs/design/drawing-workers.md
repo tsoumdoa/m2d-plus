@@ -1,4 +1,4 @@
-# Persistent drawing workers (schema 6)
+# Persistent drawing workers (schema 7)
 
 Implemented 2026-11-15. This replaces the M0 worker identity-only executable. It does not change the owner's Rhino runtime, install anything, or publish a package.
 
@@ -22,6 +22,10 @@ schema bump; the exact engine fingerprint supplements that boundary. Schema 6 ad
 policy to Request for cross-revision verdict reuse and single-threaded parity.
 Its forgetdocument operation retires only one source document's verdicts without
 restarting workers. Schema-5 peers are refused before scene transfer.
+
+Schema 7 (2026-12-22) sends each definition's enclosing box. Archiving can change that box (an
+extrusion's Brep came back at ±360 instead of ±300), and a worker measuring it again kept sources
+the reuse key had left out. Schema-6 peers are refused before scene transfer.
 
 Only owned scene archives, exact transform chains, source attributes/paths, style and
 scope snapshots cross the boundary. Definition geometry is sent once per key and

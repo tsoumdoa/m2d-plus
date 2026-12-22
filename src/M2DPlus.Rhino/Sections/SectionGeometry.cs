@@ -334,7 +334,8 @@ internal static class SectionGeometry
         var max = polyhedral && distances.Length > 0 ? distances.Max() : bounds.Max.Z;
         var status = SectionPolicy.Classify(min, max, request.Tolerance, polyhedral, roundoff);
         var boxed = status;
-        if (!polyhedral && status is (SectionStatus.Behind or SectionStatus.InFront) && ReachesPlane(brep, plane, request.Tolerance))
+        // Solids only: without a certificate a graze too thin to trim could cost an open surface all its lines.
+        if (!polyhedral && brep.IsSolid && status is (SectionStatus.Behind or SectionStatus.InFront) && ReachesPlane(brep, plane, request.Tolerance))
             status = SectionStatus.Crossing;
         // Conservative curved bounds can prove a one-sided contact without
         // proving exact extrema. An actual planar face on the requested plane

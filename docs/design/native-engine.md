@@ -29,6 +29,8 @@ contacts and duplicates; no custom classifier, ray verifier or dense audit runs.
   stop short of double curvature (30 mm on a turned r500 sphere). `SectionGeometry.ReachesPlane`
   confirms with the non-tight box, or by intersecting. A sliver that then cannot be certified
   leaves the body as its tight box says, with a note, rather than refusing all of it.
+  Solids only. Limit: an open surface that crosses a plane without its tight box showing it
+  is still neither outlined nor clipped.
 - Build near-cut material regions independently with `SectionRegionEngine`:
   crossing volumes only; exact contact/coplanar faces are not cuts; open sources
   yield outlines/null hatches. Crop **regions**, then merge compatible styles and

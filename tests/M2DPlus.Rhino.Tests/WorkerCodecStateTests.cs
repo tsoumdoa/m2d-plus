@@ -24,6 +24,9 @@ public sealed class WorkerCodecStateTests(RhinoHost host)
         foreach(var name in State(typeof(DrawingPiece)))Assert.True(pieceWire.Contains(pieceMap.GetValueOrDefault(name)??name),"Missing DrawingPiece wire state: "+name);
         var viewWire=typeof(WorkerCodec.Values).GetProperties().Select(p=>p.Name).Concat(new[]{"Pieces","Regions","OverlapOnlyRegions","Phases","_diagnostics"}).Order(StringComparer.Ordinal).ToArray();
         Assert.Equal(State(typeof(ViewDrawing)),viewWire);
+        // Definitions: sent, or counted again from the archived geometry.
+        var definitionWire=typeof(WorkerCodec.Definition).GetProperties().Select(p=>p.Name).Where(n=>n!="Archive").Append("_geometry");
+        Assert.Equal(State(typeof(OwnedGeometry)),definitionWire.Concat(new[]{"_sync","Bytes","BrepFaces","CurvedBrepFaces","CurvedBrepEdges","MeshTriangles"}).Order(StringComparer.Ordinal).ToArray());
 
         var settings=Settings.Resolve([new("wire","wire",ViewSourceKind.Plane,true,200,.001)],[["hidden=off","min visible=5 mm","visibility=raster"]],DocumentUnits.Millimetres).Views[0];
         using var source=new ViewDrawing{Settings=settings};
