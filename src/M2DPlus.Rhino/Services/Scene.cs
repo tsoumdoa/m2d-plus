@@ -42,9 +42,11 @@ internal sealed class OwnedGeometry : IDisposable
     internal long CurvedBrepFaces { get; }
     internal long CurvedBrepEdges { get; }
     internal long MeshTriangles { get; }
+    /// <summary>Encloses the whole shape. Rhino's tight boxes do not: on curved surfaces they can be several percent small.</summary>
+    internal BoundingBox Enclosure { get; }
     internal OwnedGeometry(GeometryBase geometry, string? conversion)
     {
-        _geometry = geometry; Conversion = conversion; Bytes = (long)geometry.MemoryEstimate();
+        _geometry = geometry; Conversion = conversion; Bytes = (long)geometry.MemoryEstimate(); Enclosure = geometry.GetBoundingBox(false);
         BrepFaces = geometry is Brep brep ? brep.Faces.Count : 0;
         if (geometry is Brep curved)
         {
@@ -102,14 +104,11 @@ public sealed class PreparedScene : IDisposable
     /// <summary>World input bounds captured once with the scene, shared by all view previews without native reads.</summary>
     internal IReadOnlyList<(BoundingBox Bounds, SourceSection Section)> FrameBounds { get; }
     private readonly System.Collections.Concurrent.ConcurrentDictionary<int, BoundingBox> _loose = new();
-    /// <summary>Whether <see cref="FrameBounds"/> describes the prepared geometry of a leaf; a nonuniform transform rebuilds it.</summary>
-    internal bool HasFaithfulBounds(int leaf) => _leaves[leaf].Chain.Length == 0 ||
-        Combined(_leaves[leaf].Chain).SimilarityType != TransformSimilarityType.NotSimilarity;
     /// <summary>The non-tight world box section classification reads from the prepared leaf, without preparing the scene.</summary>
     internal BoundingBox LooseBounds(int leaf) => _loose.GetOrAdd(leaf, i =>
     {
-        using var copy = _leaves[i].Geometry.Value.Copy();
-        return copy.Transform(Combined(_leaves[i].Chain)) ? copy.GetBoundingBox(false) : BoundingBox.Unset;
+        try { using var placed = Place(_leaves[i], Combined(_leaves[i].Chain)); return placed.GetBoundingBox(false); }
+        catch (InvalidOperationException) { return BoundingBox.Unset; } // The solve reports it.
     });
     public double Tolerance { get; }
     internal bool Millimetres { get; }
@@ -177,6 +176,23 @@ public sealed class PreparedScene : IDisposable
         foreach (var transform in chain) result *= transform;
         return result;
     }
+    /// <summary>An owned world copy of a leaf.</summary>
+    private static GeometryBase Place(SceneLeaf leaf, Transform transform)
+    {
+        var geometry = leaf.Geometry.Value.Copy();
+        try
+        {
+            if (transform.SimilarityType == TransformSimilarityType.NotSimilarity && !geometry.IsDeformable)
+            {
+                if (geometry is Curve curve)
+                { var deformable = curve.ToNurbsCurve(); geometry.Dispose(); geometry = deformable; }
+                else if (!geometry.MakeDeformable()) throw new InvalidOperationException($"Nonuniform block transform unsupported for {geometry.GetType().Name} ({leaf.Identity}).");
+            }
+            if (!geometry.Transform(transform)) throw new InvalidOperationException($"Block transform failed ({leaf.Identity}); geometry was not drawn.");
+            return geometry;
+        }
+        catch { geometry.Dispose(); throw; }
+    }
     /// <param name="progress">Called with (prepared, total) every 128 leaves and at the end.</param>
     internal IReadOnlyList<PreparedLeaf> Prepare(CancellationToken token, Action<int, int>? progress = null)
     {
@@ -188,18 +204,9 @@ public sealed class PreparedScene : IDisposable
             {
                 token.ThrowIfCancellationRequested();
                 if ((prepared.Count & 127) == 0) progress?.Invoke(prepared.Count, _leaves.Count);
-                var geometry = leaf.Geometry.Value.Copy();
+                var transform = Combined(leaf.Chain); var geometry = Place(leaf, transform);
                 try
                 {
-                    geometry.EnsurePrivateCopy();
-                    var transform = Combined(leaf.Chain);
-                    if (transform.SimilarityType == TransformSimilarityType.NotSimilarity && !geometry.IsDeformable)
-                    {
-                        if (geometry is Curve curve)
-                        { var deformable = curve.ToNurbsCurve(); geometry.Dispose(); geometry = deformable; }
-                        else if (!geometry.MakeDeformable()) throw new InvalidOperationException($"Nonuniform block transform unsupported for {geometry.GetType().Name} ({leaf.Identity}).");
-                    }
-                    if (!geometry.Transform(transform)) throw new InvalidOperationException($"Block transform failed ({leaf.Identity}); geometry was not drawn.");
                     // Transform reverses closed-solid orientation for odd reflections. Normalize after the whole chain.
                     if (geometry is Brep { SolidOrientation: BrepSolidOrientation.Inward } brep) brep.Flip();
                     if (geometry is Mesh { IsClosed: true } mesh && mesh.SolidOrientation() < 0) mesh.Flip(true, true, true);

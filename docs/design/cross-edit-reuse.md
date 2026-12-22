@@ -142,10 +142,21 @@ source only when its world box is
   of the clipping scope are foreground occluders and always stay. Pipes eligibility
   inspects front bodies, so a Pipes view keeps them too.
 
-Both tests use **twice** the solve's tolerance and boxes at least as large as the solve's.
-The keyed set is therefore a superset of the used set, and a solve decides each source
-from that source and the view alone: equal keyed content gives an equal used set.
-Invalid boxes and nonuniformly transformed instances always stay. A view with neither
+The keyed set must be a superset of the used set. A solve decides each source from that
+source and the view alone, so equal keyed content then gives an equal used set.
+
+- The first test uses a box that encloses the one `Filter` reads: the definition's
+  non-tight box, placed in the world. Rhino's tight boxes will not do. On curved surfaces
+  they can be several percent small, by a different amount in each frame, and smaller
+  still under a transform without translation.
+- Rhino rounds mesh vertices to single precision for a box in another frame, even when they
+  are stored in double. The margin adds float's epsilon, 2⁻²³ of the coordinate size (1.2 mm
+  at 10⁷ mm); the error is at most half of that.
+- The in-front test reads the same box as `SectionProjectionBounds`, from a copy placed
+  as preparation places it. That box is not transformed, so
+  it is exact and needs no extra margin.
+
+Invalid boxes always stay. A view with neither
 crop nor far clip, or with culling off, still keys `VisibilityRevision`, the whole scene.
 
 Each kept source contributes identity, definition key, path, transforms, glass flag and
@@ -153,7 +164,8 @@ object/layer scope ids, in scene order. Still scene-wide in every key: tolerance
 tolerance, units, unsupported-type counts and the exact scene bounds (camera radius,
 inferred far clip, automatic depth, Raster resolution). Raster views add the scene cost,
 which sets their memory budget. A frame inferred from input boxes needs nothing more: only
-box parts inside the view's depth count, and their sources are kept.
+box parts inside the view's depth count, and their sources are kept. For that reason a
+source counts as in front only when its `FrameBounds` box is in front too.
 
 Values that follow the whole scene without affecting the solve are not keyed:
 
@@ -161,7 +173,8 @@ Values that follow the whole scene without affecting the solve are not keyed:
   taken from the current scene when a view is presented;
 - "culled N sources" describes one solve and is dropped on reuse, like "Admission";
 - the tolerance detail census now counts only sources the view can draw. It used to
-  count the whole scene, so its numbers fall in views that cull.
+  count the whole scene. In views that cull, the short-edge count can only fall; the gap
+  count compares neighbours in sorted order, so leaving sources out can also raise it.
 
 Known limit: a source that cannot be prepared (for example an unsupported nonuniform
 transform) fails a solve even when it is out of view; a set served wholly from reuse does

@@ -179,7 +179,7 @@ public sealed class ViewScopeKeyTests(RhinoHost host)
         {
             using var doc = RhinoDoc.CreateHeadless(null); doc.ModelUnitSystem = UnitSystem.Millimeters; doc.ModelAbsoluteTolerance = .001;
             double Next(double size) => (random.NextDouble() * 2 - 1) * size;
-            var origin = new Point3d(Next(round % 2 == 0 ? 10 : 1e6), Next(10), Next(10));
+            var origin = new Point3d(Next((round % 3) switch { 0 => 10, 1 => 1e6, _ => 1e7 }), Next(10), Next(10));
             var plane = round % 4 == 0 ? new Plane(origin, Vector3d.ZAxis) : new Plane(origin, new Vector3d(Next(1), Next(1), Next(1)), new Vector3d(Next(1), Next(1), Next(1)));
             using var unit = Brep.CreateFromBox(new BoundingBox(-1, -1, -1, 1, 1, 1));
             using var ball = new Sphere(Point3d.Origin, 1).ToBrep(); using var mesh = Mesh.CreateFromSphere(new Sphere(Point3d.Origin, 1), 12, 8);
@@ -215,5 +215,79 @@ public sealed class ViewScopeKeyTests(RhinoHost host)
             }
         }
         Assert.True(omitted > 100 && culled > 100, $"{omitted} in front, {culled} culled");
+    });
+
+    private static Mesh DoublePrecisionSphere()
+    {
+        using var single = Mesh.CreateFromSphere(new Sphere(Point3d.Origin, 1), 12, 8);
+        var mesh = new Mesh(); mesh.Vertices.UseDoublePrecisionVertices = true;
+        foreach (var p in single.Vertices.ToPoint3dArray()) mesh.Vertices.Add(p.X * 1.1, p.Y * 1.2, p.Z * 1.3);
+        mesh.Faces.AddFaces(single.Faces); return mesh;
+    }
+
+    /// <summary>The tightest case for the same rule: each limit of the view is put half a tolerance inside the solve's
+    /// own box of one source, so the solve keeps it and any box or margin that falls short in the key loses it. Rhino's
+    /// boxes do fall short: single precision for meshes of either kind (0.5 mm at 1e7 mm), and percents of the size on
+    /// curved surfaces.</summary>
+    [RhinoTheory]
+    [InlineData("placed")]
+    [InlineData("instance")]
+    [InlineData("nonuniform instance")]
+    [InlineData("instance of a far definition")]
+    public void SourcesTheSolveBarelyKeepsAreKeyed(string kind) => host.Run(() =>
+    {
+        var random = new Random(20261223); double Next(double size) => (random.NextDouble() * 2 - 1) * size;
+        const double tolerance = .001; var barely = 0; var front = 0;
+        foreach (var far in new[] { 0, 1e5, 1e7 })
+        {
+            using var doc = RhinoDoc.CreateHeadless(null); doc.ModelUnitSystem = UnitSystem.Millimeters; doc.ModelAbsoluteTolerance = tolerance;
+            using var box = Brep.CreateFromBox(new BoundingBox(-1, -1, -1, 1, 1, 1)); using var ball = new Sphere(Point3d.Origin, 1).ToBrep();
+            using var torus = new Torus(Plane.WorldXY, 2, .5).ToRevSurface().ToBrep(); using var arc = new ArcCurve(new Arc(Plane.WorldXY, 1, 2.5));
+            using var mesh = DoublePrecisionSphere(); using var single = Mesh.CreateFromSphere(new Sphere(Point3d.Origin, 1.1), 12, 8);
+            GeometryBase[] shapes = [box, ball, torus, arc, mesh, single];
+            for (var i = 0; i < 48; i++)
+            {
+                using var shape = shapes[i % shapes.Length].Duplicate();
+                // Without a translation Rhino's transformed boxes of curved surfaces are far too small, not just percents.
+                var place = Transform.Translation(Next(far), Next(far), 0) *
+                    (i < 24 ? Transform.Identity : Transform.Rotation(Next(3), new Vector3d(Next(1), Next(1), 1), Point3d.Origin)) * Transform.Scale(Point3d.Origin, 1 + i % 5);
+                if (kind == "nonuniform instance") place *= Transform.Scale(Plane.WorldXY, 1, .5, 2);
+                if (kind == "placed") { Assert.True(shape.Transform(place)); doc.Objects.Add(shape, new ObjectAttributes { ObjectId = Id(i + 1) }); continue; }
+                if (kind == "instance of a far definition") { shape.Transform(Transform.Translation(3e6, 1e7, 0)); place *= Transform.Translation(-3e6, -1e7, 0); }
+                doc.Objects.AddInstanceObject(doc.InstanceDefinitions.Add("b" + i, "", Point3d.Origin, [shape]), place, new ObjectAttributes { ObjectId = Id(i + 1) });
+            }
+            using var scenes = new SceneCache(); using var lease = BaselineTests.Capture(doc, scenes); var scene = lease.Value;
+            var index = scene.TransportLeaves.Select((l, i) => (l.Identity, i)).ToDictionary(l => l.Identity, l => l.i);
+            foreach (var source in scene.Prepare(default))
+            {
+                var centre = random.Next(2) == 0 ? source.Geometry.GetBoundingBox(false).Center : Point3d.Origin; var turn = random.Next(3);
+                var plane = turn == 0 ? new Plane(centre, Vector3d.ZAxis) : new Plane(centre, new Vector3d(1, turn == 1 ? Next(.05) : Next(1), 0), new Vector3d(0, 1, turn == 1 ? Next(.05) : Next(1)));
+                var solved = source.Geometry.GetBoundingBox(Transform.PlaneToPlane(plane, Plane.WorldXY)); const double half = tolerance / 2;
+                Interval x = new(solved.Min.X - 50, solved.Max.X + 50), y = new(solved.Min.Y - 50, solved.Max.Y + 50); var basis = PerViewReuseTests.Box();
+                void Check(Plane at, Interval? u, Interval? v, double depth, ref int count)
+                {
+                    var view = basis with { Settings = basis.Settings, Cut = basis.Cut! with { Plane = at, Crop = u is { } a && v is { } b ? new Rectangle3d(at, a, b) : null, SourceDepth = depth } };
+                    var drawn = ViewSourceCull.Drawn(ViewSourceCull.Filter([source], view, scene.Bounds, tolerance, default), view, scene.Bounds, tolerance);
+                    var keyed = ViewSourceCull.Dependencies(scene, view, true)!;
+                    if (drawn.Count == 1) { count++; Assert.True(keyed.Any(l => l.Identity == source.Identity), $"{source.Geometry.GetType().Name} {index[source.Identity]} at {far}: drawn but not keyed"); }
+                    if (u is not null) return;
+                    // An uncropped cut is framed from input boxes: they must all belong to keyed sources.
+                    var kept = keyed.Select(l => scene.FrameBounds[index[l.Identity]]);
+                    var settings = Settings.Resolve([new("v", view.Name, view.Kind, true, 50, tolerance, depth)], [["farclip=noline"]], DocumentUnits.Millimetres).Views[0];
+                    var framed = view with { Settings = settings };
+                    Assert.Equal(DrawingFrames.Resolve(framed, scene.FrameBounds, scene.Bounds, tolerance), DrawingFrames.Resolve(framed, kept, scene.Bounds, tolerance));
+                }
+                // Depths keep every source on the near side of the far clip while a crop side is tested.
+                var deep = Math.Max(0, -solved.Min.Z) + 50;
+                Check(plane, new(x.Min, solved.Min.X - half), y, deep, ref barely); Check(plane, new(solved.Max.X + half, x.Max), y, deep, ref barely);
+                Check(plane, x, new(y.Min, solved.Min.Y - half), deep, ref barely); Check(plane, x, new(solved.Max.Y + half, y.Max), deep, ref barely);
+                // The far clip just above it, then the cut just below the loose box that section classification reads.
+                var above = plane; above.Origin += plane.Normal * (solved.Max.Z + half + 5); Check(above, null, null, 5, ref barely);
+                var loose = source.Geometry.GetBoundingBox(false).GetCorners().Min(plane.DistanceTo);
+                var below = plane; below.Origin += plane.Normal * (loose - half); Check(below, null, null, 50, ref front);
+                below.Origin -= plane.Normal * 1.5 * tolerance; Check(below, null, null, 50, ref front); // Now excluded; its frame box may still cross.
+            }
+        }
+        Assert.True(barely > 600 && front > 120, $"{barely} at a limit, {front} at the cut");
     });
 }

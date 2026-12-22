@@ -48,27 +48,31 @@ internal static class ViewSourceCull
     }
 
     /// <summary>The scene leaves this resolved view's drawing may depend on, in scene order; null when none can be ruled
-    /// out. Always a superset of what the solve uses: it repeats <see cref="Filter"/> and
-    /// <see cref="SectionProjectionBounds"/>'s in-front test at twice the tolerance, from boxes at least as large.
+    /// out. Always a superset of what the solve uses: it repeats <see cref="Filter"/>'s test on a box that encloses the
+    /// one the solve reads, and <see cref="SectionProjectionBounds"/>'s in-front test on the same box.
     /// A solve decides each source on its own, so equal content here means an equal set there.</summary>
     internal static IReadOnlyList<SceneLeaf>? Dependencies(PreparedScene scene, ViewRequest view, bool cullSources)
     {
         var tolerance = view.Settings?.Tolerance ?? scene.Tolerance;
         if (!cullSources || Volume(view, scene.Bounds, tolerance) is not { } volume) return null;
-        tolerance *= 2;
         var toFrame = Transform.PlaneToPlane(volume.Frame.Plane, Plane.WorldXY);
         // Pipe eligibility inspects every culled-in source, including those in front of the cut.
         var front = view.Settings?.Visibility == VisibilityMode.Pipes ? null : view.Cut;
         var kept = new List<SceneLeaf>();
         for (var i = 0; i < scene.TransportLeaves.Count; i++)
         {
-            var leaf = scene.TransportLeaves[i]; var world = scene.FrameBounds[i].Bounds;
+            var leaf = scene.TransportLeaves[i]; var definition = leaf.Geometry.Value.Enclosure;
             var participates = view.Cut?.Participates(leaf.Section) == true;
-            if (world.IsValid && scene.HasFaithfulBounds(i))
+            if (definition.IsValid)
             {
+                var world = new BoundingBox(definition.GetCorners(), PreparedScene.Combined(leaf.Chain));
+                // The solve's box of a mesh in the view frame comes from vertices rounded to single precision, also when they
+                // are stored in double: up to half of float's epsilon (2^-23, 1.2e-7) of their distance from the origin.
+                // Untransformed boxes, as read here for the definition and for the in-front test, carry no such error.
+                var magnitude = Magnitude(world, volume); var rounding = Math.ScaleB(magnitude, -23);
                 var box = new BoundingBox(world.GetCorners(), toFrame);
-                if (Outside(box, volume.Crop, participates ? volume.Far : null, Margin(tolerance, Magnitude(world, volume)))) continue;
-                if (front is not null && participates && SectionProjectionBounds.InFront(world, front.Plane, tolerance) &&
+                if (Outside(box, volume.Crop, participates ? volume.Far : null, Margin(tolerance, magnitude) + rounding)) continue;
+                if (front is not null && participates && SectionProjectionBounds.InFront(scene.FrameBounds[i].Bounds, front.Plane, tolerance) &&
                     SectionProjectionBounds.InFront(scene.LooseBounds(i), front.Plane, tolerance)) continue;
             }
             kept.Add(leaf);
