@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Triangle = M2DPlus.Core.Experimental.RasterVisibility.RasterBuffer.Triangle;
@@ -16,7 +15,8 @@ public readonly record struct IntervalLine(double[] Points, int FaceA = -1, int 
 public readonly record struct IntervalPiece(int Line, double From, double To, bool Visible);
 
 /// <param name="EstimatedBytes">Triangles, segments and cell lists. The same for every thread count.</param>
-public sealed record IntervalResult(IntervalPiece[] Pieces, long EstimatedBytes);
+/// <param name="Cells">Parts of the drawing that need work: how finely it can be shared between threads.</param>
+public sealed record IntervalResult(IntervalPiece[] Pieces, long EstimatedBytes, int Cells);
 
 /// <summary>
 /// Hidden stretches of straight segments, computed directly. A triangle hides a segment where four linear conditions hold
@@ -25,6 +25,9 @@ public sealed record IntervalResult(IntervalPiece[] Pieces, long EstimatedBytes)
 /// The work is a divide and conquer over the segments in the drawing plane (after Warnock). A node holds the segment portions
 /// in a box and every triangle that can still hide one of them. A triangle that covers the whole box throws out all triangles
 /// and portions behind it, so work ends at the first solid layer rather than going through the scene.
+///
+/// What hides a line is decided for each triangle and line on their own (<see cref="Worker"/>.Leaf). Everything that skips work only leaves out
+/// what a kept triangle hides as well, so another surface in front never brings a line back.
 ///
 /// No result depends on the order of work: every choice breaks ties on index, and unions are taken on sorted stretches.
 /// </summary>
@@ -45,6 +48,8 @@ public sealed class IntervalEngine
     private struct Segment { public double X, Y, Z, Dx, Dy, Dz, OwnError; public int FaceA, FaceB; }
     /// <summary>The stretch T0..T1 of a segment.</summary>
     private struct Part { public int Segment; public double T0, T1; }
+    /// <summary>A hidden stretch. Strong: more than the tolerance in front. The rest is only a little in front, and counts next to a strong one.</summary>
+    private struct Stretch { public int Segment; public bool Strong; public double T0, T1; }
     /// <summary>The nearest triangle that covers a whole box, by its lowest depth there.</summary>
     private struct Cover { public double Z; public int Tri; public static readonly Cover None = new() { Z = double.MinValue, Tri = -1 }; }
     private readonly record struct Box(double X0, double Y0, double X1, double Y1);
@@ -52,6 +57,9 @@ public sealed class IntervalEngine
     internal static int TriangleBytes => Unsafe.SizeOf<Tri>();
     private const int Chunk = 8192;
     private const int SegmentChunk = 1024;
+    /// <summary>How far along a line, in tolerances, a surface only a little in front hides it next to a stretch it hides for certain.
+    /// Measured on the test house: 0 leaves a stub at most corners, and from 4 up nearly flush roof tiles lose visible edges.</summary>
+    private const double Reach = 2;
 
     private readonly Triangle[] _source;
     private readonly IReadOnlyList<IntervalLine> _lines;
@@ -66,17 +74,18 @@ public sealed class IntervalEngine
     private readonly Segment[] _segments;
     private double _eps; // rounding allowance, sideways
     // The grid that spreads the first cut over the threads.
-    private double _x0, _y0, _x1, _y1, _cell;
+    private double _x0, _y0, _x1, _y1;
+    private double[] _xs = [], _ys = [];
     private int _nx, _ny;
 
-    /// <param name="tolerance">A surface this little in front of a line along its whole overlap is flush, and hides nothing.</param>
+    /// <param name="tolerance">A surface this little in front of a line is flush, and hides nothing by itself.</param>
     /// <param name="budgetBytes">Working memory beyond the caller's triangles and lines. Exceeding it throws <see cref="NotSupportedException"/>.</param>
     public static IntervalResult Solve(Triangle[] triangles, IReadOnlyList<IntervalLine> lines, double tolerance, int threads,
         long budgetBytes = long.MaxValue, CancellationToken token = default)
     {
         if (!(tolerance > 0) || threads < 1) throw new ArgumentOutOfRangeException(nameof(tolerance));
         token.ThrowIfCancellationRequested();
-        return lines.Count == 0 ? new([], 0) : new IntervalEngine(triangles, lines, tolerance, threads, budgetBytes, token).Run();
+        return lines.Count == 0 ? new([], 0, 0) : new IntervalEngine(triangles, lines, tolerance, threads, budgetBytes, token).Run();
     }
 
     private IntervalEngine(Triangle[] triangles, IReadOnlyList<IntervalLine> lines, double tolerance, int threads, long budget, CancellationToken token)
@@ -93,7 +102,7 @@ public sealed class IntervalEngine
     {
         var (ox, oy) = PrepareSegments();
         var covers = PrepareTriangles(ox, oy);
-        var hidden = new List<Part>[(_segments.Length + SegmentChunk - 1) / SegmentChunk];
+        var hidden = new List<Stretch>[(_segments.Length + SegmentChunk - 1) / SegmentChunk];
         var (parts, partStart) = PlaceSegments(covers, hidden);
         var (triangles, triangleStart) = PlaceTriangles(covers, parts, partStart);
         var estimated = checked((long)_tri.Length * TriangleBytes + (long)_segments.Length * Unsafe.SizeOf<Segment>() +
@@ -102,7 +111,7 @@ public sealed class IntervalEngine
         // Heaviest cells first, handed out one at a time.
         var order = Enumerable.Range(0, _nx * _ny).Where(i => partStart[i + 1] > partStart[i] && triangleStart[i + 1] > triangleStart[i])
             .OrderByDescending(i => (long)(triangleStart[i + 1] - triangleStart[i]) * (4 + partStart[i + 1] - partStart[i])).ThenBy(i => i).ToArray();
-        var workers = Enumerable.Range(0, _options.MaxDegreeOfParallelism).Select(_ => new Worker(this)).ToArray();
+        var workers = Enumerable.Range(0, Math.Min(_options.MaxDegreeOfParallelism, order.Length)).Select(_ => new Worker(this)).ToArray();
         var next = -1;
         Parallel.For(0, workers.Length, _options, w =>
         {
@@ -112,7 +121,7 @@ public sealed class IntervalEngine
                 workers[w].Run(triangles.AsSpan(triangleStart[c]..triangleStart[c + 1]), parts.AsSpan(partStart[c]..partStart[c + 1]));
             }
         });
-        return new(Pieces([.. hidden, .. workers.Select(w => w.Hidden)]), estimated);
+        return new(Pieces([.. hidden, .. workers.Select(w => w.Hidden)]), estimated, order.Length);
     }
 
     private void Charge(long bytes)
@@ -120,6 +129,13 @@ public sealed class IntervalEngine
         if (Interlocked.Add(ref _bytes, bytes) > _budget)
             throw new NotSupportedException("memory admission: hidden-line work exceeds the projection budget");
     }
+    /// <summary>Counts in 64 bits before anything is allocated or summed: a large scene must be refused, never wrap round.</summary>
+    private void Charge(long count, int size)
+    {
+        if (count > Array.MaxLength) throw new NotSupportedException("memory admission: hidden-line work exceeds the projection budget");
+        Charge(count * size);
+    }
+    private static long Total<T>(List<T>[] lists) { long n = 0; foreach (var list in lists) n += list.Count; return n; }
     /// <summary>Adds to a list, counting its growth against the budget before the list allocates.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Add<T>(List<T> list, T item)
@@ -141,9 +157,7 @@ public sealed class IntervalEngine
             }
         double ox = (x0 + x1) / 2, oy = (y0 + y1) / 2, extent = Math.Max(Math.Max(x1 - x0, y1 - y0), _tolerance);
         _x0 = x0 - ox; _x1 = x1 - ox; _y0 = y0 - oy; _y1 = y1 - oy;
-        _eps = Math.Max(_tolerance * 1e-4, extent * 1e-11);
-        _cell = Math.Max(extent / 128, Math.Sqrt(Math.Max(_x1 - _x0, extent * 1e-3) * Math.Max(_y1 - _y0, extent * 1e-3) / Math.Max(1, _tri.Length / 256.0)));
-        _nx = (int)((_x1 - _x0) / _cell) + 1; _ny = (int)((_y1 - _y0) / _cell) + 1;
+        _eps = Math.Max(_tolerance * 1e-4, extent * 1e-12);
         Parallel.For(0, _lines.Count, _options, i =>
         {
             var line = _lines[i]; var p = line.Points;
@@ -154,25 +168,60 @@ public sealed class IntervalEngine
                     FaceA = line.FaceA, FaceB = line.FaceB, OwnError = line.OwnError };
             }
         });
+        PlaceGrid();
         return (ox, oy);
     }
 
-    private int Column(double x) => (int)Math.Clamp((x - _x0) / _cell, 0, _nx - 1);
-    private int Row(double y) => (int)Math.Clamp((y - _y0) / _cell, 0, _ny - 1);
-    private Box Cell(int ix, int iy) => new(_x0 + ix * _cell - _eps, _y0 + iy * _cell - _eps, _x0 + (ix + 1) * _cell + _eps, _y0 + (iy + 1) * _cell + _eps);
+    /// <summary>
+    /// About 256 triangles to a cell. Columns and rows each take an equal share of the linework, not of the width: a few far-away
+    /// lines, such as a site boundary round one house, get a few wide cells and leave the others where the drawing is.
+    /// </summary>
+    private void PlaceGrid()
+    {
+        var step = _segments.Length / 8192 + 1; var xs = new double[(_segments.Length + step - 1) / step]; var ys = new double[xs.Length];
+        for (var i = 0; i < xs.Length; i++)
+        {
+            ref var g = ref _segments[i * step]; var t = i * .6180339887498949 % 1; // a different place on each line
+            xs[i] = g.X + g.Dx * t; ys[i] = g.Y + g.Dy * t;
+        }
+        Array.Sort(xs); Array.Sort(ys);
+        double Middle(double[] v) => Math.Max(v[v.Length * 19 / 20] - v[v.Length / 20], _eps); // nine tenths of the linework lie in this width
+        double shape = Math.Sqrt(Math.Clamp(Middle(xs) / Middle(ys), 1e-3, 1e3)), side = Math.Sqrt(_tri.Length / 256.0);
+        _xs = Cuts(xs, side * shape, _x0, _x1); _ys = Cuts(ys, side / shape, _y0, _y1);
+        _nx = _xs.Length - 1; _ny = _ys.Length - 1;
+        double[] Cuts(double[] sorted, double wanted, double from, double to)
+        {
+            var count = (int)Math.Clamp(Math.Ceiling(wanted), 1, 128); var cuts = new List<double> { from };
+            for (var i = 1; i < count; i++) { var at = sorted[(int)((long)sorted.Length * i / count)]; if (at > cuts[^1] + 64 * _eps && at < to - 64 * _eps) cuts.Add(at); }
+            cuts.Add(to); return [.. cuts];
+        }
+    }
+    /// <summary>The cell of a coordinate; everything outside the drawing belongs to the outermost cells.</summary>
+    private static int Find(double[] cuts, double v)
+    {
+        int lo = 0, hi = cuts.Length - 2;
+        while (lo < hi) { var mid = (lo + hi + 1) >> 1; if (cuts[mid] <= v) lo = mid; else hi = mid - 1; }
+        return lo;
+    }
+    // Every search is widened by the rounding allowance, so that nothing on a grid line falls between two cells.
+    private (int First, int Last) Columns(double x0, double x1) => (Find(_xs, x0 - _eps), Find(_xs, x1 + _eps));
+    private (int First, int Last) Rows(double y0, double y1) => (Find(_ys, y0 - _eps), Find(_ys, y1 + _eps));
+    private Box Cell(int ix, int iy) => new(_xs[ix] - _eps, _ys[iy] - _eps, _xs[ix + 1] + _eps, _ys[iy + 1] + _eps);
 
     /// <summary>Fills the triangle table and finds the nearest triangle that covers each whole cell.</summary>
     private Cover[] PrepareTriangles(double ox, double oy)
     {
         var covers = new Cover[_nx * _ny]; Array.Fill(covers, Cover.None);
+        double width = Narrowest(_xs), height = Narrowest(_ys);
         Parallel.For(0, (_tri.Length + Chunk - 1) / Chunk, _options, () => (Cover[]?)null, (c, _, mine) =>
         {
             for (int t = c * Chunk, end = Math.Min(_tri.Length, t + Chunk); t < end; t++)
             {
                 ref var f = ref _tri[t]; Prepare(_source[t], ox, oy, ref f);
-                if (f.Dropped || f.Steep || f.X1 - f.X0 < _cell || f.Y1 - f.Y0 < _cell) continue;
-                for (int iy = Row(f.Y0), lastY = Row(f.Y1); iy <= lastY; iy++)
-                    for (int ix = Column(f.X0), lastX = Column(f.X1); ix <= lastX; ix++)
+                if (f.Dropped || f.Steep || f.X1 - f.X0 < width || f.Y1 - f.Y0 < height) continue;
+                var (left, right) = Columns(f.X0, f.X1); var (bottom, top) = Rows(f.Y0, f.Y1);
+                for (var iy = bottom; iy <= top; iy++)
+                    for (var ix = left; ix <= right; ix++)
                     {
                         var box = Cell(ix, iy);
                         if (!Covers(f, box)) continue;
@@ -187,10 +236,11 @@ public sealed class IntervalEngine
             lock (covers) for (var i = 0; i < covers.Length; i++) if (mine[i].Tri >= 0) Nearer(ref covers[i], mine[i]);
         });
         return covers;
+        static double Narrowest(double[] cuts) { var least = double.MaxValue; for (var i = 1; i < cuts.Length; i++) least = Math.Min(least, cuts[i] - cuts[i - 1]); return least; }
     }
 
     /// <summary>Segment portions by cell. Portions wholly behind the cell's cover are hidden at once.</summary>
-    private (Part[] Parts, int[] Start) PlaceSegments(Cover[] covers, List<Part>[] hidden)
+    private (Part[] Parts, int[] Start) PlaceSegments(Cover[] covers, List<Stretch>[] hidden)
     {
         var found = new List<(int Cell, Part Part)>[hidden.Length];
         Parallel.For(0, found.Length, _options, c =>
@@ -199,21 +249,23 @@ public sealed class IntervalEngine
             for (int s = c * SegmentChunk, end = Math.Min(_segments.Length, s + SegmentChunk); s < end; s++)
             {
                 ref var g = ref _segments[s];
-                for (int iy = Row(Math.Min(g.Y, g.Y + g.Dy)), lastY = Row(Math.Max(g.Y, g.Y + g.Dy)); iy <= lastY; iy++)
+                var (bottom, top) = Rows(Math.Min(g.Y, g.Y + g.Dy), Math.Max(g.Y, g.Y + g.Dy));
+                for (var iy = bottom; iy <= top; iy++)
                 {
                     var row = new Part { Segment = s, T0 = 0, T1 = 1 };
-                    if (iy > 0) Keep(ref row, g.Y, g.Dy, _y0 + iy * _cell, true);
-                    if (iy < _ny - 1) Keep(ref row, g.Y, g.Dy, _y0 + (iy + 1) * _cell, false);
+                    if (iy > 0) Keep(ref row, g.Y, g.Dy, _ys[iy], true);
+                    if (iy < _ny - 1) Keep(ref row, g.Y, g.Dy, _ys[iy + 1], false);
                     if (row.T0 > row.T1) continue;
                     double xa = g.X + g.Dx * row.T0, xb = g.X + g.Dx * row.T1; if (xa > xb) (xa, xb) = (xb, xa);
-                    for (int ix = Column(xa - _eps), lastX = Column(xb + _eps); ix <= lastX; ix++)
+                    var (left, right) = Columns(xa, xb);
+                    for (var ix = left; ix <= right; ix++)
                     {
                         var part = row;
-                        if (ix > 0) Keep(ref part, g.X, g.Dx, _x0 + ix * _cell, true);
-                        if (ix < _nx - 1) Keep(ref part, g.X, g.Dx, _x0 + (ix + 1) * _cell, false);
+                        if (ix > 0) Keep(ref part, g.X, g.Dx, _xs[ix], true);
+                        if (ix < _nx - 1) Keep(ref part, g.X, g.Dx, _xs[ix + 1], false);
                         if (part.T0 > part.T1) continue;
                         var id = iy * _nx + ix;
-                        if (covers[id].Tri >= 0 && Behind(_tri[covers[id].Tri], g, part)) Add(gone, part);
+                        if (covers[id].Tri >= 0 && Behind(_tri[covers[id].Tri], g, part)) Add(gone, new() { Segment = s, Strong = true, T0 = part.T0, T1 = part.T1 });
                         else Add(list, (id, part));
                     }
                 }
@@ -225,11 +277,15 @@ public sealed class IntervalEngine
     /// <summary>Triangles by cell, without those behind the cell's cover or behind every segment in it.</summary>
     private (int[] Triangles, int[] Start) PlaceTriangles(Cover[] covers, Part[] parts, int[] partStart)
     {
-        var lowest = new double[covers.Length];
+        var lowest = new double[covers.Length]; var margin = new double[covers.Length];
         for (var c = 0; c < lowest.Length; c++)
         {
             lowest[c] = double.MaxValue;
-            foreach (ref readonly var p in parts.AsSpan(partStart[c]..partStart[c + 1])) lowest[c] = Math.Min(lowest[c], Lowest(_segments[p.Segment], p));
+            foreach (ref readonly var p in parts.AsSpan(partStart[c]..partStart[c + 1]))
+            {
+                ref var g = ref _segments[p.Segment]; lowest[c] = Math.Min(lowest[c], Lowest(g, p));
+                if (covers[c].Tri >= 0) margin[c] = Math.Max(margin[c], Allowance(_tri[covers[c].Tri], g));
+            }
         }
         var found = new List<(int Cell, int Tri)>[(_tri.Length + Chunk - 1) / Chunk];
         Parallel.For(0, found.Length, _options, c =>
@@ -239,13 +295,14 @@ public sealed class IntervalEngine
             {
                 ref var f = ref _tri[t];
                 if (f.Dropped || f.X1 < _x0 - _eps || f.X0 > _x1 + _eps || f.Y1 < _y0 - _eps || f.Y0 > _y1 + _eps) continue;
-                for (int iy = Row(f.Y0), lastY = Row(f.Y1); iy <= lastY; iy++)
-                    for (int ix = Column(f.X0), lastX = Column(f.X1); ix <= lastX; ix++)
+                var (left, right) = Columns(f.X0, f.X1); var (bottom, top) = Rows(f.Y0, f.Y1);
+                for (var iy = bottom; iy <= top; iy++)
+                    for (var ix = left; ix <= right; ix++)
                     {
                         var id = iy * _nx + ix; var by = covers[id].Tri;
                         if (partStart[id] == partStart[id + 1]) continue;
                         var box = Cell(ix, iy);
-                        if (!Touches(f, box) || Highest(f, box) <= lowest[id] || by >= 0 && by != t && Under(f, _tri[by], box)) continue;
+                        if (!Touches(f, box) || Highest(f, box) <= lowest[id] || by >= 0 && by != t && Under(f, _tri[by], box, margin[id])) continue;
                         Add(list, (id, t));
                     }
             }
@@ -256,59 +313,71 @@ public sealed class IntervalEngine
     /// <summary>Groups by cell and keeps the order inside each cell.</summary>
     private (TItem[] Items, int[] Start) ByCell<THit, TItem>(List<THit>[] found, Func<THit, int> cell, Func<THit, TItem> item)
     {
+        Charge(Total(found), Unsafe.SizeOf<TItem>());
         var start = new int[_nx * _ny + 1];
         foreach (var list in found) foreach (var hit in list) start[cell(hit) + 1]++;
-        for (var i = 1; i < start.Length; i++) start[i] = checked(start[i] + start[i - 1]);
-        Charge((long)start[^1] * Unsafe.SizeOf<TItem>());
+        for (var i = 1; i < start.Length; i++) start[i] += start[i - 1];
         var items = new TItem[start[^1]]; var at = start.ToArray();
         foreach (var list in found) foreach (var hit in list) items[at[cell(hit)]++] = item(hit);
         return (items, start);
     }
 
     /// <summary>The union of the hidden stretches of every segment, then each line's pieces.</summary>
-    private IntervalPiece[] Pieces(List<Part>[] hidden)
+    private IntervalPiece[] Pieces(List<Stretch>[] hidden)
     {
+        Charge(Total(hidden), Unsafe.SizeOf<(double, double, bool)>());
         var start = new int[_segments.Length + 1];
         foreach (var list in hidden) foreach (var p in list) start[p.Segment + 1]++;
-        for (var i = 1; i < start.Length; i++) start[i] = checked(start[i] + start[i - 1]);
-        Charge(start[^1] * 16L);
-        var stretches = new (double A, double B)[start[^1]]; var at = start.ToArray();
-        foreach (var list in hidden) foreach (var p in list) stretches[at[p.Segment]++] = (p.T0, p.T1);
+        for (var i = 1; i < start.Length; i++) start[i] += start[i - 1];
+        var stretches = new (double A, double B, bool Strong)[start[^1]]; var at = start.ToArray();
+        foreach (var list in hidden) foreach (var p in list) stretches[at[p.Segment]++] = (p.T0, p.T1, p.Strong);
         var output = new IntervalPiece[_lines.Count][];
         Parallel.For(0, output.Length, _options, i => output[i] = Pieces(i, stretches, start));
         return output.SelectMany(p => p).ToArray();
     }
 
-    /// <summary>Visible and hidden pieces of one line. Gaps far below the tolerance are rounding, not visibility.</summary>
-    private IntervalPiece[] Pieces(int line, (double A, double B)[] stretches, int[] start)
+    /// <summary>
+    /// Visible and hidden pieces of one line. Where a surface is only a little in front, it hides the line next to a stretch it hides
+    /// for certain, up to a set distance: an edge that goes behind a face disappears where it meets the face, not a stub further on.
+    /// Both kinds are unions over all surfaces, so neither the way a face is cut into triangles nor one more surface in front can
+    /// bring a line back. Gaps far below the tolerance are rounding, not visibility.
+    /// </summary>
+    private IntervalPiece[] Pieces(int line, (double A, double B, bool Strong)[] stretches, int[] start)
     {
         int from = _first[line], to = _first[line + 1]; double total = 0;
         for (var s = from; s < to; s++) total += Length(s);
         // A point has no length: any triangle in front hides it.
-        if (!(total > 0)) return [new(line, 0, 1, start[from] == start[to])];
-        double least = Math.Max(_eps * 10, _tolerance * 1e-2) / total, cursor = 0, done = 0;
-        var hidden = new List<(double A, double B)>();
+        if (!(total > 0)) return [new(line, 0, 1, !Array.Exists(stretches[start[from]..start[to]], s => s.Strong))];
+        // At most a tenth, or a line shorter than the rounding gap could never be hidden.
+        double least = Math.Min(Math.Max(_eps * 10, _tolerance * 1e-2) / total, .1), reach = _tolerance * Reach / total, cursor = 0, done = 0;
+        List<(double A, double B)> any = [], strong = [], hidden = [];
         for (var s = from; s < to; s++)
         {
             var share = Length(s) / total; var own = stretches.AsSpan(start[s]..start[s + 1]); own.Sort();
-            foreach (var (a, b) in own)
-            {
-                double u = done + a * share, v = done + b * share;
-                if (hidden.Count == 0 || u > hidden[^1].B + least) hidden.Add((u, v));
-                else if (v > hidden[^1].B) hidden[^1] = (hidden[^1].A, v);
-            }
+            foreach (var (a, b, sure) in own) { Join(any, done + a * share, done + b * share); if (sure) Join(strong, done + a * share, done + b * share); }
             done += share;
+        }
+        var k = 0;
+        foreach (var (a, b) in strong)
+        {
+            if (b - a <= least) continue;
+            while (any[k].B < b) k++; // every strong stretch lies in one of these
+            Join(hidden, Math.Max(any[k].A, a - reach), Math.Min(any[k].B, b + reach));
         }
         var pieces = new List<IntervalPiece>();
         foreach (var (a, b) in hidden)
         {
             double u = a <= least ? 0 : a, v = b >= 1 - least ? 1 : b;
-            if (v - u <= least) continue;
             if (u > cursor) pieces.Add(new(line, cursor, u, true));
             pieces.Add(new(line, u, v, false)); cursor = v;
         }
         if (cursor < 1) pieces.Add(new(line, cursor, 1, true));
         return pieces.ToArray();
+        void Join(List<(double A, double B)> list, double u, double v)
+        {
+            if (list.Count == 0 || u > list[^1].B + least) list.Add((u, v));
+            else if (v > list[^1].B) list[^1] = (list[^1].A, v);
+        }
         double Length(int s) { ref var g = ref _segments[s]; return Math.Sqrt(g.Dx * g.Dx + g.Dy * g.Dy + g.Dz * g.Dz); }
     }
 
@@ -350,17 +419,23 @@ public sealed class IntervalEngine
     private static double Highest(in Tri f, in Box q) => Math.Min(f.Z1, Most(f.A, f.B, q) + f.C);
     private static double Lowest(in Tri f, in Box q) => Min(f.A, f.B, q) + f.C;
     private static double Lowest(in Segment g, in Part p) => Math.Min(g.Z + g.Dz * p.T0, g.Z + g.Dz * p.T1);
-    /// <summary>f lies nowhere in front of the cover inside the box.</summary>
+    /// <summary>What a line's own face must exceed before it hides the line; 0 for all other faces.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool Under(in Tri f, in Tri cover, in Box q) => Min(cover.A - f.A, cover.B - f.B, q) + (cover.C - f.C) >= 0;
+    private static double Allowance(in Tri f, in Segment g) => f.Face == g.FaceA || f.Face == g.FaceB ? g.OwnError * f.Slope : 0;
+    /// <summary>
+    /// The cover hides all that f could hide inside the box. Being in front is not enough where the cover needs a larger distance than f
+    /// before it counts: by its slope, or because it is the own face of a line here (margin: the largest such allowance).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Under(in Tri f, in Tri cover, in Box q, double margin) =>
+        Min(cover.A - f.A, cover.B - f.B, q) + (cover.C - f.C) >= Math.Max(margin, cover.Least - f.Least);
     private static void Nearer(ref Cover best, Cover c) { if (c.Z > best.Z || c.Z == best.Z && c.Tri < best.Tri) best = c; }
     /// <summary>The whole portion is hidden by a triangle that covers its box.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool Behind(in Tri f, in Segment g, in Part p)
     {
-        if (f.Face == g.FaceA || f.Face == g.FaceB) return false; // left to Leaf, which knows the own-face rule
-        double at0 = f.A * g.X + f.B * g.Y + f.C - g.Z, d = f.A * g.Dx + f.B * g.Dy - g.Dz;
-        return at0 + d * p.T0 > _tolerance && at0 + d * p.T1 > _tolerance;
+        double at0 = f.A * g.X + f.B * g.Y + f.C - g.Z, d = f.A * g.Dx + f.B * g.Dy - g.Dz, least = Math.Max(_tolerance, Allowance(f, g));
+        return at0 + d * p.T0 > least && at0 + d * p.T1 > least;
     }
     /// <summary>Cuts a portion to one side of a grid line. Both sides compute the same parameter, so they meet exactly.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -371,12 +446,13 @@ public sealed class IntervalEngine
         if (d > 0 == above) { if (t > p.T0) p.T0 = t; } else if (t < p.T1) p.T1 = t;
     }
 
+    // Node and Leaf are compiled fully at once. While .NET profiles them first, its shared counters make many threads slower than one.
     private sealed class Worker(IntervalEngine e)
     {
-        public readonly List<Part> Hidden = [];
+        public readonly List<Stretch> Hidden = [];
         // Stacks: each node appends its survivors behind its parent's.
         private int[] _tris = []; private Part[] _parts = [];
-        private readonly List<(double A, double B)> _inside = [];
+        private readonly List<Stretch> _inside = [];
 
         public void Run(ReadOnlySpan<int> tris, ReadOnlySpan<Part> parts)
         {
@@ -390,17 +466,18 @@ public sealed class IntervalEngine
             var size = Math.Max(n, a.Length * 2); e.Charge((long)(size - a.Length) * Unsafe.SizeOf<T>()); Array.Resize(ref a, size);
         }
         /// <summary>Neighbouring boxes usually follow each other, so most stretches extend one of the last few. Saves memory; the union is the same.</summary>
-        private void Hide(int segment, double a, double b)
+        private void Hide(int segment, double a, double b, bool strong)
         {
             var last = CollectionsMarshal.AsSpan(Hidden);
             for (int i = last.Length - 1, end = Math.Max(0, last.Length - 8); i >= end; i--)
             {
-                ref var s = ref last[i]; if (s.Segment != segment || a > s.T1 || b < s.T0) continue;
+                ref var s = ref last[i]; if (s.Segment != segment || s.Strong != strong || a > s.T1 || b < s.T0) continue;
                 if (a < s.T0) s.T0 = a; if (b > s.T1) s.T1 = b; return;
             }
-            e.Add(Hidden, new() { Segment = segment, T0 = a, T1 = b });
+            e.Add(Hidden, new() { Segment = segment, Strong = strong, T0 = a, T1 = b });
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void Node(int t0, int t1, int p0, int p1, int depth)
         {
             e._token.ThrowIfCancellationRequested();
@@ -426,15 +503,15 @@ public sealed class IntervalEngine
             if (n == t1) return;
             if (cover.Tri >= 0)
             {
-                ref var c = ref tri[cover.Tri]; var keep = t1;
-                for (var i = t1; i < n; i++) if (_tris[i] == cover.Tri || !Under(tri[_tris[i]], c, box)) _tris[keep++] = _tris[i];
-                n = keep;
+                ref var c = ref tri[cover.Tri]; var keep = t1; double margin = 0;
                 for (var i = p0; i < p1;)
                 {
-                    ref var p = ref _parts[i];
-                    if (e.Behind(c, segments[p.Segment], p)) { Hide(p.Segment, p.T0, p.T1); p = _parts[--p1]; } else i++;
+                    ref var p = ref _parts[i]; ref var g = ref segments[p.Segment];
+                    if (e.Behind(c, g, p)) { Hide(p.Segment, p.T0, p.T1, true); p = _parts[--p1]; } else { margin = Math.Max(margin, Allowance(c, g)); i++; }
                 }
                 if (p0 == p1) return;
+                for (var i = t1; i < n; i++) if (_tris[i] == cover.Tri || !Under(tri[_tris[i]], c, box, margin)) _tris[keep++] = _tris[i];
+                n = keep;
             }
             int count = p1 - p0, faces = n - t1; double w = x1 - x0, h = y1 - y0;
             if (count <= 3 || faces <= 8 || depth > 48 || Math.Max(w, h) < e._eps * 64)
@@ -456,6 +533,7 @@ public sealed class IntervalEngine
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void Leaf(in Part part, int t0, int t1)
         {
             ref var g = ref e._segments[part.Segment]; var tri = e._tri;
@@ -463,25 +541,38 @@ public sealed class IntervalEngine
             for (var i = t0; i < t1; i++)
             {
                 ref var f = ref tri[_tris[i]];
-                double a = 0, b = 1;
-                if (!Cut(f.Ax * g.X + f.Ay * g.Y + f.Ac, f.Ax * g.Dx + f.Ay * g.Dy, ref a, ref b)
+                double a = part.T0, b = part.T1, gap = f.A * g.X + f.B * g.Y + f.C - g.Z, d = f.A * g.Dx + f.B * g.Dy - g.Dz;
+                if (!Cut(gap - f.Least, d, ref a, ref b)
+                    || !Cut(f.Ax * g.X + f.Ay * g.Y + f.Ac, f.Ax * g.Dx + f.Ay * g.Dy, ref a, ref b)
                     || !Cut(f.Bx * g.X + f.By * g.Y + f.Bc, f.Bx * g.Dx + f.By * g.Dy, ref a, ref b)
-                    || !Cut(f.Cx * g.X + f.Cy * g.Y + f.Cc, f.Cx * g.Dx + f.Cy * g.Dy, ref a, ref b)) continue;
-                double gap = f.A * g.X + f.B * g.Y + f.C - g.Z, d = f.A * g.Dx + f.B * g.Dy - g.Dz, least = f.Least;
-                if (f.Face == g.FaceA || f.Face == g.FaceB) least = Math.Max(least, g.OwnError * f.Slope);
-                // Flush: nowhere more than the tolerance in front along the whole overlap. Otherwise it hides right up to where the gap
-                // closes. A plain gap > tolerance test would leave a visible stub at every corner where an edge goes behind a face.
-                if (Math.Max(gap + d * a, gap + d * b) <= Math.Max(e._tolerance, least)) continue;
-                if (!Cut(gap - least, d, ref a, ref b)) continue;
-                if (a < lo) a = lo; if (b > hi) b = hi;
-                if (a > b || a == b && lo < hi) continue;
-                if (a <= lo) { lo = b; if (lo >= hi) { Hide(part.Segment, part.T0, part.T1); return; } }
-                else if (b >= hi) hi = a;
-                else _inside.Add((a, b));
+                    || !Cut(f.Cx * g.X + f.Cy * g.Y + f.Cc, f.Cx * g.Dx + f.Cy * g.Dy, ref a, ref b)
+                    // The widened sides of a sharp corner meet far beyond it.
+                    || !Cut(g.X - f.X0, g.Dx, ref a, ref b) || !Cut(f.X1 - g.X, -g.Dx, ref a, ref b)
+                    || !Cut(g.Y - f.Y0, g.Dy, ref a, ref b) || !Cut(f.Y1 - g.Y, -g.Dy, ref a, ref b)) continue;
+                var own = Allowance(f, g);
+                if (own <= f.Least) { if (Found(gap, d, a, b, ref lo, ref hi)) { Hide(part.Segment, part.T0, part.T1, true); return; } continue; }
+                // An own facet that lies within the error of the line hides nothing. On a steep facet that is a long way in depth, so it
+                // counts only as deep as the facet itself goes: what lies below its lowest corner is not next to it.
+                ref var t = ref e._source[_tris[i]]; double under = Math.Min(t.A.Z, Math.Min(t.B.Z, t.C.Z)) - g.OwnError - g.Z, u = a, v = b;
+                if (Cut(gap - own, d, ref u, ref v) && Found(gap, d, u, v, ref lo, ref hi) || Cut(under, -g.Dz, ref a, ref b) && Found(gap, d, a, b, ref lo, ref hi))
+                { Hide(part.Segment, part.T0, part.T1, true); return; }
             }
-            if (lo > part.T0) Hide(part.Segment, part.T0, lo);
-            if (hi < part.T1) Hide(part.Segment, hi, part.T1);
-            foreach (var (a, b) in _inside) if (b > lo && a < hi) Hide(part.Segment, a, b);
+            if (lo > part.T0) Hide(part.Segment, part.T0, lo, true);
+            if (hi < part.T1) Hide(part.Segment, hi, part.T1, true);
+            foreach (var s in _inside) if (s.T1 > lo && s.T0 < hi) Hide(part.Segment, s.T0, s.T1, s.Strong);
+        }
+        /// <summary>Takes a stretch with something in front, and the part of it that is more than the tolerance in front. True when nothing of lo..hi is left.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool Found(double gap, double d, double a, double b, ref double lo, ref double hi)
+        {
+            if (a == b && lo < hi) return false;
+            double u = a, v = b; var sure = Math.Max(gap + d * a, gap + d * b) > e._tolerance && Cut(gap - e._tolerance, d, ref u, ref v) && (u < v || lo == hi);
+            if (!sure || a < u || b > v) _inside.Add(new() { T0 = a, T1 = b });
+            if (!sure) return false;
+            if (u <= lo) { if (v >= hi) return true; lo = Math.Max(lo, v); }
+            else if (v >= hi) hi = Math.Min(hi, u);
+            else _inside.Add(new() { Strong = true, T0 = u, T1 = v });
+            return false;
         }
         /// <summary>Keeps the part of a..b where value + t * slope is not negative.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
