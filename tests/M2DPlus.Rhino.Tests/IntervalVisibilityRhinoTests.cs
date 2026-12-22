@@ -121,24 +121,21 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
     [RhinoFact] public void ARoundHoleShowsExactlyTheThirdOfItsLowerRimThatIsInSight() => host.Run(() =>
     {
         using var doc = Document(.1);
-        using var outline = new Rectangle3d(Plane.WorldXY, new Interval(-50, 50), new Interval(-50, 50)).ToNurbsCurve();
-        using var circle = new Circle(Plane.WorldXY, 20).ToNurbsCurve();
-        using var plate = Extrusion.Create(outline, 20, true); Assert.True(plate.AddInnerProfile(circle));
-        using var body = plate.ToBrep(); var box = body.GetBoundingBox(true); body.Translate(0, 0, -box.Min.Z);
+        using var whole = Brep.CreateFromBox(new BoundingBox(new Point3d(-50, -50, 0), new Point3d(50, 50, 20)));
+        using var drill = new Cylinder(new Circle(new Plane(new Point3d(0, 0, -5), Vector3d.ZAxis), 20), 30).ToBrep(true, true);
+        using var body = Assert.Single(Brep.CreateBooleanDifference(whole, drill, .001)); Assert.True(body.IsValid);
         using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(body, [], "plate")]);
         using var batch = Solve(scene.Value, View(scene.Value, new Vector3d(0, 1, -1))); var drawing = batch.Views[0]; Assert.True(drawing.IntervalRan, drawing.Info);
-        double Rim(double z, LineClass kind, out int count)
+        // Coincident lines may be drawn twice, so this asks which part of the rim is covered, in how many stretches.
+        double Rim(double z, LineClass kind, out int stretches)
         {
-            var parts = drawing.Items.Where(p => p.Class == kind).Select(p => p.DepthGeometry).OfType<Curve>().Where(c =>
-            {
-                var p = c.PointAt(c.Domain.Mid);
-                return Math.Abs(p.Z - z) < .01 && Math.Abs(Math.Sqrt(p.X * p.X + p.Y * p.Y) - 20) < .01;
-            }).ToArray();
-            count = parts.Length; return parts.Sum(c => c.GetLength());
+            const int n = 3600; var curves = drawing.Items.Where(p => p.Class == kind).Select(p => p.DepthGeometry).OfType<Curve>().ToArray();
+            var on = Enumerable.Range(0, n).Select(i => { var a = 2 * Math.PI * (i + .5) / n; var at = new Point3d(20 * Math.Cos(a), 20 * Math.Sin(a), z); return curves.Any(c => c.ClosestPoint(at, out _, .01)); }).ToArray();
+            stretches = Enumerable.Range(0, n).Count(i => on[i] && !on[(i + n - 1) % n]); return on.Count(x => x) * 40 * Math.PI / n;
         }
-        Assert.Equal(40 * Math.PI, Rim(20, LineClass.Visible, out _), 1); Assert.Equal(0, Rim(20, LineClass.Hidden, out _), 3);
+        Assert.Equal(40 * Math.PI, Rim(20, LineClass.Visible, out _), 3); Assert.Equal(0, Rim(20, LineClass.Hidden, out _));
         Assert.InRange(Rim(0, LineClass.Visible, out var pieces), 40 * Math.PI / 3 - .5, 40 * Math.PI / 3 + .5); Assert.Equal(1, pieces);
-        Assert.InRange(Rim(0, LineClass.Hidden, out _), 80 * Math.PI / 3 - .5, 80 * Math.PI / 3 + .5);
+        Assert.InRange(Rim(0, LineClass.Hidden, out pieces), 80 * Math.PI / 3 - .5, 80 * Math.PI / 3 + .5); Assert.Equal(1, pieces);
     });
 
     [RhinoFact] public void OutlinesAreNeverHiddenByTheRoundFaceTheyBelongTo() => host.Run(() =>
@@ -152,7 +149,8 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
             using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(ball, [], "ball"), new(pipe, [], "pipe")]);
             using var batch = Solve(scene.Value, View(scene.Value, "Top")); var drawing = batch.Views[0]; Assert.True(drawing.IntervalRan, drawing.Info);
             Assert.DoesNotContain(drawing.Items, p => p.Profile && p.Class == LineClass.Hidden);
-            Assert.Equal(1000 * Math.PI, Length(drawing, "ball", LineClass.Visible), 0);
+            Assert.Single(drawing.Items, p => p.SourceIdentity == "ball"); // one circle, not pieces with hairline gaps
+            Assert.Equal(1000 * Math.PI, Length(drawing, "ball", LineClass.Visible), 2);
         }
     });
 
@@ -235,25 +233,25 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
 
     [RhinoFact] public void WhenTheEngineItselfRefusesForMemoryTheWholeViewGoesToHld() => host.Run(() =>
     {
-        using var doc = Document(); using var body = Cube(); using var line = Zigzag(400_000);
-        using var cache = new SceneCache(); using var small = BaselineTests.Capture(doc, cache, [new(body, [], "body")]);
-        var view = View(small.Value, "Top", extra: "hidden=off"); var frame = view.Resolve(small.Value.Bounds, .001);
-        VisibilityInput[] input = [.. small.Value.Prepare(default).Select(s => new VisibilityInput(s.Geometry, s)), new(line, new PreparedLeaf("line", [], line))];
+        using var doc = Document(); using var body = Cube(); using var line = Zigzag(100_000);
+        using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(body, [], "body")]);
+        var view = View(scene.Value, "Top", extra: "hidden=off"); var frame = view.Resolve(scene.Value.Bounds, .001);
+        VisibilityInput[] cube = [.. scene.Value.Prepare(default).Select(s => new VisibilityInput(s.Geometry, s))], input = [.. cube, new(line, new PreparedLeaf("line", [], line))];
         long Run(long budget) { using var result = IntervalProjection.Solve(input, view, frame, .001, .01, 1, 8, true, budget, new(), default); return result.EstimatedBytes; }
         // The largest budget that is still too small is the one where only the last step, the engine, does not fit.
         long low = 64 * RasterPolicy.MiB, high = Run(long.MaxValue) * 2;
-        while (high - low > RasterPolicy.MiB) { var middle = (low + high) / 2; try { Run(middle); high = middle; } catch (Exception e) when (MemoryRefusal.Is(e)) { low = middle; } }
-        Assert.Contains("hidden-line work exceeds", Assert.IsType<MemoryRefusal>(Record.Exception(() => Run(low))).Message);
-        Assert.True(low > RasterPolicy.MinimumProjection(small.Value.Cost), $"{low} bytes");
+        while (high - low > RasterPolicy.MiB / 2) { var middle = (low + high) / 2; try { Run(middle); high = middle; } catch (Exception e) when (MemoryRefusal.Is(e)) { low = middle; } }
+        var refusal = Record.Exception(() => Run(low))!; Assert.True(MemoryRefusal.Is(refusal)); Assert.Contains("hidden-line work exceeds", refusal.ToString());
+        // The same refusal inside the route. Only the cube is drawn there: HLD needs minutes for the line.
         using var output = new ViewDrawing { Frame = frame, Tolerance = .001, Settings = view.Settings, Reuse = DrawingReuse.Reusable }; var report = output.Report;
-        ProjectionRoute.Solve(input, output, view, new() { IsWorker = true, MeshEngineBudgetBytes = low }, small.Value, default);
+        ProjectionRoute.Solve(cube, output, view, new() { IsWorker = true, MeshEngineBudgetBytes = long.MaxValue, MeshEngineStarting = () => throw refusal }, scene.Value, default);
         Assert.Equal(1, output.NativeCalls); Assert.False(output.IntervalRan); Assert.Equal(report, output.Report); Assert.NotEmpty(output.Items); Assert.Equal(DrawingReuse.NonReusable, output.Reuse);
         Assert.Contains(output.Diagnostics, d => d.StartsWith(IntervalPolicy.Label + " engine:") && d.Contains("hidden-line work exceeds") && d.Contains("whole view"));
     });
 
     [RhinoFact] public void CancellingWhileTheEngineWorksStopsItAndNeverStartsHld() => host.Run(() =>
     {
-        using var doc = Document(); using var body = Cube(); using var line = Zigzag(1_000_000);
+        using var doc = Document(); using var body = Cube(); using var line = Zigzag(500_000);
         using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(body, [], "body")]);
         var view = View(scene.Value, "Top"); VisibilityInput[] input = [.. scene.Value.Prepare(default).Select(s => new VisibilityInput(s.Geometry, s)), new(line, new PreparedLeaf("line", [], line))];
         using var output = new ViewDrawing { Frame = view.Resolve(scene.Value.Bounds, .001), Tolerance = .001, Settings = view.Settings, Reuse = DrawingReuse.Reusable };

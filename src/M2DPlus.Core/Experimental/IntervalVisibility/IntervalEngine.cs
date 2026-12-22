@@ -561,7 +561,7 @@ public sealed class IntervalEngine
                     // The widened sides of a sharp corner meet far beyond it.
                     || !Cut(g.X - f.X0, g.Dx, ref a, ref b) || !Cut(f.X1 - g.X, -g.Dx, ref a, ref b)
                     || !Cut(g.Y - f.Y0, g.Dy, ref a, ref b) || !Cut(f.Y1 - g.Y, -g.Dy, ref a, ref b)) continue;
-                if (own <= least ? Hide(a, b, ref lo, ref hi) : HideOwn(f, g, gap, d, own, a, b, ref lo, ref hi)) { Hide(part.Segment, part.T0, part.T1); return; }
+                if (own <= least ? Hide(a, b, ref lo, ref hi) : HideOwn(e._source[_tris[i]], g, gap, d, own, a, b, ref lo, ref hi)) { Hide(part.Segment, part.T0, part.T1); return; }
             }
             if (lo > part.T0) Hide(part.Segment, part.T0, lo);
             if (hi < part.T1) Hide(part.Segment, hi, part.T1);
@@ -578,20 +578,15 @@ public sealed class IntervalEngine
             return false;
         }
         /// <summary>
-        /// An own facet hides the line only where the line is further from the facet than its error: from the plane, or past a side.
-        /// Without the sides, a facet near an outline, which is steep, would let lines far below it show.
+        /// An own facet hides the line only where the line is further from the facet's plane than its error, or deeper than its lowest corner.
+        /// Without the corner, a facet near an outline, which is steep, would let lines far below it show.
         /// </summary>
-        private bool HideOwn(in Tri f, in Segment g, double gap, double d, double own, double a, double b, ref double lo, ref double hi)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool HideOwn(in Triangle t, in Segment g, double gap, double d, double own, double a, double b, ref double lo, ref double hi)
         {
             double u = a, v = b;
             return Cut(gap - own, d, ref u, ref v) && Hide(u, v, ref lo, ref hi)
-                || Past(f, g, f.Ax, f.Ay, f.Ac, gap, d, a, b, ref lo, ref hi) || Past(f, g, f.Bx, f.By, f.Bc, gap, d, a, b, ref lo, ref hi) || Past(f, g, f.Cx, f.Cy, f.Cc, gap, d, a, b, ref lo, ref hi);
-        }
-        private bool Past(in Tri f, in Segment g, double nx, double ny, double nc, double gap, double d, double a, double b, ref double lo, ref double hi)
-        {
-            // The nearest point of the plane lies downhill of the line. How far that is past the side, seen in the drawing and then in the plane.
-            double uphill = (nx * f.A + ny * f.B) / f.Slope, shift = uphill / f.Slope, scale = Math.Sqrt(Math.Max(0, 1 - uphill * uphill));
-            return Cut(shift * gap - (nx * g.X + ny * g.Y + nc) - g.OwnError * scale, shift * d - (nx * g.Dx + ny * g.Dy), ref a, ref b) && Hide(a, b, ref lo, ref hi);
+                || Cut(Math.Min(t.A.Z, Math.Min(t.B.Z, t.C.Z)) - g.OwnError - g.Z, -g.Dz, ref a, ref b) && Hide(a, b, ref lo, ref hi);
         }
         /// <summary>Keeps the part of a..b where value + t * slope is not negative.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

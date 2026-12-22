@@ -64,8 +64,8 @@ public sealed class IntervalRuleTests
         Assert.Equal(79, Hidden(facet, At(0)), 3);    // 4.5 behind it, and 2 below its lowest corner
         Assert.Equal(0, Hidden(facet, At(3)), 3);     // beside the facet, 0.03 from it
         Assert.Equal(79, Hidden(facet, At(3, .01)), 3);
-        // Known limit: a facet does not know its neighbour. Here the nearest point lies across the diagonal, for a few mm of line.
-        Assert.InRange(Hidden(facet, new IntervalLine([9.55, 10, 3, 9.55, 100, 3], 0, -1, .1)), 0, 6.5);
+        // Beside the inner diagonal too. A facet does not know its neighbours, so it must not count as ending there.
+        Assert.Equal(0, Hidden(facet, new IntervalLine([9.55, 10, 3, 9.55, 100, 3], 0, -1, .1)), 3);
         // A line that dives past the facet's lowest corner is hidden from there.
         Assert.Equal(48, Hidden(facet, new IntervalLine([9.55, 10, 3.9, 9.55, 90, -1.1], 0, -1, .1)) * 80 / Math.Sqrt(80 * 80 + 25), 0);
     }
@@ -96,17 +96,6 @@ public sealed class IntervalRuleTests
         List<Triangle> triangles = [Tri(0, 0, 0, .005, 1000, 0, .005, 1000, 100, .005), Tri(0, 0, 0, .005, 1000, 100, .005, 0, 100, .005)];
         for (var k = 0; k < 20; k++) { double x = 25 + 50 * k; triangles.Add(Tri(1 + k, x, 0, 100, x + 1, 0, 100, x + 1, 100, 100)); triangles.Add(Tri(1 + k, x, 0, 100, x + 1, 100, 100, x, 100, 100)); }
         Assert.Equal(20, Hidden([.. triangles], new IntervalLine([0, 50, 0, 1000, 50, 0])), 2);
-    }
-
-    [Fact] public void ALongTiltedFacetHidesWhatIsPastItsSideAtEveryHeight()
-    {
-        // As near the outline of a long tilted pipe: half a millimetre wide, 1000 long, rising 500 along its length and 25 across.
-        static double Z(double x, double y) => 50 * (x - 9.5) + .5 * y;
-        Triangle[] facet = [Tri(0, 9.5, 0, Z(9.5, 0), 10, 0, Z(10, 0), 10, 1000, Z(10, 1000)), Tri(0, 9.5, 0, Z(9.5, 0), 10, 1000, Z(10, 1000), 9.5, 1000, Z(9.5, 1000))];
-        // At x = 9.53 the facet is 1.5 above its edge. A line 4 behind it is 2.5 below that edge; one 1.4 behind lies beside the facet.
-        IntervalLine Behind(double depth) => new([9.53, 800, Z(9.53, 800) - depth, 9.53, 900, Z(9.53, 900) - depth], 0, -1, .1);
-        Assert.Equal(Length(Behind(4)), Hidden(facet, Behind(4)), 3);
-        Assert.Equal(0, Hidden(facet, Behind(1.4)));
     }
 
     [Theory] [InlineData(20, 45)] [InlineData(20, 80)] [InlineData(60, 30)] [InlineData(300, 60)] [InlineData(300, 5)]
@@ -250,16 +239,10 @@ public sealed class IntervalRuleTests
             var needed = Math.Max(least, own ? Tolerance : Tolerance - 4 * Tolerance * sink);
             if (!Where(gap0 - needed, gap1 - needed, ref lo, ref hi)) continue;
             if (!own) { found.Add((lo, hi)); continue; }
-            // Own facet: only where the line is further from it than its error, square to its plane or past one of its sides within the plane.
-            void Add(double at0, double at1) { double a = lo, b = hi; if (Where(at0, at1, ref a, ref b)) found.Add((a, b)); }
-            Add(gap0 / slope - line.OwnError, gap1 / slope - line.OwnError);
-            for (var i = 0; i < 3; i++)
-            {
-                int k = (i + 1) % 3; double ex = xs[k] - xs[i], ey = ys[k] - ys[i], ez = zs[k] - zs[i], e = Math.Sqrt(ex * ex + ey * ey + ez * ez) * slope * Math.Sign(area);
-                double mx = (ey + ez * dy) / e, my = (-ez * dx - ex) / e, mz = (-ex * dy + ey * dx) / e; // side x normal: outwards within the plane
-                double Out(int v) => mx * (p[v] - xs[i]) + my * (p[v + 1] - ys[i]) + mz * (p[v + 2] - zs[i]) - line.OwnError;
-                Add(Out(0), Out(3));
-            }
+            // Own facet: only where the line is further from its plane than its error, or that much below its lowest corner.
+            double a = lo, b = hi, under = Math.Min(zs[0], Math.Min(zs[1], zs[2])) - line.OwnError;
+            if (Where(gap0 / slope - line.OwnError, gap1 / slope - line.OwnError, ref a, ref b)) found.Add((a, b));
+            if (Where(under - p[2], under - p[5], ref lo, ref hi)) found.Add((lo, hi));
         }
         List<(double A, double B)> Union(IEnumerable<(double A, double B)> parts)
         {

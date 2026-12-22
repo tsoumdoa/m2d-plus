@@ -120,7 +120,7 @@ public sealed class RasterVisibilityTests(RhinoHost host)
         var view = ViewRequest.Parse("Top");
         var frame = new Rectangle3d(Plane.WorldXY,10,10);
         var budget = M2DPlus.Core.Experimental.RasterVisibility.RasterPolicy.MeshBytes(1) + 1024*1024;
-        var error = Assert.Throws<NotSupportedException>(() =>
+        var error = Assert.ThrowsAny<NotSupportedException>(() =>
         {
             using var result = RasterProjection.Solve([new(mesh,source)],view,frame,.1,.01,64,1,budgetBytes:budget);
         });

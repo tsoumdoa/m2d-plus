@@ -120,9 +120,11 @@ internal static class IntervalProjection
             void Add(double t, Point3d p) { parameters.Add(t); points.Add(p); }
             var straight = curve.Degree == 1 && !curve.IsRational;
             var from = curve.Domain.Min; var start = At(from); Add(from, start);
-            for (var s = 0; s < curve.SpanCount; s++)
+            var knots = curve.Knots; // SpanDomain goes through all spans at every call, so a long polyline would take minutes
+            for (var k = curve.Degree; k <= knots.Count - curve.Degree; k++)
             {
-                var to = curve.SpanDomain(s).Max; var end = At(to);
+                var to = knots[k]; if (!(to > from)) continue;
+                var end = At(to);
                 if (!straight) Split(from, start, to, end, 16);
                 Add(to, end); from = to; start = end;
             }

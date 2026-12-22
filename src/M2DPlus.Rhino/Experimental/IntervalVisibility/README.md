@@ -51,9 +51,8 @@ house, 848 mm were the rims and outlines of round parts, hidden by their own fac
   line error and the edge's own tolerance together, measured square to the facet. A silhouette
   gets the drawing tolerance instead of an edge tolerance, because Rhino computes it to that.
   A full turn of a face, such as the near side of a pipe, still hides lines on its far side.
-- **Steep facets:** near an outline, 0.1 mm sideways can be many millimetres in depth. The distance is therefore
-  measured to the facet itself, not to its endless plane: a line past one of the facet's sides by more than the
-  allowance is hidden as well.
+- **Steep facets:** near an outline, 0.1 mm sideways can be many millimetres in depth. The allowance therefore
+  applies only as deep as the facet itself goes. A line below the facet's lowest corner is hidden.
 - **Own faces keep the whole flush tolerance**, at any angle, because a facet's angle is not that of the true face.
 - **Mesh inputs** are exact, so their edges get no allowance.
 
@@ -62,8 +61,8 @@ against the reference (mm of line, of about 1,831 m in jh-iso):
 
 | View | Wrongly hidden | Wrongly visible | Lost ink | Not scored |
 | --- | --- | --- | --- | --- |
-| jh-iso | 21.8 | 264.8 | 0 | 39 m |
-| jh-top | 10.5 | 29.8 | 0 | 408 m |
+| jh-iso | 21.5 | 268.0 | 0 | 39 m |
+| jh-top | 10.1 | 29.8 | 0 | 408 m |
 | jh-plan | 0.6 | 20.1 | 0.1 | 697 m |
 
 The prototype, without the own-face rule, wrongly hid 868.7, 423.9 and 0.1 mm, and lost 412.0, 60.1 and 0.1 mm of ink.
@@ -78,8 +77,9 @@ Known limits:
   This is the remaining wrongly visible length above.
 - A round wall made of two half cylinders has two faces, and the second does not know the rim of
   the first. In a steep view of 16 holes, 71 mm of 7,056 mm stayed wrongly hidden, in stretches up to 6.9 mm.
-- A facet does not know its neighbours. Where the nearest point of a steep own face lies across the side of a facet,
-  a few millimetres of line can be hidden.
+- Within about 0.1 mm of the outline of a long, tilted round part, a line on its far side can stay visible.
+  Measuring the distance to the sides of each facet instead broke the outline of a plain sphere into short
+  pieces, because a facet does not know its neighbours.
 - Sites of hundreds of kilometres: the rounding allowance grows with the drawing, so a steep, narrow wall may hide nothing.
 - Lines that coincide can be drawn twice, as in Raster.
 
