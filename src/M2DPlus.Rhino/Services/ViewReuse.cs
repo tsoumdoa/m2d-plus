@@ -1,5 +1,6 @@
 using M2DPlus.Core;
 using M2DPlus.Core.Sections;
+using Rhino.Geometry;
 
 namespace M2DPlus.Rhino.Services;
 
@@ -26,16 +27,37 @@ internal static class ViewReuseKey
         using var hash = new SceneHash();
         // JSON supplies structural field names/types and escaping; each document is length-prefixed in the hash.
         // Keep the complete value fields, not delimiter-concatenated Revision strings alone.
-        hash.Add("completed-view-v1");
+        hash.Add("completed-view-v2");
         hash.Add(System.Text.Encoding.UTF8.GetString(WorkerCodec.Encode(WorkerCodec.Fingerprint())));
         hash.Add(HldProjection.Policy); hash.Add(Sections.SectionValidation.Policy);
-        hash.Add(scene.VisibilityRevision); hash.Add(settings.CullSources); hash.Add(settings.MultipleThreads);
-        hash.Add(settings.CameraBounds is not null);
-        if (settings.CameraBounds is { } bounds)
+        void Point(Point3d p) { hash.Add(p.X); hash.Add(p.Y); hash.Add(p.Z); }
+        // Compute may infer a far-clipping volume for a direction/named view too: key what the solve will see.
+        var resolved = ViewSourceCull.ResolveView(view, scene.Bounds, scene.Tolerance);
+        var sources = ViewSourceCull.Dependencies(scene, resolved, settings.CullSources);
+        hash.Add(sources is not null);
+        if (sources is null) hash.Add(scene.VisibilityRevision);
+        else
         {
-            hash.Add(bounds.Min.X); hash.Add(bounds.Min.Y); hash.Add(bounds.Min.Z);
-            hash.Add(bounds.Max.X); hash.Add(bounds.Max.Y); hash.Add(bounds.Max.Z);
+            // Everything the solve reads from the whole scene, then the content of the sources it can use.
+            // SourceItem, conversion notes and the culled count also follow the scene; presentation renews those.
+            hash.Add(scene.Tolerance); hash.Add(scene.Millimetres); hash.Add(scene.AngleTolerance);
+            hash.Add(scene.Unsupported.Count);
+            foreach (var pair in scene.Unsupported.OrderBy(p => p.Key, StringComparer.Ordinal)) { hash.Add(pair.Key); hash.Add(pair.Value); }
+            // Camera radius, inferred far clip, auto depth and raster resolution. An uncropped cut also frames input
+            // boxes (DrawingFrames), but only parts inside its depth, so only those of the sources below.
+            Point(scene.Bounds.Min); Point(scene.Bounds.Max);
+            // Raster's memory budget, and so its sampling, follows the cost of the whole scene.
+            if (view.Settings?.Visibility == VisibilityMode.Raster) hash.Add(System.Text.Encoding.UTF8.GetString(WorkerCodec.Encode(scene.Cost)));
+            hash.Add(sources.Count);
+            foreach (var l in sources)
+            {
+                hash.Add(l.Identity); hash.Add(l.Key); hash.Add(l.Path); hash.Add(l.Chain);
+                hash.Add(l.Section.Transparent); hash.Add(l.Section.ObjectIds); hash.Add(l.Section.LayerIds);
+            }
         }
+        hash.Add(settings.CullSources); hash.Add(settings.MultipleThreads);
+        hash.Add(settings.CameraBounds is not null);
+        if (settings.CameraBounds is { } bounds) { Point(bounds.Min); Point(bounds.Max); }
         hash.Add(scene.MillimetresPerUnit);
         hash.Add(System.Text.Encoding.UTF8.GetString(WorkerCodec.Encode(new
         {
@@ -45,16 +67,15 @@ internal static class ViewReuseKey
                 cut.Objects, cut.Layers, cut.FarClip } : null
         })));
         hash.Add(view.Settings?.VisibilityKey());
-        // Compute may infer a far-clipping volume for a direction/named view too. Mirror that
-        // resolution so those clips also depend on style admission, without keying presentation.
-        if (ViewSourceCull.ResolveView(view, scene.Bounds, scene.Tolerance).Cut is { } clipping)
+        // Clips, including inferred ones, depend on style admission; key that without keying presentation.
+        if (resolved.Cut is { } clipping)
         {
             // Canonical equivalence classes encode the incompatible-source-pair set without serializing
             // O(n²) pairs or any actual pattern/colour/weight. Raw overlap diagnostics depend on this relation.
             var groups = new List<(SectionStyleSnapshot Style, string Representative)>();
-            foreach (var pair in scene.SourceMetadata.OrderBy(p => p.Key, StringComparer.Ordinal))
+            foreach (var leaf in (sources ?? scene.TransportLeaves).OrderBy(l => l.Identity, StringComparer.Ordinal))
             {
-                var source = pair.Value;
+                var source = leaf.Section;
                 var selected = clipping.Style(source);
                 var style = SectionPolicy.EffectiveStyle(selected, HatchMode.Styles); // Raw SectionDrawing always prepares Styles/Separate.
                 var admission = Sections.SectionRegionEngine.StyleAdmission(style);
@@ -62,9 +83,9 @@ internal static class ViewReuseKey
                 if (includeCompatibility && admission is null)
                 {
                     representative = groups.FirstOrDefault(g => SectionPolicy.Compatible(g.Style, style)).Representative;
-                    if (representative is null) { representative = pair.Key; groups.Add((style, representative)); }
+                    if (representative is null) { representative = leaf.Identity; groups.Add((style, representative)); }
                 }
-                hash.Add(pair.Key);
+                hash.Add(leaf.Identity);
                 hash.Add(System.Text.Encoding.UTF8.GetString(WorkerCodec.Encode(new
                 {
                     Admission = admission,

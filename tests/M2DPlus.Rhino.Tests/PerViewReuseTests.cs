@@ -12,10 +12,10 @@ namespace M2DPlus.Rhino.Tests;
 [Trait("Category", "RhinoIntegration")]
 public sealed class PerViewReuseTests(RhinoHost host)
 {
-    private static string[] PresentationDiagnostics(ViewDrawing view) => view.Diagnostics.Where(d =>
+    internal static string[] PresentationDiagnostics(ViewDrawing view) => view.Diagnostics.Where(d =>
         !DrawingPresentation.ExecutionDiagnostic(d) && !d.StartsWith("Reused visibility", StringComparison.Ordinal)).Order(StringComparer.Ordinal).ToArray();
 
-    private static string PresentationInfo(ViewDrawing view)
+    internal static string PresentationInfo(ViewDrawing view)
     {
         var diagnostics = string.Join("; ", view.Report.Normalisation.Concat(view.Diagnostics));
         var info = view.Info.Replace(diagnostics, string.Join("; ", view.Report.Normalisation.Concat(PresentationDiagnostics(view))), StringComparison.Ordinal);
@@ -239,7 +239,7 @@ public sealed class PerViewReuseTests(RhinoHost host)
         }
     });
 
-    private static DrawingWorkerPool Pool(bool installed = false) => new(new()
+    internal static DrawingWorkerPool Pool(bool installed = false) => new(new()
     {
         Count = 1,
         Directory = installed ? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../src/M2DPlus.Worker/bin", new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name, "net" + Environment.Version.Major + ".0-windows")) : Path.Combine(Path.GetTempPath(), "m2d-absent-reuse-worker"),
@@ -252,7 +252,7 @@ public sealed class PerViewReuseTests(RhinoHost host)
         doc.Objects.AddBrep(box); doc.Objects.AddLine(new Point3d(-5, 1, 1), new Point3d(6, 1, 1));
         return doc;
     }
-    private static ViewRequest Resolve(object source, params string[] settings)
+    internal static ViewRequest Resolve(object source, params string[] settings)
     {
         var view = ViewRequest.Parse(source);
         var resolved = Settings.Resolve([new("v", view.Name, view.Kind, view.Cut is not null, 50, .001, view.Cut?.SourceDepth)],
@@ -260,11 +260,11 @@ public sealed class PerViewReuseTests(RhinoHost host)
         Assert.False(resolved.HasErrors);
         return view with { Settings = resolved.Views[0] };
     }
-    private static ViewRequest Box(double x = 0, params string[] settings) => Resolve(new Box(new Plane(new Point3d(x, 0, 0), Vector3d.ZAxis), new Interval(-10, 10), new Interval(-10, 10), new Interval(-10, 0)), settings);
-    private static DrawingBatch Draw(DrawingCache cache, LeaseEntry<PreparedScene>.Lease scene, ViewRequest[] views, long generation = 1,
+    internal static ViewRequest Box(double x = 0, params string[] settings) => Resolve(new Box(new Plane(new Point3d(x, 0, 0), Vector3d.ZAxis), new Interval(-10, 10), new Interval(-10, 10), new Interval(-10, 0)), settings);
+    internal static DrawingBatch Draw(DrawingCache cache, LeaseEntry<PreparedScene>.Lease scene, ViewRequest[] views, long generation = 1,
         NativeSettings? settings = null, CancellationToken token = default) => cache.SolveAsync(scene.Share(),
             new(scene.Value.Revision, "views", "settings", generation), views, settings ?? new() { MultipleThreads = false }, [], token).GetAwaiter().GetResult();
-    private static void Equal(DrawingBatch fresh, DrawingBatch reused, bool archives = true)
+    internal static void Equal(DrawingBatch fresh, DrawingBatch reused, bool archives = true)
     {
         Assert.True(reused.Complete); Assert.Equal(fresh.Views.Count, reused.Views.Count);
         for (var i = 0; i < fresh.Views.Count; i++)
@@ -446,7 +446,9 @@ public sealed class PerViewReuseTests(RhinoHost host)
     [RhinoFact] public void KeysAreStructuralAndSceneVerdictsReplayExplicitFailureStatus() => host.Run(() =>
     {
         using var doc = Model(); using var scenes = new SceneCache(); using var scene = BaselineTests.Capture(doc, scenes);
-        var view = Box(); var settings = new NativeSettings();
+        // Cut above both sources: one wholly in front of the cut would not be part of the key.
+        var view = Resolve(new Box(new Plane(new Point3d(0, 0, 2), Vector3d.ZAxis), new Interval(-10, 10), new Interval(-10, 10), new Interval(-10, 0)));
+        var settings = new NativeSettings();
         var key = ViewReuseKey.Create(scene.Value, view, settings);
         Assert.NotEqual(key, ViewReuseKey.Create(scene.Value, view with { Kind = ViewSourceKind.Rectangle }, settings));
         Assert.NotEqual(key, ViewReuseKey.Create(scene.Value, view, settings with { CullSources = false }));
