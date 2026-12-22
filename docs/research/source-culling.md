@@ -7,7 +7,8 @@ composition skips planar native queries without curved overlap or with complete 
 coverage. No shared whole-source crop filter preceded route selection.
 
 `NativeDrawing.SolveView` now filters before exact/native/section dispatch, including workers.
-Tight view-frame boxes enclose owned transformed definition leaves. Strict separation reserves
+Tight view-frame boxes were taken to enclose owned transformed definition leaves; on curved surfaces they do
+not, and since 2026-12-22 the cull reads enclosing boxes instead ([below](#enclosing-boxes-2026-12-22)). Strict separation reserves
 tolerance plus the existing 128-epsilon arithmetic margin; touching/invalid bounds survive.
 Far culling respects clipping participation and `farclip=none`. Near-side handling stays unchanged.
 Original scene/camera bounds and input-derived frames are preserved. Info counts culled sources;
@@ -46,3 +47,25 @@ licensed cases, including transformed blocks and persistent-worker switch/view i
 
 Evidence: `~/.t3/m2d-plus-models/evidence/source-cull-14bc0e5/`: `perf-M/`,
 `perf-M-native/`, `final-correctness/`, `native-correctness/`, timing summary, hook and suite logs.
+
+## Enclosing boxes (2026-12-22)
+
+Rhino's tight boxes are exact for curves, meshes, planar and cylindrical faces, and short of doubly
+curved ones. Worst shortfall over 40 turns and three frames: sphere r500 31 mm, torus 800/200 15 mm,
+a 1.8 m lathe form 27 mm, a bent r100 pipe 0.6 mm. Non-tight boxes enclosed every shape tried, before
+and after placing. The cull now reads those, with the test the reuse key uses.
+
+Sources kept, tight box → enclosing box:
+
+| Model | View | Kept | Of |
+|---|---|---:|---:|
+| owner-2 | Plan A | 3248 → 3252 | 3280 |
+| owner-2 | Plan B | 2558 → 2571 | 3280 |
+| Japanese house | plan and section | 2361 → 2361 | 2361 |
+| Japanese house | extra cropped plan | 485 → 486 | 2361 |
+| Japanese house | extra turned crop | 558 → 561 | 2361 |
+
+The Top, elevation and iso views cull nothing. The test itself takes 3–6 ms per view instead of 50–170.
+
+Scene bounds, uncropped frames and automatic depth still use tight boxes: they set the HLD camera
+radius, so changing them would move every default drawing.
