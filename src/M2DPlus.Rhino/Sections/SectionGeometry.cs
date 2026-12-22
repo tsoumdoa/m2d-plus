@@ -300,6 +300,22 @@ internal static class SectionGeometry
         return outward.IsPointInside(point, tolerance, true);
     }
 
+    /// <summary>Whether a Brep or a Brep face really meets a plane its tight box lies clear of. Tight boxes fall short of curved surfaces
+    /// (a 500 mm sphere by up to 30 mm), so only an enclosing box, or else no intersection, confirms the clearance.</summary>
+    internal static bool ReachesPlane(GeometryBase shape, Plane plane, double tolerance)
+    {
+        var distances = shape.GetBoundingBox(false).GetCorners().Select(plane.DistanceTo).ToArray();
+        if (distances.All(d => d > tolerance) || distances.All(d => d < -tolerance)) return false;
+        using var single = (shape as BrepFace)?.DuplicateFace(false);
+        if (!Intersection.BrepPlane(single ?? (Brep)shape, plane, tolerance, out var curves, out _)) Services.ReuseScope.Failed();
+        var reaches = false;
+        foreach (var curve in curves ?? []) { reaches |= curve.GetLength() > tolerance; curve.Dispose(); }
+        return reaches;
+    }
+
+    /// <summary>Starts the certificate of a body kept or left out whole although a sliver of it crosses the plane.</summary>
+    internal const string Grazing = "A curved sliver crosses the plane but cannot be certified; not trimmed. ";
+
     public static ComponentClassification Classify(string id, int index, Brep brep, SectionRequest request,
         out StableSectionCertificate.Evidence? evidence)
     {
@@ -317,6 +333,9 @@ internal static class SectionGeometry
         var min = polyhedral && distances.Length > 0 ? distances.Min() : bounds.Min.Z;
         var max = polyhedral && distances.Length > 0 ? distances.Max() : bounds.Max.Z;
         var status = SectionPolicy.Classify(min, max, request.Tolerance, polyhedral, roundoff);
+        var boxed = status;
+        if (!polyhedral && status is (SectionStatus.Behind or SectionStatus.InFront) && ReachesPlane(brep, plane, request.Tolerance))
+            status = SectionStatus.Crossing;
         // Conservative curved bounds can prove a one-sided contact without
         // proving exact extrema. An actual planar face on the requested plane
         // supplies contact truth; no tolerance-sized gap is silently snapped.
@@ -333,6 +352,8 @@ internal static class SectionGeometry
             if (!analytic && brep.IsSolid)
             {
                 var certified = StableSectionCertificate.Try(brep, request, out var reason, out evidence);
+                // Refusing a body for a sliver its tight box does not even show would lose far more than the sliver.
+                if (!certified && boxed != SectionStatus.Crossing && boxed != SectionStatus.Uncertain) return new(id, index, boxed, min, max, Grazing + reason);
                 return new(id, index, certified ? SectionStatus.Crossing : SectionStatus.Uncertain, min, max, reason);
             }
             if (!analytic && !brep.IsSolid)

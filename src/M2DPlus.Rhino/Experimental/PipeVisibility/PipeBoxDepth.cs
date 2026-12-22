@@ -1,4 +1,5 @@
 using M2DPlus.Core;
+using M2DPlus.Rhino.Sections;
 using M2DPlus.Rhino.Services;
 using Rhino.Geometry;
 using Rhino.Geometry.Intersect;
@@ -7,8 +8,8 @@ namespace M2DPlus.Rhino.Experimental.PipeVisibility;
 
 internal sealed record PipeAdmission(string? Reason, IReadOnlyList<PreparedLeaf> Sources);
 
-/// <summary>No physical trimming of solids in the trial. Enclosures certify only
-/// strict separation; ambiguous planes get a native intersection and fail closed.</summary>
+/// <summary>No physical trimming of solids in the trial. Bounds certify only
+/// strict separation, confirmed by an enclosing box or no intersection; ambiguous planes get a native intersection and fail closed.</summary>
 internal static class PipeBoxDepth
 {
     internal static PipeAdmission Admit(IReadOnlyList<PreparedLeaf> sources, ViewRequest view,
@@ -42,8 +43,9 @@ internal static class PipeBoxDepth
     {
         var bounds = body.GetBoundingBox(Transform.PlaneToPlane(plane, Plane.WorldXY));
         var magnitude = plane.Origin.DistanceTo(Point3d.Origin) + (bounds.IsValid ? bounds.GetCorners().Max(p => p.DistanceTo(Point3d.Origin)) : double.NaN);
-        return bounds.IsValid ? PipeEligibility.PlaneSide(bounds.Min.Z, bounds.Max.Z,
+        var side = bounds.IsValid ? PipeEligibility.PlaneSide(bounds.Min.Z, bounds.Max.Z,
             ViewSourceCull.Margin(tolerance, magnitude)) : 0;
+        return side != 0 && SectionGeometry.ReachesPlane(body, plane, tolerance) ? 0 : side;
     }
 
     private static bool Intersects(Brep body, Plane plane, double tolerance)
