@@ -370,7 +370,7 @@ public sealed class PerViewReuseTests(RhinoHost host)
         using var pool = Pool(); using var cache = new DrawingCache { Workers = pool };
         var raster = Resolve("SW", "visibility=raster", "hidden=on");
         var attempts = 0;
-        var settings = new NativeSettings { MultipleThreads = false, RasterStarting = () => { if (++attempts == 1) throw new InvalidOperationException("injected transient Raster failure"); } };
+        var settings = new NativeSettings { MultipleThreads = false, MeshEngineStarting = () => { if (++attempts == 1) throw new InvalidOperationException("injected transient Raster failure"); } };
         ViewRequest[] views = [raster, new("bad", default, "authored refusal")];
         using var failed = Draw(cache, scene, views, settings: settings);
         Assert.Null(failed.Views[0].Error); Assert.Equal(DrawingReuse.NonReusable, failed.Views[0].Reuse);

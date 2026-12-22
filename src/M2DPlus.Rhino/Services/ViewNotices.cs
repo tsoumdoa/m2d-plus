@@ -1,4 +1,5 @@
 using M2DPlus.Core;
+using M2DPlus.Core.Experimental.IntervalVisibility;
 
 namespace M2DPlus.Rhino.Services;
 
@@ -39,7 +40,8 @@ public static class ViewNotices
             foreach (var diagnostic in view.Diagnostics.Where(d => d.StartsWith(HldProjection.SkippedSource, StringComparison.Ordinal) ||
                 d.StartsWith(HldProjection.FailedClip, StringComparison.Ordinal)).Distinct(StringComparer.Ordinal))
                 notices.Add(new(NoticeLevel.Warning, view.Name + ": " + diagnostic));
-            foreach (var diagnostic in view.Diagnostics.Where(d => d.StartsWith("pipes engine:", StringComparison.Ordinal) || d.StartsWith("raster engine:", StringComparison.Ordinal)))
+            foreach (var diagnostic in view.Diagnostics.Where(d => d.StartsWith("pipes engine:", StringComparison.Ordinal) || d.StartsWith("raster engine:", StringComparison.Ordinal) ||
+                d.StartsWith(IntervalPolicy.Label + " engine:", StringComparison.Ordinal)))
                 notices.Add(new(NoticeLevel.Remark, view.Name + ": " + diagnostic));
             foreach (var notice in new[] { ZeroDepth, ThinDepth, CloseBackFace })
                 if (view.Diagnostics.Contains(notice)) notices.Add(new(NoticeLevel.Remark, view.Name + ": " + notice));

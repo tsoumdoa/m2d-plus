@@ -15,12 +15,20 @@ public sealed class PipeVisibilityUiTests
         Assert.True(ComponentMenu.Choice(presentation, "Visibility engine", "visibility").Children[2].Checked);
         Assert.Contains("pixel-limited", SettingsCatalog.Fields.Single(f => f.Key == "visibility").Tooltip);
     }
+    [Fact] public void OwnEngineChoicePersistsAndDisclosesApproximation()
+    {
+        var restored = UiStateSerializer.Read(UiStateSerializer.Write(ComponentUiState.Default.With("visibility", "m2d")), out var error); Assert.Null(error);
+        var presentation = new SettingsPresentation(restored, PresentationTests.Context());
+        Assert.Equal(VisibilityMode.Interval, presentation.Resolution!.Views[0].Visibility);
+        Assert.Equal([false, false, false, true], ComponentMenu.Choice(presentation, "Visibility engine", "visibility").Children.Select(n => n.Checked));
+        Assert.Contains("curved faces are approximated", SettingsCatalog.Fields.Single(f => f.Key == "visibility").Tooltip);
+    }
     [Fact] public void ChoiceDefaultsToHldPersistsPipesAndHonoursInputLocks()
     {
         var context = PresentationTests.Context();
         var defaults = ComponentMenu.Choice(new(ComponentUiState.Default, context), "Visibility engine", "visibility");
-        Assert.Equal(["Rhino HLD", "Pipes (experimental)", "Raster (experimental)"], defaults.Children.Select(n => n.Label));
-        Assert.Equal([true, false, false], defaults.Children.Select(n => n.Checked));
+        Assert.Equal(["Rhino HLD", "Pipes (experimental)", "Raster (experimental)", "M2D+ (experimental)"], defaults.Children.Select(n => n.Label));
+        Assert.Equal([true, false, false, false], defaults.Children.Select(n => n.Checked));
         var state = ComponentUiState.Default.With("visibility", "pipes");
         var restored = UiStateSerializer.Read(UiStateSerializer.Write(state), out var error); Assert.Null(error);
         var presentation = new SettingsPresentation(restored, context);

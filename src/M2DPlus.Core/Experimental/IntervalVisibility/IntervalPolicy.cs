@@ -15,7 +15,7 @@ public static class IntervalPolicy
     public const double MeshMillimetres = .1;
     public static double MeshTolerance(double tolerance, double millimetresPerUnit) => Math.Min(tolerance, MeshMillimetres / millimetresPerUnit);
     /// <summary>One coarser attempt when the fine mesh does not fit the memory budget, before the view goes to HLD.</summary>
-    public const double CoarserMesh = 8;
+    public static double CoarserMeshTolerance(double meshTolerance, double millimetresPerUnit) => Math.Max(meshTolerance * 8, MeshMillimetres / millimetresPerUnit);
     /// <summary>How far a sampled line may lie from its true curve. Small beside the mesh error: the two add up.</summary>
     public static double LineTolerance(double meshTolerance) => meshTolerance / 10;
 

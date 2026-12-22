@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
+using M2DPlus.Core.Experimental.IntervalVisibility;
+using M2DPlus.Core.Experimental.RasterVisibility;
 using M2DPlus.Core.Sections;
 
 namespace M2DPlus.Core;
@@ -31,26 +33,29 @@ public static partial class Settings
     public static string RunText(IEnumerable<string> lines)
     {
         var text = string.Join("\n", lines.SelectMany(l => l.Replace("\r\n", "\n").Split('\n')).Where(l => !IsBakeTimeLine(l)));
-        return RasterRunPolicy(text);
+        return EngineRunPolicy(text);
     }
-    private static string RasterRunPolicy(string text)
+    private static string EngineRunPolicy(string text)
     {
         // Each header starts a per-view row; only its last valid assignment applies.
-        var raster = false; var effective = "hld";
+        var used = new HashSet<string>(); var effective = "hld";
         foreach (var line in text.Split('\n'))
         {
             var clean = line.Split('#')[0].Trim();
-            if (clean.StartsWith('[')) { raster |= effective == "raster"; effective = "hld"; }
+            if (clean.StartsWith('[')) { used.Add(effective); effective = "hld"; }
             var equals = clean.IndexOf('=');
             if (equals <= 0 || NormalizeKey(clean[..equals]) != "visibility") continue;
             var value = clean[(equals + 1)..].Trim().ToLowerInvariant();
-            if (value is "hld" or "pipes" or "raster") effective = value;
+            if (value is "hld" or "pipes" or "raster" or IntervalPolicy.Key) effective = value;
         }
-        return raster || effective == "raster" ? text + "\n# " + Experimental.RasterVisibility.RasterPolicy.Identity : text;
+        used.Add(effective);
+        if (used.Contains("raster")) text += "\n# " + RasterPolicy.Identity;
+        if (used.Contains(IntervalPolicy.Key)) text += "\n# " + IntervalPolicy.Identity;
+        return text;
     }
 
     /// <summary>A stored row (menu or view object) without bake-time and ignored legacy keys, as canonical text for run keys.</summary>
-    public static string RunText(SettingsRow row) => RasterRunPolicy(string.Join("\n", row.Values
+    public static string RunText(SettingsRow row) => EngineRunPolicy(string.Join("\n", row.Values
         .Where(p => !BakeTimeKeys.Contains(NormalizeKey(p.Key)) && !IsLegacyKey(NormalizeKey(p.Key))).OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value)));
 
     /// <summary>The keys that change what the visibility solve computes, and so key the drawing cache (UX §12.14).
@@ -126,7 +131,7 @@ public static partial class Settings
             case "farclip": return Choice(value, ("none", FarClipMode.None), ("line", FarClipMode.Line), ("noline", FarClipMode.NoLine));
             case "crop": return Choice(value, ("auto", CropMode.Auto), ("off", CropMode.Off));
             case "glass": return Choice(value, ("opaque", GlassMode.Opaque), ("clear", GlassMode.Clear));
-            case "visibility": return Choice(value, ("hld", VisibilityMode.Hld), ("pipes", VisibilityMode.Pipes), ("raster", VisibilityMode.Raster));
+            case "visibility": return Choice(value, ("hld", VisibilityMode.Hld), ("pipes", VisibilityMode.Pipes), ("raster", VisibilityMode.Raster), (IntervalPolicy.Key, VisibilityMode.Interval));
             case "engine": return value == "fast" ? EngineMode.Native : Choice(value, ("exact", EngineMode.Exact), ("native", EngineMode.Native));
             case "bake": return Choice(value, Bake.BakeNames.Layouts.Select(l => (Bake.BakeNames.LayoutText(l), l)).ToArray());
             case "weights": return Choice(value, ("auto", WeightMode.Auto), ("layers", WeightMode.Layers));
@@ -179,6 +184,7 @@ public static partial class Settings
         bool b => b ? "on" : "off",
         double n => key == "min_visible" ? n == 0 ? "off" : Numeric(n) : key == "scale" ? $"1:{Numeric(n)}" : key.StartsWith("fade.", StringComparison.Ordinal) ? $"{Numeric(n)} %" : Numeric(n),
         string s => key == "tolerance" ? s : JsonSerializer.Serialize(s),
+        VisibilityMode.Interval => IntervalPolicy.Key,
         BakeLayout layout => Bake.BakeNames.LayoutText(layout),
         _ => value.ToString()!.ToLowerInvariant()
     };
