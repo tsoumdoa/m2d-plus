@@ -11,10 +11,7 @@ using Xunit;
 
 namespace M2DPlus.Rhino.Tests;
 
-/// <summary>
-/// The M2D+ route in Rhino. NOT RUN YET (written 2026-12-22): Rhino could not start on the development machine.
-/// Until a first run is recorded in README.md, treat the expected values here as intentions, not as evidence.
-/// </summary>
+/// <summary>The M2D+ route in Rhino.</summary>
 [Collection("Rhino")]
 [Trait("Category", "RhinoIntegration")]
 public sealed class IntervalVisibilityRhinoTests(RhinoHost host)

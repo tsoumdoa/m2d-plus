@@ -31,19 +31,20 @@ internal static class IntervalBench
         using var mutex = new Mutex(false, "Local\\M2DPlusLocalModelSuiteRhino");
         Console.WriteLine("Waiting for shared model-suite timing mutex");
         try { mutex.WaitOne(); } catch (AbandonedMutexException) { }
-        try { Measure(model, label, viewName, folder, repeats, !args.Contains("--no-hld")); }
+        var request = args.FirstOrDefault(a => a.StartsWith("--view-request=", StringComparison.Ordinal))?[15..];
+        try { Measure(model, label, viewName, request, folder, repeats, !args.Contains("--no-hld")); }
         catch (Exception error) { Write(Path.Combine(folder, "failure.json"), new { label, viewName, Error = error.ToString() }); throw; }
         finally { mutex.ReleaseMutex(); }
     }
 
-    private static void Measure(string model, string label, string viewName, string folder, int repeats, bool withHld)
+    private static void Measure(string model, string label, string viewName, string? viewRequest, string folder, int repeats, bool withHld)
     {
         using var core = new Rhino.Runtime.InProcess.RhinoCore(["/nosplash", "/notemplate"], Rhino.Runtime.InProcess.WindowStyle.NoWindow);
         using var doc = RhinoDoc.OpenHeadless(model) ?? throw new IOException("Cannot open model label " + label);
         var scale = RhinoMath.UnitScale(doc.ModelUnitSystem, UnitSystem.Millimeters);
         var units = doc.ModelUnitSystem switch
         { UnitSystem.Millimeters => DocumentUnits.Millimetres, UnitSystem.Meters => DocumentUnits.Metres, UnitSystem.Feet => DocumentUnits.Feet, _ => throw new NotSupportedException("Benchmark document units") };
-        var view = RasterBench.ReadView(doc, viewName);
+        var view = RasterBench.ReadView(doc, viewName, viewRequest);
         if (view.Error is not null) throw new InvalidOperationException(view.Error);
         if (label == "owner-2" && viewName == "Plan A" && view.Cut is null) throw new InvalidDataException("Plan A must resolve as an authored cut");
         var extent = BoundingBox.Empty;

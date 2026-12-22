@@ -10,11 +10,12 @@ Current commands (see Program.cs for the complete replay/transport arguments):
   measures Pipes wrong-visible and wrong-hidden against repeated HLD on the
   owner/copy matrix.
   See [fixture definitions, receipts and baseline limits](PipePoc/README.md#regression-gate).
-- `m2d-bench <resolver> <label> <view> <new-output-folder> [--repeats=3] [--no-hld]` draws one view with
+- `m2d-bench <resolver> <label> <view> <new-output-folder> [--repeats=3] [--no-hld] [--view-request=<external-json>]` draws one view with
   M2D+ (in a worker's settings and as in-process), Raster and HLD through the product route. It records projection
   time split into meshing, edges, silhouettes and classification, whole-drawing time, peak memory, the difference
-  from HLD, and the drawings side by side as pictures. `Run-M2DBench.ps1 -Resolver <resolver> -Output <new-folder>`
-  runs jh-iso, jh-top, jh-plan, owner-2 Top and owner-2 Plan A, one process each. **Not run yet.**
+  from HLD, and the drawings side by side as pictures. `Run-M2DBench.ps1 -Resolver <resolver> -Output <new-folder>
+  -PlanARequest <request.json>` runs jh-iso, jh-top, jh-plan, owner-2 Plan A and owner-2 Top, one process each.
+  Set `DOTNET_ROLL_FORWARD=LatestMajor` for .NET 10. Plan A comes from an archived request, as in Raster's bench.
 - `engine <resolver> <model> <new-output-folder>` profiles threaded HLD, hidden on/off.
 - `hld <resolver> <model> <new-output-folder> <variant>` retains raw native controls;
   native audit is removed and native compute remains threaded.

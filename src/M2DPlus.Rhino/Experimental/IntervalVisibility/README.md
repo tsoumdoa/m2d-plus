@@ -4,8 +4,7 @@ Our own hidden-line engine, approved by the owner on 2026-12-22 as an option. Ch
 **Visibility engine > M2D+ (experimental)** or wire `visibility = m2d`. Rhino HLD stays
 the default, and its output, settings text and keys are unchanged.
 
-**Status:** the engine in Core is tested. The Rhino side compiles but **has not run in Rhino
-yet**. No time or picture from a real drawing exists.
+**Status:** tested in Core and in Rhino 8.36 on .NET 8 and .NET 10. Not tried on a Mac.
 
 ## How it works
 
@@ -115,5 +114,21 @@ is Raster's documented exception (owner, 2026-11-30), used here in the same way.
 ## Tests and bench
 
 - `IntervalVisibilityTests`, `IntervalRuleTests`, `IntervalSettingTests`, `EngineKeyTextTests` (Core): no Rhino needed.
-- `IntervalVisibilityRhinoTests` (licensed): **not run yet**. See the [test instructions](../../../../tests/M2DPlus.Rhino.Tests/README.md).
-- `tools/worker-bench/Run-M2DBench.ps1`: **not run yet**. See the [bench instructions](../../../../tools/worker-bench/README.md).
+- `IntervalVisibilityRhinoTests` (licensed): see the [test instructions](../../../../tests/M2DPlus.Rhino.Tests/README.md).
+- `tools/worker-bench/Run-M2DBench.ps1`: see the [bench instructions](../../../../tools/worker-bench/README.md).
+
+Drawing times on 2026-12-22, .NET 10, 16 threads, median of three (HLD once), in seconds:
+
+| View | M2D+ in a worker | M2D+ in Rhino's process | Raster | HLD |
+| --- | --- | --- | --- | --- |
+| jh-iso | 1.2 | 2.7 | 4.0 | 16.9 |
+| jh-top | 1.2 | 4.3 | 1.2 | 6.6 |
+| jh-plan (section) | 3.5 | 4.0 | 2.9 | 3.5 |
+| owner-2 Plan A (section) | 18.2 | 45.7 | 14.8 | 40.0 |
+| owner-2 Top | 8.6 | 48.1 | 9.5 | 73.9 |
+
+Both owner-2 views fell back to the coarser mesh (0.8 mm): the fine one does not fit the memory reserved for them.
+They are therefore drawn again each time instead of being reused.
+
+Most of the time is Rhino's meshing. In Rhino's own process that runs one face after another, which is why it is
+so much slower there.
