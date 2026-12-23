@@ -211,8 +211,9 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
     [RhinoFact] public void ASampleMaySkipAMeshButNeverSendsAViewToHld() => host.Run(() =>
     {
         // The sample is every sixteenth input: here both balls and none of the boxes, so it expects sixteen times too much.
+        // Each input is its own copy, as in a prepared scene: Rhino crashes when two threads mesh one and the same Brep.
         using var ball = new Sphere(Point3d.Origin, 5_000).ToBrep(); using var box = Cube();
-        VisibilityInput[] input = [.. Enumerable.Range(1, 2 * IntervalPolicy.SampleStep).Select(i => { var g = i % IntervalPolicy.SampleStep == 0 ? ball : box; return new VisibilityInput(g, new PreparedLeaf("i" + i, [], g)); })];
+        VisibilityInput[] input = [.. Enumerable.Range(1, 2 * IntervalPolicy.SampleStep).Select(i => { var g = (i % IntervalPolicy.SampleStep == 0 ? ball : box).DuplicateBrep(); return new VisibilityInput(g, new PreparedLeaf("i" + i, [], g)); })];
         var frame = new Rectangle3d(Plane.WorldXY, new Interval(-5_000, 5_000), new Interval(-5_000, 5_000));
         using var drawn = IntervalProjection.Solve(input, ViewRequest.Parse("Top"), frame, .1, .01, 1, 8, true, RasterPolicy.MeshBytes(500_000), new(), default);
         Assert.True(drawn.Coarser); Assert.Equal(.8, drawn.MeshTolerance, 12); Assert.NotEmpty(drawn.Drawing.Items);
