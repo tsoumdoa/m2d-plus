@@ -81,7 +81,13 @@ public sealed class DrawingWorkerPool : IDisposable
             foreach(var slot in _slots)
             {
                 await slot.Gate.WaitAsync(token).ConfigureAwait(false);
-                try{resident+=slot.Client?.ResidentBytes??0;retained|=slot.Client is not null;}finally{slot.Gate.Release();}
+                try
+                {
+                    // A worker lost while idle (killed outside M2D+, or crashed) is replaced, not charged to this batch's views.
+                    if(slot.Client is {HasExited:true}){slot.Client.Dispose();slot.Client=null;}
+                    resident+=slot.Client?.ResidentBytes??0;retained|=slot.Client is not null;
+                }
+                finally{slot.Gate.Release();}
             }
             memory=memory with{AvailableBytes=Math.Min(memory.PhysicalBytes,checked(memory.AvailableBytes+resident))};
             long extra=settings.AdmissionMeshEngine || views.Any(v=>v.Settings is {CutOnly:false} s && s.Visibility.UsesMeshes()) ? RasterPolicy.WorkerExtra(cost) : 0;
@@ -303,9 +309,12 @@ public sealed class DrawingWorkerPool : IDisposable
     }
     /// <summary>UI-safe Clear with fault observation and logging.</summary>
     public void ClearInBackground() => _ = WorkerBackgroundTasks.Observe(ClearAsync(), "Clearing drawing workers");
+    private static readonly TimeSpan ForgetTimeout = TimeSpan.FromSeconds(30);
     internal void ForgetDocumentInBackground(uint serial) =>
         _ = WorkerBackgroundTasks.Observe(ForgetDocumentAsync(serial), "Forgetting document section verdicts");
-    /// <summary>Only completed verdicts for one source document are forgotten; worker PIDs and loaded scenes survive.</summary>
+    /// <summary>Only completed verdicts for one source document are forgotten; worker PIDs and loaded scenes survive.
+    /// A worker that is gone or does not answer promptly is retired instead: its verdicts go with it, and closing a
+    /// document never holds the next drawing for a whole solve timeout.</summary>
     internal Task ForgetDocumentAsync(uint serial) => Task.Run(async () =>
     {
         await _batch.WaitAsync().ConfigureAwait(false);
@@ -318,7 +327,13 @@ public sealed class DrawingWorkerPool : IDisposable
                 try
                 {
                     if (slot.Client is { } client)
-                        await client.CallAsync("forgetdocument", WorkerCodec.Encode(serial), _options.SolveTimeout, _shutdown.Token).ConfigureAwait(false);
+                        await client.CallAsync("forgetdocument", WorkerCodec.Encode(serial),
+                            _options.SolveTimeout < ForgetTimeout ? _options.SolveTimeout : ForgetTimeout, _shutdown.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Trace.TraceWarning("Retiring a drawing worker that could not forget a closed document: " + ex.Message);
+                    slot.Client?.Dispose(); slot.Client = null;
                 }
                 finally { slot.Gate.Release(); }
             }

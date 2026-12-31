@@ -26,13 +26,22 @@ public sealed partial class DrawingComponent
         _previews = _views.Select(v => scene.IsValid && _scene is { } captured
             ? ViewPreview.For(v, captured.Value) : ViewPreview.For(v, scene, _tolerance)).OfType<ViewPreview>().ToArray();
 
-    private bool ShowViewPreviews => !Hidden && Ui.State.Preview.Contains(PreviewLayers.Views) && _previews.Count > 0;
+    /// <summary>The view frames belong to one model: drop them with it.</summary>
+    private void ClearPreviews() => _previews = Array.Empty<ViewPreview>();
+
+    /// <summary>The model this component reads is open but not active (Rhino for Mac opens several): Grasshopper then
+    /// draws previews in the other model's viewports, where this drawing does not belong.</summary>
+    private bool OtherModelActive => _watch is { } watch && global::Rhino.RhinoDoc.ActiveDoc?.RuntimeSerialNumber != watch.DocumentSerial;
+
+    // Grasshopper does not solve a component whose required input is empty, so an emptied View hides its frames here.
+    private bool ShowViewPreviews => !Hidden && Ui.State.Preview.Contains(PreviewLayers.Views) && _previews.Count > 0 && Params.Input[1].VolatileDataCount > 0;
 
     public override BoundingBox ClippingBox
     {
         get
         {
             var box = BoundingBox.Empty;
+            if (OtherModelActive) return box;
             if (_drawing is not null) foreach (var view in _drawing.Views) box.Union(view.Frame.BoundingBox);
             if (ShowViewPreviews) foreach (var preview in _previews) box.Union(preview.Bounds);
             return box;
@@ -41,7 +50,7 @@ public sealed partial class DrawingComponent
 
     public override void DrawViewportWires(IGH_PreviewArgs args)
     {
-        if (Hidden) return;
+        if (Hidden || OtherModelActive) return;
         DrawDrawingWires(args);
         if (!ShowViewPreviews) return;
         var selected = Attributes?.Selected == true;
@@ -108,7 +117,7 @@ public sealed partial class DrawingComponent
 
     public override void DrawViewportMeshes(IGH_PreviewArgs args)
     {
-        if (Hidden || _drawing is null || !Ui.State.Preview.Contains(PreviewLayers.Hatch)) return;
+        if (Hidden || OtherModelActive || _drawing is null || !Ui.State.Preview.Contains(PreviewLayers.Hatch)) return;
         var backgroundColour = global::Rhino.ApplicationSettings.AppearanceSettings.ViewportBackgroundColor;
         var ink = backgroundColour.GetBrightness() < .5 ? Color.FromArgb(245, 245, 245) : Color.Black;
         foreach (var view in _drawing.Views)

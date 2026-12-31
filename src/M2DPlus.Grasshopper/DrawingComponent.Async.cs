@@ -516,7 +516,11 @@ public sealed partial class DrawingComponent
         });
     }
     /// <summary>A change to what the scene read: read the objects again on the next run.</summary>
-    private void DocumentChanged() { if (_watch?.IsClosed == true) _drawingCache.Clear(); DropScene(); Invalidate(); Refresh(false); }
+    private void DocumentChanged()
+    {
+        if (_watch?.IsClosed == true) { _drawingCache.Clear(); ClearPreviews(); }
+        DropScene(); Invalidate(); Refresh(false);
+    }
     /// <summary>A change to view objects only: re-run from the captured scene, or republish the drawing when only their
     /// bake-time text (<c>m2d.bake</c>) changed.</summary>
     private void ViewsChanged() { Park(); Refresh(false); }
@@ -553,7 +557,7 @@ public sealed partial class DrawingComponent
         Message = "Cancelled";
     }
     private void DetachWatch()
-    { _drawingCache.Clear(); DropScene(); if (_watch is not null) { _watch.Changed -= DocumentChanged; _watch.ViewsChanged -= ViewsChanged; _watch.Dispose(); _watch = null; } }
+    { _drawingCache.Clear(); ClearPreviews(); DropScene(); if (_watch is not null) { _watch.Changed -= DocumentChanged; _watch.ViewsChanged -= ViewsChanged; _watch.Dispose(); _watch = null; } }
     public override void ClearData()
     {
         if (!_internalRefresh)

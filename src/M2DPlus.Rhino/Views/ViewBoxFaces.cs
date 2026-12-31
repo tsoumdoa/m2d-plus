@@ -315,12 +315,20 @@ public sealed class ViewBoxFaceConduit : DisplayConduit
     }
 
     private void DocumentChanged(object? sender, DocumentEventArgs e) => Attach(RhinoDoc.ActiveDoc);
-    private void DocumentClosed(object? sender, DocumentEventArgs e)
+    private void DocumentClosed(object? sender, DocumentEventArgs e) { if (e.Document is { } document) Detach(document.RuntimeSerialNumber); }
+
+    internal void Detach(uint serial)
     {
-        if (_index is not null && e.Document?.RuntimeSerialNumber == _index.DocumentSerial) { _index.Dispose(); _index = null; }
+        if (_index?.DocumentSerial != serial) return;
+        _index.Dispose(); _index = null;
     }
 
-    private void Attach(RhinoDoc? document)
+    /// <summary>The faces to show in a viewport of <paramref name="document"/>: only the attached document's. Other
+    /// documents' viewports (another open model, or a plug-in's off-screen document) are neither drawn in nor resized.</summary>
+    internal ViewBoxFaceIndex? FacesFor(RhinoDoc? document) =>
+        document is not null && _index is { } index && index.DocumentSerial == document.RuntimeSerialNumber ? index : null;
+
+    internal void Attach(RhinoDoc? document)
     {
         if (document is null || _index?.DocumentSerial == document.RuntimeSerialNumber) return;
         _index?.Dispose();
@@ -354,24 +362,28 @@ public sealed class ViewBoxFaceConduit : DisplayConduit
 
     protected override void CalculateBoundingBox(CalculateBoundingBoxEventArgs e)
     {
-        if (_index is { } index && index.Bounds is { IsValid: true } bounds) e.IncludeBoundingBox(bounds);
+        if (FacesFor(e.RhinoDoc)?.Bounds is { IsValid: true } bounds) e.IncludeBoundingBox(bounds);
     }
 
     protected override void PostDrawObjects(DrawEventArgs e)
     {
-        if (_index is not { } index || e.RhinoDoc?.RuntimeSerialNumber != index.DocumentSerial) return;
+        if (FacesFor(e.RhinoDoc) is not { } index) return;
         var viewportId = e.Viewport.Id;
         var drawn = false;
-        foreach (var face in index.Faces)
+        try
         {
-            if (!face.Visible) continue;
-            var layer = face.LayerIndex >= 0 && face.LayerIndex < e.RhinoDoc.Layers.Count ? e.RhinoDoc.Layers[face.LayerIndex] : null;
-            if (layer is not null && !layer.PerViewportIsVisible(viewportId)) continue;
-            if (index.MeshOf(face.Id) is not { } mesh) continue;
-            if (!drawn) { e.Display.EnableLighting(false); e.Display.PushDepthWriting(false); drawn = true; }
-            e.Display.DrawMeshShaded(mesh, Material(face.Colour));
+            foreach (var face in index.Faces)
+            {
+                if (!face.Visible) continue;
+                var layer = face.LayerIndex >= 0 && face.LayerIndex < e.RhinoDoc.Layers.Count ? e.RhinoDoc.Layers[face.LayerIndex] : null;
+                if (layer is not null && !layer.PerViewportIsVisible(viewportId)) continue;
+                if (index.MeshOf(face.Id) is not { } mesh) continue;
+                if (!drawn) { e.Display.EnableLighting(false); e.Display.PushDepthWriting(false); drawn = true; }
+                e.Display.DrawMeshShaded(mesh, Material(face.Colour));
+            }
         }
-        if (drawn) { e.Display.PopDepthWriting(); e.Display.EnableLighting(true); }
+        // Rhino swallows a conduit's exception and carries on with the frame: never leave this state to the next conduit.
+        finally { if (drawn) { e.Display.PopDepthWriting(); e.Display.EnableLighting(true); } }
     }
 
     private DisplayMaterial Material(Color colour)
