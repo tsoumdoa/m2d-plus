@@ -21,9 +21,16 @@ public sealed partial class DrawingComponent
     private IReadOnlyList<Guid> BakeCurrent(RhinoDoc? doc, bool copy, int? viewIndex)
     {
         if (doc is null || _drawing is null) return Array.Empty<Guid>();
+        // Grasshopper's own Bake names the active model. A bake adds layers and replaces earlier bakes, so never do that in a model that wasn't drawn.
+        if (_watch?.DocumentSerial != doc.RuntimeSerialNumber)
+        {
+            AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "Grasshopper Bake was skipped because it targeted a different model. The component's Bake command targets the drawn model.");
+            OnDisplayExpired(true);
+            return Array.Empty<Guid>();
+        }
         // Document events during bake must not dispose the very drawing being enumerated. Nothing the bake changes is read
         // by the drawing, so the watch ignores it and keeps the scene: a later bake-only change can republish (UX §8.1).
-        using var mute = _watch is { IsClosed: false } watch && watch.DocumentSerial == doc.RuntimeSerialNumber ? watch.Mute(doc) : null;
+        using var mute = _watch is { IsClosed: false } watch ? watch.Mute(doc) : null;
         try
         {
             var reserved = DrawingBake.Names(doc).ToHashSet(StringComparer.OrdinalIgnoreCase);

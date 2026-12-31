@@ -81,7 +81,13 @@ public sealed class DrawingWorkerPool : IDisposable
             foreach(var slot in _slots)
             {
                 await slot.Gate.WaitAsync(token).ConfigureAwait(false);
-                try{resident+=slot.Client?.ResidentBytes??0;retained|=slot.Client is not null;}finally{slot.Gate.Release();}
+                try
+                {
+                    // A worker lost while idle (killed outside M2D+, or crashed) is replaced, not charged to this batch's views.
+                    ReapExited(slot);
+                    resident+=slot.Client?.ResidentBytes??0;retained|=slot.Client is not null;
+                }
+                finally{slot.Gate.Release();}
             }
             memory=memory with{AvailableBytes=Math.Min(memory.PhysicalBytes,checked(memory.AvailableBytes+resident))};
             long extra=settings.AdmissionMeshEngine || views.Any(v=>v.Settings is {CutOnly:false} s && s.Visibility.UsesMeshes()) ? RasterPolicy.WorkerExtra(cost) : 0;
@@ -171,7 +177,7 @@ public sealed class DrawingWorkerPool : IDisposable
                         catch(Exception ex) when(!(ex is OperationCanceledException))
                         {Failure(i,MemoryFailure(cap,"The one isolated retry failed: "+ex.Message));}
                     }
-                    finally{slot.Client?.Dispose();slot.Client=null;slot.Gate.Release();}
+                    finally{try{Retire(slot);}finally{slot.Gate.Release();}}
                 }
             }
             token.ThrowIfCancellationRequested();
@@ -190,6 +196,7 @@ public sealed class DrawingWorkerPool : IDisposable
                     while(!pending.IsEmpty)
                     {
                         token.ThrowIfCancellationRequested();
+                        ReapExited(slot); // it may have died since sizing
                         try
                         {
                             slot.Client??=await WorkerClient.StartAsync(_options with{MemoryBytes=plan.CapBytes,ProcessorLimit=processors},fingerprint,startup.Token).ConfigureAwait(false);
@@ -229,8 +236,8 @@ public sealed class DrawingWorkerPool : IDisposable
                 }
                 finally
                 {
-                    if(token.IsCancellationRequested){slot.Client?.Dispose();slot.Client=null;}
-                    slot.LastUsed=DateTime.UtcNow;slot.Gate.Release();
+                    try{if(token.IsCancellationRequested)Retire(slot);}
+                    finally{slot.LastUsed=DateTime.UtcNow;slot.Gate.Release();}
                 }
             }
             async Task<ViewDrawing> SolveView(Slot slot,int index,long cap,bool isolatedRetry,long replyLimit)
@@ -281,16 +288,19 @@ public sealed class DrawingWorkerPool : IDisposable
         catch{foreach(var result in results)result?.Dispose();throw;}
         finally
         {
-            if(token.IsCancellationRequested)await CloseAll().ConfigureAwait(false);
-            _batch.Release();
+            try{if(token.IsCancellationRequested)await CloseAll().ConfigureAwait(false);}
+            finally{_batch.Release();}
         }
     }
+    /// <summary>Call with the slot's gate held.</summary>
+    private static void Retire(Slot slot) { slot.Client?.Dispose(); slot.Client=null; }
+    private static void ReapExited(Slot slot) { if(slot.Client is {HasExited:true})Retire(slot); }
     private async Task CloseAll()
     {
         foreach(var slot in _slots)
         {
             await slot.Gate.WaitAsync().ConfigureAwait(false);
-            try{slot.Client?.Dispose();slot.Client=null;}finally{slot.Gate.Release();}
+            try{Retire(slot);}finally{slot.Gate.Release();}
         }
     }
     /// <summary>Retires only this pool's workers under batch then slot gates. A running batch finishes or is
@@ -303,25 +313,36 @@ public sealed class DrawingWorkerPool : IDisposable
     }
     /// <summary>UI-safe Clear with fault observation and logging.</summary>
     public void ClearInBackground() => _ = WorkerBackgroundTasks.Observe(ClearAsync(), "Clearing drawing workers");
+    private static readonly TimeSpan ForgetTimeout = TimeSpan.FromSeconds(30);
     internal void ForgetDocumentInBackground(uint serial) =>
         _ = WorkerBackgroundTasks.Observe(ForgetDocumentAsync(serial), "Forgetting document section verdicts");
-    /// <summary>Only completed verdicts for one source document are forgotten; worker PIDs and loaded scenes survive.</summary>
+    /// <summary>Only completed verdicts for one source document are forgotten; worker PIDs and loaded scenes survive.
+    /// A worker that is gone, or silent when the whole pass has taken 30 s, is retired instead: its verdicts go with
+    /// it, and closing a document never holds the next drawing for a solve timeout.</summary>
     internal Task ForgetDocumentAsync(uint serial) => Task.Run(async () =>
     {
         await _batch.WaitAsync().ConfigureAwait(false);
         try
         {
             if (_disposed) return;
-            foreach (var slot in _slots)
+            using var pass = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token); pass.CancelAfter(ForgetTimeout);
+            // Each worker has its own pipe. Give them all the same deadline so one silent
+            // worker cannot exhaust the pass and cancel every healthy sibling before its turn.
+            await Task.WhenAll(_slots.Select(async slot =>
             {
                 await slot.Gate.WaitAsync().ConfigureAwait(false);
                 try
                 {
                     if (slot.Client is { } client)
-                        await client.CallAsync("forgetdocument", WorkerCodec.Encode(serial), _options.SolveTimeout, _shutdown.Token).ConfigureAwait(false);
+                        await client.CallAsync("forgetdocument", WorkerCodec.Encode(serial), _options.SolveTimeout, pass.Token).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Trace.TraceWarning("Retiring a drawing worker that could not forget a closed document: " + ex.Message);
+                    Retire(slot);
                 }
                 finally { slot.Gate.Release(); }
-            }
+            })).ConfigureAwait(false);
         }
         finally { _batch.Release(); }
     });
@@ -354,7 +375,10 @@ public sealed class DrawingWorkerPool : IDisposable
     private void OnExit(object? sender,EventArgs e)=>Dispose();
     public void Dispose()
     {
-        if(_disposed)return;_disposed=true;_shutdown.Cancel();_idle.Dispose();ExpireIdle();AppDomain.CurrentDomain.ProcessExit-=OnExit;
+        if(_disposed)return;_disposed=true;_shutdown.Cancel();_idle.Dispose();AppDomain.CurrentDomain.ProcessExit-=OnExit;
+        try{ExpireIdle();}
+        // That skips a slot in use: retire its worker once the holder, already cancelled, lets go.
+        finally{_=WorkerBackgroundTasks.Observe(CloseAll(),"Retiring drawing workers at shutdown");}
     }
 }
 

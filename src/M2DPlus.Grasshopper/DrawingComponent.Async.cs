@@ -85,6 +85,7 @@ public sealed partial class DrawingComponent
     private sealed record Completion(RequestIdentity Identity, long Epoch, long DocumentGeneration, DrawingBatch? Batch, string? Error, TreeSources Sources,
         string? RunKey);
     private Completion? _completion;
+    private Task? _running; // the latest job; it reports through the mailbox above, tests wait for it
 
     // Model Object/View values are host-only GH adapters; compute never sees a GH wrapper.
     internal static object? Value(IGH_Goo? goo)
@@ -114,7 +115,9 @@ public sealed partial class DrawingComponent
         var inputViews = new List<IGH_Goo>();
         if (!da.GetDataList(1, inputViews) || inputViews.Count == 0) { Message = "Pick a view"; return; }
         if (_started) return;
+        if (inputViews.All(v => v is null)) ClearPreviews(); // nulls count as data, but no view is left
         if (!Ui.ShouldStart()) { Message = "Paused · out of date"; return; }
+        ClearPreviews(); // a refused input below must not keep the previous views' frames
         // Resolve once on the host thread. No worker ever reads ActiveDoc.
         var document = RhinoDoc.ActiveDoc;
         if (document is null) { Message = "Error"; AddRuntimeMessage(GH_RuntimeMessageLevel.Error, "No Rhino document is open."); return; }
@@ -271,11 +274,12 @@ public sealed partial class DrawingComponent
             }
             if (_capture is null)
             {
-                var document = RhinoDoc.FromRuntimeSerialNumber(_watch.DocumentSerial);
-                if (document is null) { Invalidate(); return; }
-                // Headless documents raise no events: compare now, before deciding whether the scene can be reused.
+                // Headless documents raise no events: compare now, before deciding whether the scene can be reused. A closed
+                // one goes through the same clean-up as a close event.
                 _watch.VerifyHostState();
                 if (!_started) return;
+                var document = RhinoDoc.FromRuntimeSerialNumber(_watch.DocumentSerial);
+                if (document is null) { Invalidate(); return; }
                 var reuse = _scene is not null && _sceneKey == _captureKey && _sceneGeneration == _watch.Generation;
                 // One stage model per job, weighted by the previous run of the same inputs when there was one.
                 _model = new JobProgressModel(_historyKey is null ? null : _history.GetValueOrDefault(_historyKey), loading: !reuse);
@@ -325,7 +329,7 @@ public sealed partial class DrawingComponent
         lock (_progressSync) _progress = new(JobPhase.Preparing, 0, 0);
         Status(new(JobPhase.Preparing, 0, 0));
         _timer!.Interval = 100;
-        _ = RunDrawing(scene, request.Identity, request.Token, epoch, documentGeneration, _views, _settings, _sceneSources!, _runKey);
+        _running = RunDrawing(scene, request.Identity, request.Token, epoch, documentGeneration, _views, _settings, _sceneSources!, _runKey);
     }
 
     /// <summary>Only bake-time keys changed (UX §8.1): the parked drawing was drawn from the same scene, views, inputs and
@@ -516,7 +520,11 @@ public sealed partial class DrawingComponent
         });
     }
     /// <summary>A change to what the scene read: read the objects again on the next run.</summary>
-    private void DocumentChanged() { if (_watch?.IsClosed == true) _drawingCache.Clear(); DropScene(); Invalidate(); Refresh(false); }
+    private void DocumentChanged()
+    {
+        if (_watch?.IsClosed == true) { _drawingCache.Clear(); ClearPreviews(); }
+        DropScene(); Invalidate(); Refresh(false);
+    }
     /// <summary>A change to view objects only: re-run from the captured scene, or republish the drawing when only their
     /// bake-time text (<c>m2d.bake</c>) changed.</summary>
     private void ViewsChanged() { Park(); Refresh(false); }
@@ -553,7 +561,7 @@ public sealed partial class DrawingComponent
         Message = "Cancelled";
     }
     private void DetachWatch()
-    { _drawingCache.Clear(); DropScene(); if (_watch is not null) { _watch.Changed -= DocumentChanged; _watch.ViewsChanged -= ViewsChanged; _watch.Dispose(); _watch = null; } }
+    { _drawingCache.Clear(); ClearPreviews(); DisposeParked(); DropScene(); if (_watch is not null) { _watch.Changed -= DocumentChanged; _watch.ViewsChanged -= ViewsChanged; _watch.Dispose(); _watch = null; } }
     public override void ClearData()
     {
         if (!_internalRefresh)
@@ -565,6 +573,12 @@ public sealed partial class DrawingComponent
                 Message = "Pick a view";
         }
         base.ClearData();
+    }
+    public override void CollectData()
+    {
+        base.CollectData();
+        // Grasshopper does not solve a component whose required input is empty, unplugged or wired: drop its frames here.
+        if (Params.Input[1].VolatileDataCount == 0) ClearPreviews();
     }
     private void EscapePressed(object? sender, EventArgs args)
     { if (Attributes?.Selected == true && _started && _drawing is null) { Invalidate(); OnDisplayExpired(true); } }

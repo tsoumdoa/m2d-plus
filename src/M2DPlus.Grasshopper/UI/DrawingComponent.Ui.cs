@@ -18,7 +18,9 @@ public sealed partial class DrawingComponent
         var ui = new DrawingUi(this) { Runtime = UiRuntime, Detail = UiDetail };
         // Cancel rejects the running job at once; nothing is published and the button then reads Run.
         ui.CancelRequested += (_, _) => { Invalidate(); OnDisplayExpired(true); };
-        ui.BakeRequested += (_, request) => BakeCurrent(global::Rhino.RhinoDoc.ActiveDoc, request.AsCopy, request.ViewIndex);
+        // Bake goes to the model that was drawn, even while another model is active.
+        ui.BakeRequested += (_, request) => BakeCurrent(_watch is { } watch ? global::Rhino.RhinoDoc.FromRuntimeSerialNumber(watch.DocumentSerial) : null,
+            request.AsCopy, request.ViewIndex);
         ui.ClearCacheRequested += (_, _) =>
         {
             _drawingCache.Clear(); DropScene(); M2DPlus.Rhino.Services.SceneCache.Shared.Clear();
