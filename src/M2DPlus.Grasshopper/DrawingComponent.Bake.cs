@@ -25,6 +25,7 @@ public sealed partial class DrawingComponent
         if (_watch?.DocumentSerial != doc.RuntimeSerialNumber)
         {
             AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "Not baked: this drawing belongs to another open model. Make that model active, or use Bake on the component.");
+            OnDisplayExpired(true);
             return Array.Empty<Guid>();
         }
         // Document events during bake must not dispose the very drawing being enumerated. Nothing the bake changes is read

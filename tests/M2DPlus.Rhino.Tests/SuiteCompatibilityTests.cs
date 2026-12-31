@@ -171,7 +171,7 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
         finally { a.Dispose(); RhinoDoc.ActiveDoc = primary; }
     });
 
-    [RhinoFact] public void DisconnectingViewRemovesItsFrame() => host.Run(() =>
+    [RhinoFact] public void ARefusedInputRemovesThePreviousFrames() => host.Run(() =>
     {
         var primary = RhinoDoc.ActiveDoc;
         using var doc = Model(); RhinoDoc.ActiveDoc = doc;
@@ -188,11 +188,37 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
             rig.View.ExpireSolution(false); rig.Solve();
             Assert.Contains("Give 1 target", Assert.Single(rig.Component.RuntimeMessages(GH_RuntimeMessageLevel.Error)));
             Assert.Empty(rig.Previews);
-            targets.PersistentData.Clear(); targets.ExpireSolution(false);
-            rig.View.PersistentData.Clear(); rig.View.ExpireSolution(false); rig.Solve();
-            Assert.Equal("Pick a view", rig.Component.Message);
-            Assert.False(rig.Clipping.IsValid);
-            Assert.Empty(rig.Previews); // gone, not just hidden: a View connected while paused must not bring it back
+        }
+        finally { RhinoDoc.ActiveDoc = primary; }
+    });
+
+    [RhinoTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnEmptiedViewLosesItsFrameEvenWhenRefilledWhilePaused(bool wired) => host.Run(() =>
+    {
+        var primary = RhinoDoc.ActiveDoc;
+        using var doc = Model(); RhinoDoc.ActiveDoc = doc;
+        using var rig = new Rig(AddViewBox(doc));
+        try
+        {
+            var source = rig.View;
+            if (wired)
+            {
+                source = new Param_GenericObject(); rig.Gh.AddObject(source, false);
+                source.PersistentData.Append(rig.View.PersistentData.get_FirstItem(false));
+                rig.View.PersistentData.Clear(); rig.View.AddSource(source);
+            }
+            var goo = source.PersistentData.get_FirstItem(false);
+            rig.Solve(expire: true); rig.Pump(() => rig.Drawn);
+            Assert.Single(rig.Previews);
+            rig.Execute("autorun"); // paused
+            rig.Component.ExpireSolution(false); rig.Solve();
+            Assert.Single(rig.Previews); // an unrelated edit while paused keeps them
+            source.PersistentData.Clear(); source.ExpireSolution(false); rig.Solve();
+            Assert.Empty(rig.Previews); Assert.False(rig.Clipping.IsValid);
+            source.PersistentData.Append(goo); source.ExpireSolution(false); rig.Solve();
+            Assert.False(rig.Drawn); Assert.Empty(rig.Previews); Assert.False(rig.Clipping.IsValid);
         }
         finally { RhinoDoc.ActiveDoc = primary; }
     });
@@ -207,7 +233,13 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
             rig.Solve(expire: true); rig.Pump(() => rig.Drawn);
             Assert.True(rig.Clipping.IsValid);
             var (inA, inB) = (a.Objects.Count, b.Objects.Count);
+            // A viewport's own model decides; the active one only when there is no viewport.
+            var inOther = rig.Component.GetType().GetMethod("InOtherModel", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            bool InOther(RhinoDoc? shown) => (bool)inOther.Invoke(rig.Component, [shown is null ? null :
+                (shown.Views.FirstOrDefault() ?? shown.Views.Add("Suite", DefinedViewportProjection.Top, new Rectangle(0, 0, 320, 240), false)).ActiveViewport])!;
+            Assert.Equal((false, true, false), (InOther(a), InOther(b), InOther(null)));
             RhinoDoc.ActiveDoc = b;
+            Assert.Equal((false, true, true), (InOther(a), InOther(b), InOther(null)));
             Assert.False(rig.Clipping.IsValid);
             // Grasshopper's own Bake names the active model: refused, with a warning.
             var ids = new List<Guid>(); using var attributes = new ObjectAttributes();
@@ -269,9 +301,12 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
         {
             rig.Solve(expire: true); rig.Pump(() => entered.IsSet);
             var watch = rig.Watch!;
+            var job = (Task)rig.Component.GetType().GetField("_running", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(rig.Component)!;
+            Assert.False(job.IsCompleted);
             RhinoDoc.ActiveDoc = b; a.Dispose(); watch.VerifyHostState();
             NativeDrawing.NativeProgress = null; release.Set();
-            var settle = Stopwatch.StartNew(); rig.Pump(() => settle.Elapsed > TimeSpan.FromSeconds(2));
+            rig.Pump(() => job.IsCompleted); // the old job has reported, or not
+            var settle = Stopwatch.StartNew(); rig.Pump(() => settle.Elapsed > TimeSpan.FromSeconds(1)); // several timer ticks
             // Whatever ran next read the new model, where the old view box does not exist: no line of the closed one.
             Assert.Empty(rig.Component.Params.Output[0].VolatileData.AllData(true));
             Assert.Empty(rig.Previews); Assert.False(rig.Clipping.IsValid);

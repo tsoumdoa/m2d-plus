@@ -85,6 +85,7 @@ public sealed partial class DrawingComponent
     private sealed record Completion(RequestIdentity Identity, long Epoch, long DocumentGeneration, DrawingBatch? Batch, string? Error, TreeSources Sources,
         string? RunKey);
     private Completion? _completion;
+    private Task? _running; // the latest job; it reports through the mailbox above, tests wait for it
 
     // Model Object/View values are host-only GH adapters; compute never sees a GH wrapper.
     internal static object? Value(IGH_Goo? goo)
@@ -112,7 +113,7 @@ public sealed partial class DrawingComponent
         if (_drawing is not null) { Emit(da, _drawing, _drawingSources!); return; }
         if (_error is not null) { Message = "Error"; AddRuntimeMessage(GH_RuntimeMessageLevel.Error, _error); return; }
         var inputViews = new List<IGH_Goo>();
-        if (!da.GetDataList(1, inputViews) || inputViews.Count == 0) { Message = "Pick a view"; return; }
+        if (!da.GetDataList(1, inputViews) || inputViews.Count == 0) { Message = "Pick a view"; if (!_started) ClearPreviews(); return; }
         if (_started) return;
         if (!Ui.ShouldStart()) { Message = "Paused · out of date"; return; }
         ClearPreviews(); // a refused input below must not keep the previous views' frames
@@ -327,7 +328,7 @@ public sealed partial class DrawingComponent
         lock (_progressSync) _progress = new(JobPhase.Preparing, 0, 0);
         Status(new(JobPhase.Preparing, 0, 0));
         _timer!.Interval = 100;
-        _ = RunDrawing(scene, request.Identity, request.Token, epoch, documentGeneration, _views, _settings, _sceneSources!, _runKey);
+        _running = RunDrawing(scene, request.Identity, request.Token, epoch, documentGeneration, _views, _settings, _sceneSources!, _runKey);
     }
 
     /// <summary>Only bake-time keys changed (UX §8.1): the parked drawing was drawn from the same scene, views, inputs and
@@ -568,9 +569,15 @@ public sealed partial class DrawingComponent
             Park();
             if (Params.Input.Count > 1 && Params.Input[1].Sources.Count == 0 &&
                 Params.Input[1] is global::Grasshopper.Kernel.Parameters.Param_GenericObject { PersistentDataCount: 0 })
-            { Message = "Pick a view"; ClearPreviews(); } // or a View connected while paused would bring the old frame back
+                Message = "Pick a view";
         }
         base.ClearData();
+    }
+    public override void CollectData()
+    {
+        base.CollectData();
+        // Grasshopper does not solve a component whose required input is empty, unplugged or wired: drop its frames here.
+        if (Params.Input[1].VolatileDataCount == 0) ClearPreviews();
     }
     private void EscapePressed(object? sender, EventArgs args)
     { if (Attributes?.Selected == true && _started && _drawing is null) { Invalidate(); OnDisplayExpired(true); } }

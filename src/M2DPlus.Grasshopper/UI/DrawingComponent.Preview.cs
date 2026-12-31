@@ -32,10 +32,9 @@ public sealed partial class DrawingComponent
     /// <summary>The viewport shows another open model (Rhino for Mac opens several), where this drawing does not belong.
     /// Without a viewport, or for one with no view (some captures), the active model decides.</summary>
     private bool InOtherModel(RhinoViewport? viewport = null) => _watch is { } watch &&
-        (viewport?.ParentView?.Document ?? global::Rhino.RhinoDoc.ActiveDoc) is { } shown && shown.RuntimeSerialNumber != watch.DocumentSerial;
+        (viewport?.ParentView?.Document ?? global::Rhino.RhinoDoc.ActiveDoc)?.RuntimeSerialNumber != watch.DocumentSerial;
 
-    // Grasshopper does not solve a component whose required input is empty, so an emptied View hides its frames here.
-    private bool ShowViewPreviews => !Hidden && Ui.State.Preview.Contains(PreviewLayers.Views) && _previews.Count > 0 && Params.Input[1].VolatileDataCount > 0;
+    private bool ShowViewPreviews => !Hidden && Ui.State.Preview.Contains(PreviewLayers.Views) && _previews.Count > 0;
 
     public override BoundingBox ClippingBox
     {

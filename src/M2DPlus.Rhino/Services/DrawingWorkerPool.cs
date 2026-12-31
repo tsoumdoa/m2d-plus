@@ -300,7 +300,7 @@ public sealed class DrawingWorkerPool : IDisposable
         foreach(var slot in _slots)
         {
             await slot.Gate.WaitAsync().ConfigureAwait(false);
-            try{slot.Client?.Dispose();slot.Client=null;}finally{slot.Gate.Release();}
+            try{Retire(slot);}finally{slot.Gate.Release();}
         }
     }
     /// <summary>Retires only this pool's workers under batch then slot gates. A running batch finishes or is
@@ -339,8 +339,7 @@ public sealed class DrawingWorkerPool : IDisposable
                     System.Diagnostics.Trace.TraceWarning("Retiring a drawing worker that could not forget a closed document: " + ex.Message);
                     Retire(slot);
                 }
-                // Dispose skips a slot that is in use, so whoever holds it then retires the worker.
-                finally { try { if (_disposed) Retire(slot); } finally { slot.Gate.Release(); } }
+                finally { slot.Gate.Release(); }
             }
         }
         finally { _batch.Release(); }
@@ -374,7 +373,10 @@ public sealed class DrawingWorkerPool : IDisposable
     private void OnExit(object? sender,EventArgs e)=>Dispose();
     public void Dispose()
     {
-        if(_disposed)return;_disposed=true;_shutdown.Cancel();_idle.Dispose();ExpireIdle();AppDomain.CurrentDomain.ProcessExit-=OnExit;
+        if(_disposed)return;_disposed=true;_shutdown.Cancel();_idle.Dispose();AppDomain.CurrentDomain.ProcessExit-=OnExit;
+        try{ExpireIdle();}
+        // That skips a slot in use: retire its worker once the holder, already cancelled, lets go.
+        finally{_=WorkerBackgroundTasks.Observe(CloseAll(),"Retiring drawing workers at shutdown");}
     }
 }
 
