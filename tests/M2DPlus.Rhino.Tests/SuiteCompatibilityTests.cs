@@ -264,7 +264,7 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
             var layers = b.Layers.Count;
             rig.Component.BakeGeometry(b, ids); rig.Component.BakeGeometry(b, attributes, ids);
             Assert.Empty(ids); Assert.Equal((inA, inB, layers), (a.Objects.Count, b.Objects.Count, b.Layers.Count));
-            Assert.Contains(rig.Component.RuntimeMessages(GH_RuntimeMessageLevel.Warning), m => m.StartsWith("Grasshopper Bake was skipped", StringComparison.Ordinal));
+            Assert.Contains("Grasshopper Bake was skipped because it targeted a different model. The component's Bake command targets the drawn model.", rig.Component.RuntimeMessages(GH_RuntimeMessageLevel.Warning));
             rig.Execute("bake");
             Assert.Equal(inB, b.Objects.Count);
             Assert.True(a.Objects.Count > inA);
