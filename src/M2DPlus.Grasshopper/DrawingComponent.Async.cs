@@ -113,8 +113,9 @@ public sealed partial class DrawingComponent
         if (_drawing is not null) { Emit(da, _drawing, _drawingSources!); return; }
         if (_error is not null) { Message = "Error"; AddRuntimeMessage(GH_RuntimeMessageLevel.Error, _error); return; }
         var inputViews = new List<IGH_Goo>();
-        if (!da.GetDataList(1, inputViews) || inputViews.Count == 0) { Message = "Pick a view"; if (!_started) ClearPreviews(); return; }
+        if (!da.GetDataList(1, inputViews) || inputViews.Count == 0) { Message = "Pick a view"; return; }
         if (_started) return;
+        if (inputViews.All(v => v is null)) ClearPreviews(); // nulls count as data, but no view is left
         if (!Ui.ShouldStart()) { Message = "Paused · out of date"; return; }
         ClearPreviews(); // a refused input below must not keep the previous views' frames
         // Resolve once on the host thread. No worker ever reads ActiveDoc.

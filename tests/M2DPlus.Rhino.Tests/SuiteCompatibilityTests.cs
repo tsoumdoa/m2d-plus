@@ -193,9 +193,10 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
     });
 
     [RhinoTheory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void AnEmptiedViewLosesItsFrameEvenWhenRefilledWhilePaused(bool wired) => host.Run(() =>
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void AnEmptiedViewLosesItsFrameEvenWhenRefilledWhilePaused(bool wired, bool nulls) => host.Run(() =>
     {
         var primary = RhinoDoc.ActiveDoc;
         using var doc = Model(); RhinoDoc.ActiveDoc = doc;
@@ -215,9 +216,11 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
             rig.Execute("autorun"); // paused
             rig.Component.ExpireSolution(false); rig.Solve();
             Assert.Single(rig.Previews); // an unrelated edit while paused keeps them
-            source.PersistentData.Clear(); source.ExpireSolution(false); rig.Solve();
+            source.PersistentData.Clear(); if (nulls) source.PersistentData.Append(null);
+            source.ExpireSolution(false); rig.Solve();
+            if (nulls) Assert.Equal(1, rig.View.VolatileDataCount);
             Assert.Empty(rig.Previews); Assert.False(rig.Clipping.IsValid);
-            source.PersistentData.Append(goo); source.ExpireSolution(false); rig.Solve();
+            source.PersistentData.Clear(); source.PersistentData.Append(goo); source.ExpireSolution(false); rig.Solve();
             Assert.False(rig.Drawn); Assert.Empty(rig.Previews); Assert.False(rig.Clipping.IsValid);
         }
         finally { RhinoDoc.ActiveDoc = primary; }
@@ -361,5 +364,21 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
         pool.Dispose();
         Assert.True(forget.Wait(TimeSpan.FromSeconds(15)));
         Assert.True(worker.WaitForExit(5000)); Assert.Empty(pool.ProcessIds);
+    });
+
+    [RhinoFact] public void ShuttingDownWhileAWorkerIsInUseRetiresItOnceItsHolderLetsGo() => host.Run(() =>
+    {
+        using var doc = Model(); using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache);
+        using var pool = new DrawingWorkerPool(Options());
+        using (var first = pool.SolveAsync(scene.Value, new(scene.Value.Revision, "v", "s", 1), [ViewRequest.Parse("Top")], new(), default).GetAwaiter().GetResult())
+            Assert.Null(first.Views[0].Error);
+        using var worker = Process.GetProcessById(Assert.Single(pool.ProcessIds));
+        const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+        var slot = ((Array)typeof(DrawingWorkerPool).GetField("_slots", Any)!.GetValue(pool)!).GetValue(0)!;
+        var gate = (SemaphoreSlim)(slot.GetType().GetField("Gate", Any)?.GetValue(slot) ?? slot.GetType().GetProperty("Gate", Any)!.GetValue(slot))!;
+        gate.Wait(); // a call that is about to finish normally and will not retire the worker itself
+        try { pool.Dispose(); Assert.False(worker.HasExited); }
+        finally { gate.Release(); }
+        Assert.True(worker.WaitForExit(10000));
     });
 }
