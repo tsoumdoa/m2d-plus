@@ -326,7 +326,9 @@ public sealed class DrawingWorkerPool : IDisposable
         {
             if (_disposed) return;
             using var pass = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token); pass.CancelAfter(ForgetTimeout);
-            foreach (var slot in _slots)
+            // Each worker has its own pipe. Give them all the same deadline so one silent
+            // worker cannot exhaust the pass and cancel every healthy sibling before its turn.
+            await Task.WhenAll(_slots.Select(async slot =>
             {
                 await slot.Gate.WaitAsync().ConfigureAwait(false);
                 try
@@ -340,7 +342,7 @@ public sealed class DrawingWorkerPool : IDisposable
                     Retire(slot);
                 }
                 finally { slot.Gate.Release(); }
-            }
+            })).ConfigureAwait(false);
         }
         finally { _batch.Release(); }
     });

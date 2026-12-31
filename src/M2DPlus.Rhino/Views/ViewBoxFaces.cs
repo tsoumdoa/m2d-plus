@@ -378,24 +378,26 @@ public sealed class ViewBoxFaceConduit : DisplayConduit
                 var layer = face.LayerIndex >= 0 && face.LayerIndex < e.RhinoDoc.Layers.Count ? e.RhinoDoc.Layers[face.LayerIndex] : null;
                 if (layer is not null && !layer.PerViewportIsVisible(viewportId)) continue;
                 if (index.MeshOf(face.Id) is not { } mesh) continue;
-                if (!drawn) { e.Display.PushDepthWriting(false); drawn = true; e.Display.EnableLighting(false); }
+                if (!drawn) { e.Display.PushDepthWriting(false); drawn = true; }
                 e.Display.DrawMeshShaded(mesh, Material(face.Colour));
             }
         }
         // Rhino swallows a conduit's exception and carries on with the frame: never leave this state to the next conduit.
-        finally { if (drawn) { e.Display.PopDepthWriting(); e.Display.EnableLighting(true); } }
+        finally { if (drawn) e.Display.PopDepthWriting(); }
     }
 
-    private DisplayMaterial Material(Color colour)
+    internal DisplayMaterial Material(Color colour)
     {
         var key = colour.ToArgb();
         if (_materials.TryGetValue(key, out var material)) return material;
         var solid = Color.FromArgb(colour.R, colour.G, colour.B);
         var transparency = 1 - colour.A / 255d;
-        material = new DisplayMaterial(solid, transparency)
+        // EnableLighting has no matching push/pop or getter. Keep the tint on the material
+        // so a viewport or another conduit can leave lighting off without us changing it.
+        material = new DisplayMaterial(Color.Black, transparency)
         {
-            BackDiffuse = solid, BackTransparency = transparency, Specular = Color.Black, BackSpecular = Color.Black,
-            Emission = Color.Black, BackEmission = Color.Black, Shine = 0, BackShine = 0,
+            BackDiffuse = Color.Black, BackTransparency = transparency, Specular = Color.Black, BackSpecular = Color.Black,
+            Emission = solid, BackEmission = solid, Shine = 0, BackShine = 0,
         };
         return _materials[key] = material;
     }

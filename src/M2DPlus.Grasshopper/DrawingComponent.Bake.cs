@@ -24,7 +24,7 @@ public sealed partial class DrawingComponent
         // Grasshopper's own Bake names the active model. A bake adds layers and replaces earlier bakes, so never do that in a model that wasn't drawn.
         if (_watch?.DocumentSerial != doc.RuntimeSerialNumber)
         {
-            AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "Not baked: this drawing belongs to another open model. Make that model active, or use Bake on the component.");
+            AddRuntimeMessage(GH_RuntimeMessageLevel.Warning, "Grasshopper Bake was skipped because it targeted a different model. The component’s Bake command targets the drawn model.");
             OnDisplayExpired(true);
             return Array.Empty<Guid>();
         }

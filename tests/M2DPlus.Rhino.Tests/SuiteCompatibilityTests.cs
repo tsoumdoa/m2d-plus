@@ -46,6 +46,21 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
 
     // ------------------------------------------------------------------ view box conduit
 
+    [RhinoFact] public void ViewBoxTintComesFromTheMaterialOnBothSides() => host.Run(() =>
+    {
+        var conduit = new ViewBoxFaceConduit();
+        var tint = Color.FromArgb(64, 217, 65, 43);
+        var material = conduit.Material(tint);
+        Assert.Same(material, conduit.Material(tint));
+        var solid = Color.FromArgb(217, 65, 43).ToArgb();
+        Assert.Equal(solid, material.Emission.ToArgb());
+        Assert.Equal(solid, material.BackEmission.ToArgb());
+        Assert.Equal(Color.Black.ToArgb(), material.Diffuse.ToArgb());
+        Assert.Equal(Color.Black.ToArgb(), material.BackDiffuse.ToArgb());
+        Assert.Equal(1 - tint.A / 255d, material.Transparency, 5);
+        Assert.Equal(material.Transparency, material.BackTransparency, 5);
+    });
+
     [RhinoFact] public void TheViewBoxConduitOnlyTouchesViewportsOfItsOwnDocument() => host.Run(() =>
     {
         using var mine = Model(); using var other = Model(); AddViewBox(mine);
@@ -249,7 +264,7 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
             var layers = b.Layers.Count;
             rig.Component.BakeGeometry(b, ids); rig.Component.BakeGeometry(b, attributes, ids);
             Assert.Empty(ids); Assert.Equal((inA, inB, layers), (a.Objects.Count, b.Objects.Count, b.Layers.Count));
-            Assert.Contains(rig.Component.RuntimeMessages(GH_RuntimeMessageLevel.Warning), m => m.StartsWith("Not baked", StringComparison.Ordinal));
+            Assert.Contains(rig.Component.RuntimeMessages(GH_RuntimeMessageLevel.Warning), m => m.StartsWith("Grasshopper Bake was skipped", StringComparison.Ordinal));
             rig.Execute("bake");
             Assert.Equal(inB, b.Objects.Count);
             Assert.True(a.Objects.Count > inA);
@@ -350,6 +365,31 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
     });
 
     [DllImport("ntdll.dll")] private static extern int NtSuspendProcess(IntPtr process);
+
+    [RhinoFact] public void AStalledForgetDoesNotRetireAHealthySibling() => host.Run(() =>
+    {
+        if (WorkerMemoryPolicy.CpuLimit(Environment.ProcessorCount) < 2) return;
+        using var doc = Model(); using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache);
+        using var pool = new DrawingWorkerPool(Options() with { Count = 2, HldWorkerLimit = 2 });
+        // Wait for both handshakes. A fast worker could otherwise finish both views and cancel its sibling's startup.
+        using var ready = new System.Threading.Barrier(2);
+        pool.AttemptingView = (_, _, _) =>
+        {
+            if (pool.LastSizing?.Count == 2) Assert.True(ready.SignalAndWait(TimeSpan.FromSeconds(30)));
+        };
+        using var first = pool.SolveAsync(scene.Value, new(scene.Value.Revision, "v", "s", 1),
+            [ViewRequest.Parse("Top"), ViewRequest.Parse("Front")], new(), default).GetAwaiter().GetResult();
+        Assert.All(first.Views, view => Assert.Null(view.Error));
+        if (pool.LastSizing?.Count < 2) return; // This machine admitted only one worker.
+        var pids = pool.ProcessIds;
+        Assert.Equal(2, pids.Length);
+        using var stalled = Process.GetProcessById(pids[0]);
+        Assert.Equal(0, NtSuspendProcess(stalled.Handle));
+        var forget = pool.ForgetDocumentAsync(doc.RuntimeSerialNumber);
+        Assert.True(forget.Wait(TimeSpan.FromSeconds(45)));
+        Assert.True(stalled.WaitForExit(5000));
+        Assert.Equal(pids[1], Assert.Single(pool.ProcessIds));
+    });
 
     [RhinoFact] public void ShuttingDownWhileAWorkerIsStuckForgettingADocumentLeavesNoWorker() => host.Run(() =>
     {
