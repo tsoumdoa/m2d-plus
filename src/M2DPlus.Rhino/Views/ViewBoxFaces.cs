@@ -315,7 +315,7 @@ public sealed class ViewBoxFaceConduit : DisplayConduit
     }
 
     private void DocumentChanged(object? sender, DocumentEventArgs e) => Attach(RhinoDoc.ActiveDoc);
-    private void DocumentClosed(object? sender, DocumentEventArgs e) { if (e.Document is { } document) Detach(document.RuntimeSerialNumber); }
+    private void DocumentClosed(object? sender, DocumentEventArgs e) => Detach(e.DocumentSerialNumber);
 
     internal void Detach(uint serial)
     {
@@ -378,7 +378,7 @@ public sealed class ViewBoxFaceConduit : DisplayConduit
                 var layer = face.LayerIndex >= 0 && face.LayerIndex < e.RhinoDoc.Layers.Count ? e.RhinoDoc.Layers[face.LayerIndex] : null;
                 if (layer is not null && !layer.PerViewportIsVisible(viewportId)) continue;
                 if (index.MeshOf(face.Id) is not { } mesh) continue;
-                if (!drawn) { e.Display.EnableLighting(false); e.Display.PushDepthWriting(false); drawn = true; }
+                if (!drawn) { e.Display.PushDepthWriting(false); drawn = true; e.Display.EnableLighting(false); }
                 e.Display.DrawMeshShaded(mesh, Material(face.Colour));
             }
         }

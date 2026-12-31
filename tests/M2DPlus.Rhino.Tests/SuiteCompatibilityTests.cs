@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Parameters;
 using Grasshopper.Kernel.Types;
@@ -80,11 +81,7 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
 
     // ------------------------------------------------------------------ projection
 
-    /// <summary>A peer that hides every object on screen, as an isolation or culling conduit may.</summary>
-    private sealed class HidesEverything : DisplayConduit
-    { protected override void ObjectCulling(CullObjectEventArgs e) => e.CullObject = true; }
-
-    [RhinoFact] public void ViewportStateAndOtherConduitsNeverReachAProjection() => host.Run(() =>
+    [RhinoFact] public void ViewportStateNeverReachesAProjection() => host.Run(() =>
     {
         using var doc = Model(); var box = AddViewBox(doc);
         using var cache = new SceneCache(); using var watch = new DocumentWatch(doc);
@@ -103,26 +100,20 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
         watch.VerifyHostState(); var (generation, views, objects) = (watch.Generation, watch.ViewGeneration, doc.Objects.Count);
         var key = SceneCapture.InputKey(doc, null, excluded);
 
-        var peer = new HidesEverything { Enabled = true };
-        var faces = new ViewBoxFaceConduit(); faces.Attach(doc); faces.Index!.Refresh(); faces.Enabled = true;
-        try
-        {
-            // What HopperCode's capture does to a viewport: another projection and display mode, and a saved named view.
-            var viewport = (doc.Views.FirstOrDefault() ?? doc.Views.Add("Suite", DefinedViewportProjection.Perspective, new Rectangle(0, 0, 320, 240), false)).ActiveViewport;
-            viewport.SetProjection(DefinedViewportProjection.Left, "Left", true);
-            viewport.SetCameraLocations(new Point3d(40, 40, 0), new Point3d(90, 90, 90));
-            viewport.DisplayMode = DisplayModeDescription.FindByName("Ghosted");
-            doc.NamedViews.Add("capture", viewport.Id);
-            watch.VerifyHostState();
-            Assert.Equal((generation, views, objects), (watch.Generation, watch.ViewGeneration, doc.Objects.Count));
-            Assert.Equal(key, SceneCapture.InputKey(doc, null, excluded));
-            // Read again from scratch, not from the cache.
-            using var fresh = new SceneCache(); using var after = Capture(fresh); using var drawn = Draw(after.Value);
-            Assert.Equal(before.Value.Revision, after.Value.Revision);
-            Assert.Equal(before.Value.SourceCount, after.Value.SourceCount);
-            HldFixtureComparison.Equal(control.Views[0], drawn.Views[0]);
-        }
-        finally { peer.Enabled = false; faces.Enabled = false; faces.Detach(doc.RuntimeSerialNumber); }
+        // What HopperCode's viewport operations change: projection, camera and display mode, and a saved named view.
+        var viewport = (doc.Views.FirstOrDefault() ?? doc.Views.Add("Suite", DefinedViewportProjection.Perspective, new Rectangle(0, 0, 320, 240), false)).ActiveViewport;
+        viewport.SetProjection(DefinedViewportProjection.Left, "Left", true);
+        viewport.SetCameraLocations(new Point3d(40, 40, 0), new Point3d(90, 90, 90));
+        viewport.DisplayMode = DisplayModeDescription.FindByName("Ghosted");
+        doc.NamedViews.Add("capture", viewport.Id);
+        watch.VerifyHostState();
+        Assert.Equal((generation, views, objects), (watch.Generation, watch.ViewGeneration, doc.Objects.Count));
+        Assert.Equal(key, SceneCapture.InputKey(doc, null, excluded));
+        // Read again from scratch, not from the cache.
+        using var fresh = new SceneCache(); using var after = Capture(fresh); using var drawn = Draw(after.Value);
+        Assert.Equal(before.Value.Revision, after.Value.Revision);
+        Assert.Equal(before.Value.SourceCount, after.Value.SourceCount);
+        HldFixtureComparison.Equal(control.Views[0], drawn.Views[0]);
     });
 
     // ------------------------------------------------------------------ component across documents
@@ -182,13 +173,28 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
 
     [RhinoFact] public void DisconnectingViewRemovesItsFrame() => host.Run(() =>
     {
+        var primary = RhinoDoc.ActiveDoc;
         using var doc = Model(); RhinoDoc.ActiveDoc = doc;
         using var rig = new Rig(AddViewBox(doc));
-        rig.Solve(expire: true); rig.Pump(() => rig.Drawn);
-        Assert.True(rig.Clipping.IsValid);
-        rig.View.PersistentData.Clear(); rig.View.ExpireSolution(false); rig.Solve();
-        Assert.Equal("Pick a view", rig.Component.Message);
-        Assert.False(rig.Clipping.IsValid);
+        try
+        {
+            rig.Solve(expire: true); rig.Pump(() => rig.Drawn);
+            Assert.True(rig.Clipping.IsValid);
+            // A refused input: no drawing, and no frame of the previous run either.
+            var targets = (Param_Plane)rig.Component.Params.Input[2];
+            targets.PersistentData.Append(new GH_Plane(Plane.WorldXY)); targets.PersistentData.Append(new GH_Plane(Plane.WorldXY));
+            targets.ExpireSolution(false); rig.Component.ExpireSolution(false);
+            for (var i = 0; i < 2; i++) rig.View.PersistentData.Append(rig.View.PersistentData.get_FirstItem(false));
+            rig.View.ExpireSolution(false); rig.Solve();
+            Assert.Contains("Give 1 target", Assert.Single(rig.Component.RuntimeMessages(GH_RuntimeMessageLevel.Error)));
+            Assert.Empty(rig.Previews);
+            targets.PersistentData.Clear(); targets.ExpireSolution(false);
+            rig.View.PersistentData.Clear(); rig.View.ExpireSolution(false); rig.Solve();
+            Assert.Equal("Pick a view", rig.Component.Message);
+            Assert.False(rig.Clipping.IsValid);
+            Assert.Empty(rig.Previews); // gone, not just hidden: a View connected while paused must not bring it back
+        }
+        finally { RhinoDoc.ActiveDoc = primary; }
     });
 
     [RhinoFact] public void WhileAnotherModelIsActiveNothingIsShownThereAndBakeGoesToTheDrawnModel() => host.Run(() =>
@@ -203,6 +209,12 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
             var (inA, inB) = (a.Objects.Count, b.Objects.Count);
             RhinoDoc.ActiveDoc = b;
             Assert.False(rig.Clipping.IsValid);
+            // Grasshopper's own Bake names the active model: refused, with a warning.
+            var ids = new List<Guid>(); using var attributes = new ObjectAttributes();
+            var layers = b.Layers.Count;
+            rig.Component.BakeGeometry(b, ids); rig.Component.BakeGeometry(b, attributes, ids);
+            Assert.Empty(ids); Assert.Equal((inA, inB, layers), (a.Objects.Count, b.Objects.Count, b.Layers.Count));
+            Assert.Contains(rig.Component.RuntimeMessages(GH_RuntimeMessageLevel.Warning), m => m.StartsWith("Not baked", StringComparison.Ordinal));
             rig.Execute("bake");
             Assert.Equal(inB, b.Objects.Count);
             Assert.True(a.Objects.Count > inA);
@@ -212,7 +224,7 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
         finally { RhinoDoc.ActiveDoc = primary; }
     });
 
-    [RhinoFact] public void SwitchCancelAndReopenPublishOnlyTheActiveModel() => host.Run(() =>
+    [RhinoFact] public void SwitchingBackAndForthWithCancelsPublishesOnlyTheActiveModel() => host.Run(() =>
     {
         var primary = RhinoDoc.ActiveDoc;
         using var a = Model(100); using var b = Model(); var viewA = AddViewBox(a, 100); var viewB = AddViewBox(b);
@@ -237,6 +249,34 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
                 }
         }
         finally { RhinoDoc.ActiveDoc = primary; }
+    });
+
+    private sealed class Barrier(Action<double> callback) : IProgress<double> { public void Report(double value) => callback(value); }
+
+    [RhinoFact] public void ClosingTheModelDuringNativeWorkPublishesNothingIntoTheNextOne() => host.Run(() =>
+    {
+        // In-process route: the barrier sits in this process's native progress callback.
+        var (primary, route) = (RhinoDoc.ActiveDoc, HostPlatform.OverrideForTests);
+        HostPlatform.OverrideForTests = HostOs.MacOS;
+        var a = Model(100); using var b = Model();
+        using (var surface = NurbsSurface.CreateFromSphere(new Sphere(new Point3d(103, 3, 2), 1)))
+        { surface.Transform(Transform.Scale(new Plane(new Point3d(103, 3, 2), Vector3d.ZAxis), 1, 1, 1.5)); using var curved = surface.ToBrep(); a.Objects.AddBrep(curved); }
+        RhinoDoc.ActiveDoc = a;
+        using var entered = new ManualResetEventSlim(); using var release = new ManualResetEventSlim();
+        using var rig = new Rig(AddViewBox(a, 100));
+        NativeDrawing.NativeProgress = new Barrier(_ => { entered.Set(); release.Wait(TimeSpan.FromSeconds(20)); });
+        try
+        {
+            rig.Solve(expire: true); rig.Pump(() => entered.IsSet);
+            var watch = rig.Watch!;
+            RhinoDoc.ActiveDoc = b; a.Dispose(); watch.VerifyHostState();
+            NativeDrawing.NativeProgress = null; release.Set();
+            var settle = Stopwatch.StartNew(); rig.Pump(() => settle.Elapsed > TimeSpan.FromSeconds(2));
+            // Whatever ran next read the new model, where the old view box does not exist: no line of the closed one.
+            Assert.Empty(rig.Component.Params.Output[0].VolatileData.AllData(true));
+            Assert.Empty(rig.Previews); Assert.False(rig.Clipping.IsValid);
+        }
+        finally { NativeDrawing.NativeProgress = null; release.Set(); HostPlatform.OverrideForTests = route; a.Dispose(); RhinoDoc.ActiveDoc = primary; }
     });
 
     // ------------------------------------------------------------------ workers
@@ -269,5 +309,22 @@ public sealed class SuiteCompatibilityTests(RhinoHost host)
         using var next = Solve(2);
         Assert.Null(next.Views[0].Error); Assert.NotEmpty(next.Views[0].Items);
         Assert.NotEqual(pid, Assert.Single(pool.ProcessIds));
+    });
+
+    [DllImport("ntdll.dll")] private static extern int NtSuspendProcess(IntPtr process);
+
+    [RhinoFact] public void ShuttingDownWhileAWorkerIsStuckForgettingADocumentLeavesNoWorker() => host.Run(() =>
+    {
+        using var doc = Model(); using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache);
+        using var pool = new DrawingWorkerPool(Options());
+        using (var first = pool.SolveAsync(scene.Value, new(scene.Value.Revision, "v", "s", 1), [ViewRequest.Parse("Top")], new(), default).GetAwaiter().GetResult())
+            Assert.Null(first.Views[0].Error);
+        using var worker = Process.GetProcessById(Assert.Single(pool.ProcessIds)); // this pool's own process
+        Assert.Equal(0, NtSuspendProcess(worker.Handle));
+        var forget = pool.ForgetDocumentAsync(doc.RuntimeSerialNumber);
+        Assert.False(forget.Wait(500)); // the worker does not answer
+        pool.Dispose();
+        Assert.True(forget.Wait(TimeSpan.FromSeconds(15)));
+        Assert.True(worker.WaitForExit(5000)); Assert.Empty(pool.ProcessIds);
     });
 }

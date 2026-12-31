@@ -115,6 +115,7 @@ public sealed partial class DrawingComponent
         if (!da.GetDataList(1, inputViews) || inputViews.Count == 0) { Message = "Pick a view"; return; }
         if (_started) return;
         if (!Ui.ShouldStart()) { Message = "Paused · out of date"; return; }
+        ClearPreviews(); // a refused input below must not keep the previous views' frames
         // Resolve once on the host thread. No worker ever reads ActiveDoc.
         var document = RhinoDoc.ActiveDoc;
         if (document is null) { Message = "Error"; AddRuntimeMessage(GH_RuntimeMessageLevel.Error, "No Rhino document is open."); return; }
@@ -271,11 +272,12 @@ public sealed partial class DrawingComponent
             }
             if (_capture is null)
             {
-                var document = RhinoDoc.FromRuntimeSerialNumber(_watch.DocumentSerial);
-                if (document is null) { Invalidate(); return; }
-                // Headless documents raise no events: compare now, before deciding whether the scene can be reused.
+                // Headless documents raise no events: compare now, before deciding whether the scene can be reused. A closed
+                // one goes through the same clean-up as a close event.
                 _watch.VerifyHostState();
                 if (!_started) return;
+                var document = RhinoDoc.FromRuntimeSerialNumber(_watch.DocumentSerial);
+                if (document is null) { Invalidate(); return; }
                 var reuse = _scene is not null && _sceneKey == _captureKey && _sceneGeneration == _watch.Generation;
                 // One stage model per job, weighted by the previous run of the same inputs when there was one.
                 _model = new JobProgressModel(_historyKey is null ? null : _history.GetValueOrDefault(_historyKey), loading: !reuse);
@@ -557,7 +559,7 @@ public sealed partial class DrawingComponent
         Message = "Cancelled";
     }
     private void DetachWatch()
-    { _drawingCache.Clear(); ClearPreviews(); DropScene(); if (_watch is not null) { _watch.Changed -= DocumentChanged; _watch.ViewsChanged -= ViewsChanged; _watch.Dispose(); _watch = null; } }
+    { _drawingCache.Clear(); ClearPreviews(); DisposeParked(); DropScene(); if (_watch is not null) { _watch.Changed -= DocumentChanged; _watch.ViewsChanged -= ViewsChanged; _watch.Dispose(); _watch = null; } }
     public override void ClearData()
     {
         if (!_internalRefresh)
@@ -566,7 +568,7 @@ public sealed partial class DrawingComponent
             Park();
             if (Params.Input.Count > 1 && Params.Input[1].Sources.Count == 0 &&
                 Params.Input[1] is global::Grasshopper.Kernel.Parameters.Param_GenericObject { PersistentDataCount: 0 })
-                Message = "Pick a view";
+            { Message = "Pick a view"; ClearPreviews(); } // or a View connected while paused would bring the old frame back
         }
         base.ClearData();
     }

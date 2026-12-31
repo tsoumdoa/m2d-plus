@@ -59,7 +59,7 @@ internal sealed class WorkerClient : IDisposable
     internal int ProcessorLimit { get; private init; }
     internal bool MemoryLimitHit => _job.MemoryLimitHit;
     /// <summary>Zero once the process is gone: a worker lost while idle holds no memory and must not fail the reservation.</summary>
-    internal long ResidentBytes { get { lock(_sync){if(HasExited)return 0;try{_process.Refresh();return _process.WorkingSet64;}catch(InvalidOperationException){return 0;}} } }
+    internal long ResidentBytes { get { lock(_sync){if(HasExited)return 0;try{_process.Refresh();return _process.WorkingSet64;}catch(InvalidOperationException){return 0;}catch(System.ComponentModel.Win32Exception) when(_process.HasExited){return 0;}} } }
     internal bool HasExited { get { lock(_sync)return _disposed || _process.HasExited; } }
     private WorkerClient(NamedPipeServerStream pipe,WorkerJob job,Process process) { _pipe=pipe;_job=job;_process=process;ProcessId=process.Id; }
     internal static Task<WorkerClient> StartAsync(WorkerOptions options, WorkerFingerprint expected, CancellationToken token)

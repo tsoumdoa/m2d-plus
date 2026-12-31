@@ -21,7 +21,7 @@ internal static class DocumentVerdictLifetime
     }
     internal static void Register(DrawingWorkerPool pool)
     { lock (Sync) { Pools.RemoveAll(r => !r.TryGetTarget(out _)); Pools.Add(new(pool)); } }
-    private static void Closed(object? sender, global::Rhino.DocumentEventArgs e) => Forget(e.Document.RuntimeSerialNumber);
+    private static void Closed(object? sender, global::Rhino.DocumentEventArgs e) => Forget(e.DocumentSerialNumber);
     // Also used by the host-thread headless verification fallback. The operation is idempotent.
     internal static void Forget(uint serial)
     {

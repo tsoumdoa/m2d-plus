@@ -306,7 +306,7 @@ public sealed class DocumentWatch : IDisposable
 
     private void Closed(object? sender, DocumentEventArgs e)
     {
-        if (e.Document.RuntimeSerialNumber != DocumentSerial) return;
+        if (e.DocumentSerialNumber != DocumentSerial) return; // the document itself may already be gone
         Close();
     }
     private void Close()
