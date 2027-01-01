@@ -28,6 +28,11 @@ Current commands (see Program.cs for the complete replay/transport arguments):
   This writes `edits.json` only after ordered class, source and geometry keys match for every pair.
   For the separate uncut mesh experiment, use `--proxy --repeats=4` with `japanese-house-v2 jh-iso`.
   This runs the Top, Front and SW frames and writes `proxy.json`.
+- `component-bench <resolver> <label> <view> <worker-directory> <new-file.json> [--edits=3] [--settings=visibility=m2d] [--view-request=<external-json>]`
+  measures what a user waits for: the real component, from a change in the document to the new output. It draws once and then moves one
+  object at a time, in a section one that is cut. It records the seconds, the longest time the UI thread was held, where the view was
+  drawn, the component's own timings and the private memory of Rhino before, at the peak and after. Build the solution in Release first;
+  the worker directory is `src/M2DPlus.Worker/bin/Release/net10.0-windows`. Holds the timing mutex.
 - `engine <resolver> <model> <new-output-folder>` profiles threaded HLD, hidden on/off.
 - `hld <resolver> <model> <new-output-folder> <variant>` retains raw native controls;
   native audit is removed and native compute remains threaded.
