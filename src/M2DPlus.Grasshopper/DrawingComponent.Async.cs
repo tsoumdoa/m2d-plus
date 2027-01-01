@@ -24,6 +24,8 @@ public sealed partial class DrawingComponent
     /// <summary>Output-tree values and display colours captured on the host with the scene that <see cref="_drawing"/>
     /// was drawn from (presentation only; changing them never re-runs visibility).</summary>
     private TreeSources? _drawingSources;
+    /// <summary>The output trees the job made for <see cref="_drawing"/>, until Grasshopper has them.</summary>
+    private OutputTrees? _trees;
     /// <summary>A View item is text (a named view, clipping plane name or direction), so clipping planes may matter.</summary>
     private bool _textViews;
     /// <summary>SolveInstance calls, scene captures and republished drawings, for the re-run and capture-count tests.</summary>
@@ -82,7 +84,7 @@ public sealed partial class DrawingComponent
     private JobProgress? _progress;
     private readonly object _progressSync = new();
     private readonly object _completionSync = new();
-    private sealed record Completion(RequestIdentity Identity, long Epoch, long DocumentGeneration, DrawingBatch? Batch, string? Error, TreeSources Sources,
+    private sealed record Completion(RequestIdentity Identity, long Epoch, long DocumentGeneration, DrawingBatch? Batch, OutputTrees? Trees, string? Error, TreeSources Sources,
         string? RunKey);
     private Completion? _completion;
     private Task? _running; // the latest job; it reports through the mailbox above, tests wait for it
@@ -249,7 +251,7 @@ public sealed partial class DrawingComponent
                 if (completed.Epoch != _epoch || _watch.IsClosed || _watch.Generation != completed.DocumentGeneration)
                 { completed.Batch?.Dispose(); return; }
                 if (completed.Batch is { } batch && _requests.TryPublish(completed.Identity, batch.Complete, () =>
-                    { _drawing = batch; _drawingSources = completed.Sources; _drawingRunKey = completed.RunKey; _drawingGeneration = completed.DocumentGeneration; }))
+                    { _drawing = batch; _trees = completed.Trees; _drawingSources = completed.Sources; _drawingRunKey = completed.RunKey; _drawingGeneration = completed.DocumentGeneration; }))
                 { Finish(); _timer?.Stop(); Refresh(true); return; }
                 completed.Batch?.Dispose();
                 if (_requests.IsCurrent(completed.Identity)) { _timer?.Stop(); _error = completed.Error ?? "Cancelled"; Refresh(true); }
@@ -417,91 +419,107 @@ public sealed partial class DrawingComponent
     private async Task RunDrawing(LeaseEntry<PreparedScene>.Lease scene, RequestIdentity identity, CancellationToken token,
         long epoch, long documentGeneration, ViewRequest[] views, NativeSettings settings, TreeSources sources, string? runKey)
     {
-        DrawingBatch? batch = null;
+        DrawingBatch? batch = null; OutputTrees? trees = null;
         string? error = null;
         try
         {
             batch = await _drawingCache.SolveAsync(scene, identity, views, settings, _targets, token,
                 new ProgressSink(p => _requests.TryUpdate(identity, () => { lock (_progressSync) _progress = MergeProgress(_progress, p); })), _sources).ConfigureAwait(false);
+            trees = new(batch, sources);
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { error = ex.Message; }
+        catch (Exception ex) { error = ex.Message; batch?.Dispose(); batch = null; }
         // A host timer drains this mailbox; the task never calls Rhino/GH/UI dispatch APIs.
         lock (_completionSync)
         {
             if (epoch != Interlocked.Read(ref _epoch)) { batch?.Dispose(); return; }
             _completion?.Batch?.Dispose();
-            _completion = new(identity, epoch, documentGeneration, batch, error, sources, runKey);
+            _completion = new(identity, epoch, documentGeneration, batch, trees, error, sources, runKey);
         }
     }
+    /// <summary>A drawing as Grasshopper gets it: copies of its lines, regions and hatches in their trees. The job makes them,
+    /// so the UI thread only hands them over. They hold no document data, so any thread may make them.</summary>
+    private sealed class OutputTrees
+    {
+        internal readonly GH_Structure<IGH_GeometricGoo> Visible = new();
+        internal readonly GH_Structure<GH_Curve> Hidden = new(), Beyond = new(), FarClip = new(), Cut = new(), Unresolved = new(), Ignored = new();
+        internal readonly GH_Structure<GH_Hatch> Hatch = new();
+        internal readonly GH_Structure<GH_Rectangle> Frames = new();
+        internal readonly GH_Structure<GH_String> Keys = new();
+
+        internal OutputTrees(DrawingBatch batch, TreeSources sources)
+        {
+            for (var index = 0; index < batch.Views.Count; index++)
+            {
+                var view = batch.Views[index]; if (view.Error is not null) continue;
+                using var phase = view.Phases.Start("GH publication");
+                // Grouping is presentation over host-captured values: changing tree never re-runs visibility (UX §1.3).
+                var layout = new OutputTreeLayout(OutputTree.Effective(view.Settings?.Tree ?? OutputTreeMode.Auto, sources.Kind), sources.Groups);
+                GH_Path Group(IEnumerable<int> group) => new(new[] { index }.Concat(group).ToArray());
+                Frames.Append(new(view.Frame), new(index));
+                Lines(view.Pieces, source => Group(layout.Line(source)));
+                foreach (var entry in view.Regions)
+                {
+                    // {view; group; region}: a merged region takes the lowest group that took part (UX §1.3).
+                    var path = Group(layout.Region(entry.Region.SourceIds));
+                    foreach (var loop in entry.Region.Loops) Cut.Append(new(loop.Curve), path);
+                    if (entry.Region.Hatch is { } fill)
+                    {
+                        using var pattern = SectionHatches.CreatePattern(entry.Region.Style.Pattern ?? new M2DPlus.Core.Sections.PatternDefinition("Solid", true, Array.Empty<M2DPlus.Core.Sections.PatternLine>()));
+                        var copy = (Hatch)fill.Duplicate();
+                        copy.SetUserString("M2D.SectionStyle", System.Text.Json.JsonSerializer.Serialize(entry.Region.Style));
+                        Hatch.Append(new GH_Hatch(copy, new global::Grasshopper.Rhinoceros.Drafting.ModelHatchPattern(pattern)), path);
+                    }
+                    else Hatch.Append(null!, path);
+                }
+                foreach (var group in layout.Keys) Keys.Append(new(group.Key), Group(group.Path));
+            }
+        }
+
+        private void Lines(List<DrawingPiece> pieces, Func<string, GH_Path> branch)
+        {
+            // Setting Value keeps the copy; the constructor that takes a curve copies it again.
+            var copies = new IGH_GeometricGoo?[pieces.Count];
+            DrawingPresentation.Each(copies.Length, i => copies[i] = pieces[i].Geometry switch
+            {
+                Curve => new GH_Curve { Value = (Curve)pieces[i].CopyGeometry() },
+                Point point when pieces[i].Class is LineClass.Visible or LineClass.Profile => new GH_Point(point.Location),
+                _ => null,
+            });
+            string? source = null; GH_Path path = null!;
+            for (var i = 0; i < copies.Length; i++)
+            {
+                if (copies[i] is not { } copy) continue;
+                if (pieces[i].SourceIdentity != source) path = branch(source = pieces[i].SourceIdentity); // the pieces of one source follow each other
+                if (pieces[i].Class is LineClass.Visible or LineClass.Profile) Visible.Append(copy, path);
+                else (pieces[i].Class switch { LineClass.Beyond => Beyond, LineClass.Hidden => Hidden, LineClass.FarClip => FarClip, LineClass.Ignored => Ignored, _ => Unresolved })
+                    .Append((GH_Curve)copy, path);
+            }
+        }
+    }
+
     private void Emit(IGH_DataAccess da, DrawingBatch batch, TreeSources sources)
     {
-        var visible = new GH_Structure<IGH_GeometricGoo>(); var hidden = new GH_Structure<GH_Curve>();
-        var beyond = new GH_Structure<GH_Curve>(); var farClip = new GH_Structure<GH_Curve>(); var cut = new GH_Structure<GH_Curve>(); var hatch = new GH_Structure<GH_Hatch>();
-        var unresolved = new GH_Structure<GH_Curve>(); var frames = new GH_Structure<GH_Rectangle>(); var info = new GH_Structure<GH_String>();
-        var ignored = new GH_Structure<GH_Curve>(); var keys = new GH_Structure<GH_String>();
+        // Grasshopper owns what it was given: a drawing published again gets new copies.
+        var trees = _trees ?? new(batch, sources); _trees = null;
+        var info = new GH_Structure<GH_String>();
         for (var index = 0; index < batch.Views.Count; index++)
         {
             var view = batch.Views[index];
-            using var publicationPhase = view.Phases.Start("GH publication");
-            var viewPath = new GH_Path(index);
-            var effective = index < _effective.Length ? _effective[index] + "\n" : "";
-            // Grouping is presentation over host-captured values: changing tree never re-runs visibility (UX §1.3).
-            var treeSetting = view.Settings?.Tree ?? OutputTreeMode.Auto;
-            var layout = new OutputTreeLayout(OutputTree.Effective(treeSetting, sources.Kind), sources.Groups);
-            var tree = "Output tree: " + OutputTree.Describe(treeSetting, sources.Kind) + "\n";
-            string Info() => view.Info + "\n" + tree + effective + _timing + "\n" + _sceneInfo + "\n" +
-                (_sceneDropped is { } dropped ? dropped + "\n" : "") + string.Join("\n", _settingsWarnings.Select(w => w.Text));
-            GH_Path Group(IEnumerable<int> group) => new(new[] { index }.Concat(group).ToArray());
-            if (view.Error is not null) { AddRuntimeMessage(GH_RuntimeMessageLevel.Error, view.Error); info.Append(new(Info()), viewPath); continue; }
-            frames.Append(new(view.Frame), viewPath);
-            foreach (var item in view.Items)
-            {
-                var copy = item.CopyGeometry();
-                if (copy is Curve curve)
-                {
-                    var path = Group(layout.Line(item.SourceIdentity));
-                    if (item.Class is LineClass.Visible or LineClass.Profile) visible.Append(new GH_Curve(curve), path);
-                    else if (item.Class == LineClass.Beyond) beyond.Append(new(curve), path);
-                    else if (item.Class == LineClass.Hidden) hidden.Append(new(curve), path);
-                    else if (item.Class == LineClass.FarClip) farClip.Append(new(curve), path);
-                    else if (item.Class == LineClass.Ignored) ignored.Append(new(curve), path);
-                    else unresolved.Append(new(curve), path);
-                }
-                else if (copy is Point point)
-                {
-                    if (item.Class is LineClass.Visible or LineClass.Profile) visible.Append(new GH_Point(point.Location), Group(layout.Line(item.SourceIdentity)));
-                    point.Dispose();
-                }
-                else copy.Dispose();
-            }
-            foreach (var entry in view.Regions)
-            {
-                // {view; group; region}: a merged region takes the lowest group that took part (UX §1.3).
-                var path = Group(layout.Region(entry.Region.SourceIds));
-                foreach (var loop in entry.Region.Loops) cut.Append(new(loop.Curve.DuplicateCurve()), path);
-                if (entry.Region.Hatch is { } fill)
-                {
-                    using var pattern = SectionHatches.CreatePattern(entry.Region.Style.Pattern ?? new M2DPlus.Core.Sections.PatternDefinition("Solid", true, Array.Empty<M2DPlus.Core.Sections.PatternLine>()));
-                    var copy = (Hatch)fill.Duplicate();
-                    copy.SetUserString("M2D.SectionStyle", System.Text.Json.JsonSerializer.Serialize(entry.Region.Style));
-                    hatch.Append(new GH_Hatch(copy, new global::Grasshopper.Rhinoceros.Drafting.ModelHatchPattern(pattern)), path);
-                }
-                else hatch.Append(null!, path);
-            }
-            foreach (var group in layout.Keys) keys.Append(new(group.Key), Group(group.Path));
-            publicationPhase.Pause();
-            info.Append(new(Info()), viewPath);
+            if (view.Error is not null) AddRuntimeMessage(GH_RuntimeMessageLevel.Error, view.Error);
+            info.Append(new(view.Info + "\n" + "Output tree: " + OutputTree.Describe(view.Settings?.Tree ?? OutputTreeMode.Auto, sources.Kind) + "\n" +
+                (index < _effective.Length ? _effective[index] + "\n" : "") + _timing + "\n" + _sceneInfo + "\n" +
+                (_sceneDropped is { } dropped ? dropped + "\n" : "") + string.Join("\n", _settingsWarnings.Select(w => w.Text))), new(index));
             // Severity policy (UX §5.2): a warning means the user has to act; a normal run's findings are remarks.
-            foreach (var notice in ViewNotices.For(view)) AddRuntimeMessage(Level(notice.Level), notice.Text);
+            if (view.Error is null) foreach (var notice in ViewNotices.For(view)) AddRuntimeMessage(Level(notice.Level), notice.Text);
         }
         foreach (var (level, text) in _settingsWarnings) AddRuntimeMessage(level, text);
         if (_sceneDropped is { } droppedNote) AddRuntimeMessage(GH_RuntimeMessageLevel.Remark, droppedNote);
         var good = batch.Views.Count(v => v.Error is null);
         Message = good == batch.Views.Count ? $"{good} drawings · {batch.Views.Sum(v => v.Seconds):F1} s" : $"Partial · {good}/{batch.Views.Count} drawings";
-        da.SetDataTree(0, visible); da.SetDataTree(1, hidden); da.SetDataTree(2, beyond); da.SetDataTree(3, farClip); da.SetDataTree(4, cut); da.SetDataTree(5, hatch); da.SetDataTree(6, unresolved); da.SetDataTree(7, frames); da.SetDataTree(8, info);
-        if (Params.Output.Count > 9) da.SetDataTree(9, ignored);
-        if (Params.Output.Count > 10) da.SetDataTree(10, keys);
+        da.SetDataTree(0, trees.Visible); da.SetDataTree(1, trees.Hidden); da.SetDataTree(2, trees.Beyond); da.SetDataTree(3, trees.FarClip); da.SetDataTree(4, trees.Cut); da.SetDataTree(5, trees.Hatch); da.SetDataTree(6, trees.Unresolved); da.SetDataTree(7, trees.Frames); da.SetDataTree(8, info);
+        if (Params.Output.Count > 9) da.SetDataTree(9, trees.Ignored);
+        if (Params.Output.Count > 10) da.SetDataTree(10, trees.Keys);
     }
 
     internal static GH_RuntimeMessageLevel Level(NoticeLevel level) => level switch
@@ -556,7 +574,7 @@ public sealed partial class DrawingComponent
         _model = null; _status = null; _state = default;
         lock (_completionSync) { _completion?.Batch?.Dispose(); _completion = null; }
         if (!keepParked) DisposeParked();
-        _drawing?.Dispose(); _drawing = null; _drawingSources = null; _drawingRunKey = null; _inputs = null; _started = false; _error = null;
+        _drawing?.Dispose(); _drawing = null; _trees = null; _drawingSources = null; _drawingRunKey = null; _inputs = null; _started = false; _error = null;
         lock (_progressSync) _progress = null;
         Message = "Cancelled";
     }
