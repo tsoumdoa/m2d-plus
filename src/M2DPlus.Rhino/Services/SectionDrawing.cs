@@ -275,7 +275,7 @@ internal static class SectionDrawing
                 foreach(var piece in result.Pieces.Where(p=>p.Class==LineClass.Hidden).ToArray())
                 { result.Pieces.Remove(piece);piece.Dispose(); }
             result._diagnostics.Add($"Compute: {HldProjection.Policy}; fingerprint={WorkerCodec.Fingerprint()}; processors={System.Environment.ProcessorCount}.");
-            result.Pieces.Sort(NativeDrawing.ComparePieces);
+            DrawingPiece.Sort(result.Pieces);
             result.Report = new("Route C physical section + " + route, result.Items.Count(p => p.Class == LineClass.Unresolved),
                 invalid, scene.Unsupported, scene.Conversions, quarantine) { ValidationDomain = route == IntervalPolicy.Name ? "certified material sections; " + IntervalPolicy.Label + " visibility, curved faces approximated, not certified" : result.RasterRan ? "certified material sections; Raster approximate visibility not certified" : "certified material sections; Rhino HLD visibility not certified" };
             result.Seconds = timer.Elapsed.TotalSeconds;

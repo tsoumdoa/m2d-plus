@@ -96,7 +96,7 @@ internal static class PipeProjection
                 if (view.Cut?.Crop is { } crop && !NativeDrawing.Inside(flat, crop, tolerance)) continue;
                 result.Pieces.Add(new(new Point(flat), byId[dot.Source], LineClass.Visible, new Point(dot.Position)));
             }
-            result.Pieces.Sort(NativeDrawing.ComparePieces);
+            DrawingPiece.Sort(result.Pieces);
             result.Report = new("pipes (experimental)", 0, 0, scene.Unsupported, scene.Conversions, false,
                 "Experimental closed-solid surface classifier; known wrong-visible junction intervals; no accuracy certification");
             result._diagnostics.Add("pipes engine: silhouettes always drawn; smooth manifold edges and seams skipped, so tangents and seams have no effect. Known wrong-visible junction intervals remain from the PoC.");

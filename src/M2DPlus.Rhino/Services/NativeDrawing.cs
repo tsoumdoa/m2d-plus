@@ -30,9 +30,11 @@ public sealed record NativeSettings
     internal Action<IReadOnlyList<VisibilityInput>>? ObserveNativeInputs { get; init; }
     internal Action<NativeHldOptions>? ObserveHldOptions { get; init; }
 }
+/// <summary>One line or point of a drawing. It alone owns its geometry, so several threads may each work on a piece of their own.</summary>
 public sealed class DrawingPiece : IDisposable
 {
-    private readonly GeometryBase _geometry;
+    /// <summary>Only to be read. <see cref="CopyGeometry"/> gives a copy to keep or to change.</summary>
+    internal GeometryBase Geometry { get; }
     internal GeometryBase? DepthGeometry { get; }
     internal bool FarCandidate { get; init; }
     internal SourceSection Source { get; }
@@ -51,24 +53,52 @@ public sealed class DrawingPiece : IDisposable
     /// <summary>The class the solve gave this piece, before any later quarantine to Unresolved. Presentation drops
     /// solved-hidden pieces when <c>hidden = off</c>, exactly as the solve used to.</summary>
     internal LineClass SolvedClass { get; }
-    internal string GeometricKey { get; }
+    /// <summary>The bounds and then the content of the geometry. It puts the pieces of one source in order.</summary>
+    internal string GeometricKey
+    {
+        get
+        {
+            var bounds = Geometry.GetBoundingBox(true);
+            return FormattableString.Invariant($"{bounds.Min.X:R},{bounds.Min.Y:R},{bounds.Min.Z:R},{bounds.Max.X:R},{bounds.Max.Y:R},{bounds.Max.Z:R}/") +
+                GeometryFingerprint.Compute(Geometry);
+        }
+    }
     internal DrawingPiece(GeometryBase geometry, PreparedLeaf source, LineClass classification, GeometryBase? depthGeometry = null, LineClass? solvedClass = null)
     {
-        DepthGeometry = depthGeometry; Source = source.Section; SourceItem = source.SourceItem; SolvedClass = solvedClass ?? classification;
-        _geometry = geometry; SourceIdentity = source.Identity; _path = (int[])source.Path.Clone(); Class = classification;
-        var bounds = geometry.GetBoundingBox(true);
-        GeometricKey = FormattableString.Invariant($"{bounds.Min.X:R},{bounds.Min.Y:R},{bounds.Min.Z:R},{bounds.Max.X:R},{bounds.Max.Y:R},{bounds.Max.Z:R}/") +
-            GeometryFingerprint.Compute(geometry);
+        Geometry = geometry; DepthGeometry = depthGeometry; Source = source.Section; SourceItem = source.SourceItem; SolvedClass = solvedClass ?? classification;
+        SourceIdentity = source.Identity; _path = (int[])source.Path.Clone(); Class = classification;
+    }
+    /// <summary>A part of another piece, in a placed drawing.</summary>
+    internal DrawingPiece(DrawingPiece piece, GeometryBase geometry, GeometryBase depthGeometry, LineClass classification, SourceSection source, int sourceItem)
+    {
+        Geometry = geometry; DepthGeometry = depthGeometry; Source = source; SourceItem = sourceItem; SolvedClass = Class = classification;
+        SourceIdentity = piece.SourceIdentity; _path = piece._path; Profile = piece.Profile;
     }
     public GeometryBase CopyGeometry()
     {
-        var copy = _geometry.Duplicate();
+        var copy = Geometry.Duplicate();
         try { copy.EnsurePrivateCopy(); return copy; }
         catch { copy.Dispose(); throw; }
     }
-    internal long EstimatedBytes => checked(2048 + (long)_geometry.MemoryEstimate() + (long)(DepthGeometry?.MemoryEstimate() ?? 0) +
-        _path.LongLength * 4 + SourceIdentity.Length * 2L + GeometricKey.Length * 2L);
-    public void Dispose() { _geometry.Dispose(); DepthGeometry?.Dispose(); }
+    internal long EstimatedBytes => checked(2048 + (long)Geometry.MemoryEstimate() + (long)(DepthGeometry?.MemoryEstimate() ?? 0) +
+        _path.LongLength * 4 + SourceIdentity.Length * 2L);
+    public void Dispose() { Geometry.Dispose(); DepthGeometry?.Dispose(); }
+
+    /// <summary>Puts pieces in the order of their paths, sources and content, whatever order an engine made them in.</summary>
+    internal static void Sort(List<DrawingPiece> pieces)
+    {
+        // The top and the bottom edge of a body have the same bounds in plan: too many pieces need their content compared to do it one by one.
+        var keyed = new (DrawingPiece Piece, string Key)[pieces.Count];
+        DrawingPresentation.Each(keyed.Length, i => keyed[i] = (pieces[i], pieces[i].GeometricKey));
+        Array.Sort(keyed, (a, b) =>
+        {
+            var result = ((ReadOnlySpan<int>)a.Piece._path).SequenceCompareTo(b.Piece._path);
+            if (result == 0) result = StringComparer.Ordinal.Compare(a.Piece.SourceIdentity, b.Piece.SourceIdentity);
+            if (result == 0) result = StringComparer.Ordinal.Compare(a.Key, b.Key);
+            return result == 0 ? a.Piece.Class.CompareTo(b.Piece.Class) : result;
+        });
+        for (var i = 0; i < keyed.Length; i++) pieces[i] = keyed[i].Piece;
+    }
 }
 public sealed class ViewDrawing : IDisposable
 {
@@ -369,7 +399,7 @@ public static class NativeDrawing
         finally
         {
             result._diagnostics.Add($"Compute: {HldProjection.Policy}; fingerprint={WorkerCodec.Fingerprint()}; processors={System.Environment.ProcessorCount}.");
-            result.Pieces.Sort(ComparePieces);
+            DrawingPiece.Sort(result.Pieces);
             var interval = result.IntervalRan;
             result.Report = new(interval ? IntervalPolicy.Name : result.RasterRan ? "raster (experimental)" : "Rhino HLD", result.Items.Count(p => p.Class == LineClass.Unresolved), result.RoutingInvalid,
                 scene.Unsupported, scene.Conversions, quarantine) { ValidationDomain = interval ? IntervalPolicy.Label + " visibility, curved faces approximated; not certified" : result.RasterRan ? "Raster approximate visibility; not certified" : "Rhino HLD; visibility not certified" };
@@ -378,16 +408,6 @@ public static class NativeDrawing
         return result;
     }
 
-    internal static int ComparePieces(DrawingPiece a, DrawingPiece b)
-    {
-        var x = a.Path; var y = b.Path;
-        for (var i = 0; i < Math.Min(x.Length, y.Length); i++) { var c = x[i].CompareTo(y[i]); if (c != 0) return c; }
-        var result = x.Length.CompareTo(y.Length);
-        if (result == 0) result = StringComparer.Ordinal.Compare(a.SourceIdentity, b.SourceIdentity);
-        if (result == 0) result = StringComparer.Ordinal.Compare(a.GeometricKey, b.GeometricKey);
-        if (result == 0) result = a.Class.CompareTo(b.Class);
-        return result;
-    }
     internal static bool Inside(Point3d p, Rectangle3d frame, double tolerance)
     {
         frame.Plane.ClosestParameter(p, out var x, out var y);
