@@ -9,11 +9,14 @@ public static class IntervalPolicy
     public const string Name = Label + " (experimental)";
 
     /// <summary>Keyed only by drawings that use this engine. Change it whenever the same input may draw differently.</summary>
-    public const string Identity = "interval-v5/own-mesher/mesh0.1mm-to-0.8-by-memory-any-aspect/line0.1mesh/own-face=mesh+line-or-half-a-facet-below/free-curve=any-face-2.5mesh/flush-angle=4";
+    public const string Identity = "interval-v5/own-mesher/mesh0.01-to-0.1mm-and-to-0.8-by-memory-any-aspect/line0.1mesh/own-face=mesh+line-or-half-a-facet-below/free-curve=any-face-2.5mesh/flush-angle=4";
 
     /// <summary>How far curved faces may lie from their facets, unless the drawing tolerance asks for less.</summary>
     public const double MeshMillimetres = .1;
-    public static double MeshTolerance(double tolerance, double millimetresPerUnit) => Math.Min(tolerance, MeshMillimetres / millimetresPerUnit);
+    /// <summary>The finest mesh worth making. At 0.001 mm a large scene fits as triangles but not in the steps after, so it was meshed twice for nothing.</summary>
+    public const double FinestMillimetres = .01;
+    public static double MeshTolerance(double tolerance, double millimetresPerUnit) =>
+        Math.Clamp(tolerance, FinestMillimetres / millimetresPerUnit, MeshMillimetres / millimetresPerUnit);
     /// <summary>The coarsest mesh worth drawing with. Beyond it a view goes to HLD.</summary>
     public const double CoarsestMillimetres = .8;
     public static bool IsCoarsest(double mesh, double millimetresPerUnit) => mesh * millimetresPerUnit > CoarsestMillimetres * .999;

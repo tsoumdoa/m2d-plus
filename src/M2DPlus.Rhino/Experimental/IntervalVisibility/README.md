@@ -58,7 +58,7 @@ slightly off the true shape, so a line can end up just behind the facets of the 
 In the prototype this caused almost all wrongly hidden length: of 869 mm in one view of the public
 house, 848 mm were the rims and outlines of round parts, hidden by their own face.
 
-- **Mesh:** within 0.1 mm, or the drawing tolerance if that is smaller. Planar faces need no refinement. A scene too large
+- **Mesh:** within 0.1 mm, or the drawing tolerance if that is smaller, but never finer than 0.01 mm. Planar faces need no refinement. A scene too large
   for that gets a coarser mesh, see [Memory](#memory).
 - **Long facets:** a facet may be as long and thin as its face. Our mesher works that way, and Rhino's does with
   `GridAspectRatio = 0`. Its default of 6 slices a pipe into rings, which took 17 times the triangles on the public house and 14 times
