@@ -136,7 +136,7 @@ working lists count too.
 The engine counts its own tables against the same budget, in 64 bits. Rhino's meshes are released before its triangle table
 is made, so the two are not added up. Between a 0.1 and a 0.2 mm mesh the measured peak grew by about 300 bytes per triangle; 320 are charged. That was with
 the old, much larger meshes. Now Rhino's own memory while it meshes weighs more, and this count does not see it: a first drawing
-of owner-2 Top grows the process by 2.2 GiB, of which the engine counts 0.8. Before it was 4.8 and 3.2 GiB. Nor does it see what our
+of owner-2 Top grows the process by 2.0 GiB, of which the engine counts 0.7. Before it was 4.7 and 3.2 GiB. Nor does it see what our
 own mesher holds while it works, about 15 KB for a plain box: 0.45 GiB for 32,000 of them.
 These are estimates, not hard limits; the worker's Job Object is the hard limit.
 
@@ -171,30 +171,45 @@ is Raster's documented exception (owner, 2026-11-30), used here in the same way.
 - `IntervalVisibilityRhinoTests` and `SurfaceMeshingRhinoTests` (licensed): see the [test instructions](../../../../tests/M2DPlus.Rhino.Tests/README.md).
 - `tools/worker-bench/Run-M2DBench.ps1`: see the [bench instructions](../../../../tools/worker-bench/README.md).
 
-Drawing times on .NET 10, 16 threads, median of three (HLD once), in seconds. M2D+ on 2027-01-01, meshed from
-scratch each time, with the time before long facets in brackets. Raster and HLD on 2026-12-23:
+Drawing times on .NET 10, 16 threads, in seconds. M2D+ on 2027-01-01, in brackets before long facets and our own mesher: the
+first drawing in a fresh process, median of three. Raster (median of three) and HLD (once) on 2026-12-23:
 
 | View | M2D+ in a worker | M2D+ in Rhino's process | Raster | HLD |
 | --- | --- | --- | --- | --- |
-| jh-iso | 0.9 (1.2) | 2.3 (3.3) | 4.4 | 18.8 |
-| jh-top | 1.2 (1.6) | 4.0 (4.8) | 1.5 | 8.6 |
-| jh-plan (section) | 3.4 (3.5) | 3.1 (4.4) | 3.3 | 4.7 |
-| owner-2 Plan A (section) | 17.8 (18.2) | 30.5 (35.8) | 19.3 | 47.9 |
-| owner-2 Top | 6.4 (7.4), one run | 32.1 (42.3) | 10.6 | 82.3 |
+| jh-iso | 1.2 (1.3) | 1.9 (3.2) | 4.4 | 18.8 |
+| jh-top | 1.3 (1.5) | 3.3 (4.4) | 1.5 | 8.6 |
+| jh-plan (section) | 3.2 (3.3) | 3.9 (4.5) | 3.3 | 4.7 |
+| owner-2 Plan A (section) | 17.4 (18.5) | 19.2 (31.5) | 19.3 | 47.9 |
+| owner-2 Top | 4.7 (7.0) | 9.7 (33.8) | 10.6 | 82.3 |
 
-The PC was in use on both days, and single runs differ by up to a third. Compare the two M2D+ figures in a cell, not the dates.
-Drawn again with the geometry kept, owner-2 Top takes 6.2 s in Rhino's process (20.1 before, when only part of its mesh fitted in the store).
+Compare the two M2D+ figures in a cell, not the dates: a run on another day can differ by a third. With the geometry kept:
+the whole drawing again, and the hidden-line work alone after an edit of one body (medians of three):
 
-The drawings of 2027-01-01 against HLD, in metres of line. HLD makes mistakes too, and its own result moves by a metre or two
-from run to run, so this is a difference and not an error:
+| View | Drawn again, worker | Drawn again, Rhino | Edit, worker | Edit, Rhino |
+| --- | --- | --- | --- | --- |
+| jh-iso | 0.7 (0.8) | 1.3 (1.2) | 0.4 (0.5) | 0.7 (0.8) |
+| owner-2 Top | 2.6 (4.8) | 6.3 (16.8) | 2.0 (5.2) | 5.4 (15.0) |
+
+Peak memory of the process in the first drawing, in GiB, of which Rhino and the open model take 0.5 to 0.6:
+
+| View | Worker | Rhino's process |
+| --- | --- | --- |
+| jh-iso | 0.8 (1.2) | 0.8 (1.2) |
+| owner-2 Plan A | 1.5 (3.7) | 1.5 (3.7) |
+| owner-2 Top | 2.6 (5.4) | 2.6 (5.4) |
+
+In Rhino's process the largest part is now Rhino's silhouettes, one body after another: 4.1 of 9.7 s for owner-2 Top. Meshing takes 1.7 s, before 26.3.
+In a section it is the cutting, which all engines share.
+
+The drawings of 2027-01-01 against HLD, in metres of line, in brackets before long facets, the rule for free curves and our own
+mesher. HLD makes mistakes too, and its own result moves by a metre or two from run to run, so this is a difference and not an error:
 
 | View | Mesh | Visible, HLD hides it | Hidden, HLD shows it | Raster: the same two |
 | --- | --- | --- | --- | --- |
-| jh-iso | 0.1 mm | 25.8 (0.94 %) | 31.1 (1.73 %) | 34.6, 27.8 |
-| jh-top | 0.1 mm | 1.8 (0.05 %) | 10.9 (0.73 %) | 4.3, 10.0 |
-| jh-plan | 0.1 mm | 2.7 (0.25 %) | 0.1 (0.02 %) | 2.7, 1.1 |
-| owner-2 Plan A | 0.1 mm | 10.9 (0.84 %) | 24.6 (2.20 %) | 7.7, 46.0 |
-| owner-2 Top | 0.1 mm | 32.9 (0.99 %) | 74.2 (2.61 %) | 19.2, 117.0 |
+| jh-iso | 0.1 mm | 25.9 (25.8), 0.94 % | 31.1 (31.1), 1.73 % | 34.6, 27.8 |
+| jh-top | 0.1 mm | 1.8 (1.8), 0.05 % | 10.9 (10.9), 0.73 % | 4.3, 10.0 |
+| jh-plan | 0.1 mm | 2.7 (2.7), 0.23 % | 0.1 (0.1), 0.02 % | 2.7, 1.1 |
+| owner-2 Plan A | 0.1 mm | 12.5 (6.7), 0.96 % | 24.3 (31.6), 2.17 % | 7.7, 46.0 |
+| owner-2 Top | 0.1 mm | 32.4 (31.1), 0.97 % | 73.4 (77.2), 2.58 % | 19.2, 117.0 |
 
-Most of the time is Rhino's meshing. In Rhino's own process that runs one face after another, which is why it is
-so much slower there.
+The referee without Rhino (true visibility, public house) finds no false and no lost ink in jh-iso and jh-top.
