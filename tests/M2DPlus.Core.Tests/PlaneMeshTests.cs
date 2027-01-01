@@ -212,6 +212,9 @@ public sealed class PlaneMeshTests
         Fails([0, 0, 1, 0, double.NaN, 1], [0, 3]);
         Fails([0, 0, 1, 0, double.PositiveInfinity, 1], [0, 3]);
         Fails([-1.7e308, 0, 1.7e308, 0, 0, 1], [0, 3]);
+        // Far away for their size: no grid can hold them.
+        Fails([0, 1e308, 1, 1e308, 2, 1e308], [0, 3]);
+        Fails([1e300, 0, 1e300, 1, 1e300, 2], [0, 3]);
         Fails([0, 0, 1, 0, 1], [0, 2]);
         Fails([0, 0, 1, 0, 1, 1], [0, 4]);
         Fails([0, 0, 1, 0, 1, 1], [0, 3, 2]);
