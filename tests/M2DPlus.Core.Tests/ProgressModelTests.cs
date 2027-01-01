@@ -146,6 +146,10 @@ public sealed class ProgressModelTests
         Assert.Null(ViewSteps.Of("native ray verification"));
         Assert.Null(ViewSteps.Of("exact curved"));
         Assert.Equal(ViewSteps.Output, ViewSteps.Of("output construction"));
+        Assert.Equal(ViewSteps.Meshing, ViewSteps.Of("M2D+ meshing"));
+        Assert.Equal(ViewSteps.Outlines, ViewSteps.Of("M2D+ edges"));
+        Assert.Equal(ViewSteps.Outlines, ViewSteps.Of("M2D+ silhouettes"));
+        Assert.Equal(ViewSteps.Lines, ViewSteps.Of("M2D+ classification"));
         Assert.Null(ViewSteps.Of("normalisation"));
     }
 
