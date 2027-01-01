@@ -44,7 +44,8 @@ surface at an angle, that would leave a visible stub past the crossing at most c
 the angle: by the depth the line gains over four tolerances of its length. At slopes above about 1:4 nothing is left of it.
 
 - Only the line and the plane of one triangle count. The answer is the same however a flat face is cut into
-  triangles, and whatever else stands in front of the line.
+  triangles, and whatever else stands in front of the line. The exception is the allowance for own faces and free
+  curves, see steep facets below.
 - The price: a line that sinks at a very flat angle stays visible until it is almost the tolerance deep. With a tolerance
   of 0.5 mm that is about 4 mm of line at 1:12, 8 mm at 1:20 and 48 mm at 1:100.
 - Four is measured on the public house. 1 leaves stubs at many corners, 4 to 10 score the same, and from 15 up
@@ -69,7 +70,8 @@ house, 848 mm were the rims and outlines of round parts, hidden by their own fac
   gets the drawing tolerance instead of an edge tolerance, because Rhino computes it to that.
   A full turn of a face, such as the near side of a pipe, still hides lines on its far side.
 - **Steep facets:** near an outline, 0.1 mm sideways can be many millimetres in depth. The allowance therefore
-  applies only as deep as the facet itself goes. A line below the facet's lowest corner is hidden.
+  applies only as deep as the facet itself goes. A line below the facet's lowest corner is hidden. With long facets that
+  corner can be far down: under a face at 100:1, a free curve 0.15 mm from the face shows although it is 15 mm behind it in the view.
 - **Own faces keep the whole flush tolerance**, at any angle, because a facet's angle is not that of the true face.
 - **Free curves:** a curve object, or a line left by clear glass, names no face, but is often drawn on one. Any face may
   be the one, so all of them get the own-face allowance: 2.5 times the finest mesh (0.25 mm) square to the face, or mesh and
@@ -106,6 +108,7 @@ Known limits:
 - Lines that coincide can be drawn twice, as in Raster.
 - A free curve 0.2 to 0.3 mm below a curved surface can come out differently from HLD, either way: HLD is not consistent there.
 - A free curve that passes behind a face at a flat angle shows until it is 0.25 mm deep, so it can leave a short stub at a joint.
+  That is with the usual 0.1 mm mesh. A finer drawing tolerance makes it less, a coarser one or a coarser mesh more.
 
 ## When HLD takes over
 
@@ -128,7 +131,7 @@ working lists count too.
 The engine counts its own tables against the same budget, in 64 bits. Rhino's meshes are released before its triangle table
 is made, so the two are not added up. Between a 0.1 and a 0.2 mm mesh the measured peak grew by about 300 bytes per triangle; 320 are charged. That was with
 the old, much larger meshes. Now Rhino's own memory while it meshes weighs more, and this count does not see it: a first drawing
-of owner-2 Top grows the process by 2.2 GB, of which the engine counts 0.9 GB. Before it was 4.9 and 3.2 GB.
+of owner-2 Top grows the process by 2.2 GiB, of which the engine counts 0.8. Before it was 4.8 and 3.2 GiB.
 These are estimates, not hard limits; the worker's Job Object is the hard limit.
 
 ## Drawing geometry and incremental visibility
@@ -168,7 +171,7 @@ scratch each time, with the time before long facets in brackets. Raster and HLD 
 | View | M2D+ in a worker | M2D+ in Rhino's process | Raster | HLD |
 | --- | --- | --- | --- | --- |
 | jh-iso | 0.9 (1.2) | 2.3 (3.3) | 4.4 | 18.8 |
-| jh-top | 1.3 (1.6) | 4.0 (4.8) | 1.5 | 8.6 |
+| jh-top | 1.2 (1.6) | 4.0 (4.8) | 1.5 | 8.6 |
 | jh-plan (section) | 3.4 (3.5) | 3.1 (4.4) | 3.3 | 4.7 |
 | owner-2 Plan A (section) | 17.8 (18.2) | 30.5 (35.8) | 19.3 | 47.9 |
 | owner-2 Top | 6.4 (7.4), one run | 32.1 (42.3) | 10.6 | 82.3 |

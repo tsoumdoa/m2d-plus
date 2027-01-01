@@ -20,7 +20,8 @@ public static class IntervalPolicy
     /// <summary>Draws with the finest mesh that fits the memory: each time a step refuses, the next mesh is twice as coarse.</summary>
     public static (T Drawing, bool Coarser) WithinMemory<T>(double meshTolerance, double millimetresPerUnit, Func<double, T> draw)
     {
-        for (var mesh = meshTolerance; ; mesh = Math.Max(mesh * 2, MeshMillimetres / millimetresPerUnit))
+        var usual = MeshMillimetres / millimetresPerUnit;
+        for (var mesh = meshTolerance; ; mesh = mesh < usual ? usual : mesh * 2) // so the last one is exactly the coarsest
             try { return (draw(mesh), mesh > meshTolerance); }
             catch (Exception error) when (MemoryRefusal.Is(error) && !IsCoarsest(mesh, millimetresPerUnit)) { }
     }
