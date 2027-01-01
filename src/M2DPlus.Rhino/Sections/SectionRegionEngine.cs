@@ -447,7 +447,7 @@ public static class SectionRegionEngine
         using var crop = request.Crop?.ToNurbsCurve();
         foreach (var curve in curves)
         {
-            var parts = new[] { curve.DuplicateCurve() };
+            Curve[] parts = [];
             if (crop is not null)
             {
                 double[] parameters;
@@ -456,9 +456,10 @@ public static class SectionRegionEngine
                     using var events = Intersection.CurveCurve(curve, crop, request.Tolerance, request.Tolerance);
                     parameters = events.SelectMany(e => e.IsOverlap ? new[] { e.OverlapA.T0, e.OverlapA.T1 } : new[] { e.ParameterA }).ToArray();
                 }
-                foreach (var p in parts) p.Dispose();
-                parts = curve.Split(parameters) ?? new[] { curve.DuplicateCurve() };
+                parts = curve.Split(parameters) ?? [];
             }
+            // Rhino hands back no parts at all where nothing crosses the crop.
+            if (parts.Length == 0) parts = [curve.DuplicateCurve()];
             foreach (var part in parts)
             {
                 if (crop is not null && crop.Contains(part.PointAtNormalizedLength(.5), request.Plane, request.Tolerance) == PointContainment.Outside)

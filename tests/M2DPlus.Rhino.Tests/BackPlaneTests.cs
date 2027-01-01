@@ -31,9 +31,12 @@ public sealed class BackPlaneTests(RhinoHost host)
         check(drawing);
     }
 
-    /// <summary>The lines drawn, where they are in space. Each once: an engine may return an edge that is also an outline twice.</summary>
-    private static string[] Lines(ViewDrawing drawing) => drawing.Items.Select(p =>
-    { var line = Assert.IsAssignableFrom<Curve>(p.DepthGeometry); return Line(p.Class, line.PointAtStart, line.PointAtEnd); }).Distinct().Order().ToArray();
+    /// <summary>The lines drawn, where they are in space. Our own engine may return an edge that is also an outline twice, Rhino's draws each once.</summary>
+    private static string[] Lines(ViewDrawing drawing)
+    {
+        var all = drawing.Items.Select(p => { var line = Assert.IsAssignableFrom<Curve>(p.DepthGeometry); return Line(p.Class, line.PointAtStart, line.PointAtEnd); }).Order().ToArray();
+        return drawing.IntervalRan ? all.Distinct().ToArray() : all;
+    }
     private static string Line(LineClass kind, Point3d a, Point3d b) => kind + " " + string.Join(" to ", new[] { a, b }
         .Select(p => (X: (int)Math.Round(p.X), Y: (int)Math.Round(p.Y), Z: (int)Math.Round(p.Z))).Order().Select(p => $"{p.X},{p.Y},{p.Z}"));
     private static IEnumerable<string> Ring(LineClass kind, params Point3d[] corners) => corners.Select((p, i) => Line(kind, p, corners[(i + 1) % corners.Length]));
@@ -74,6 +77,23 @@ public sealed class BackPlaneTests(RhinoHost host)
         using var shed = Brep.CreateFromBox([new(0, 0, -240), new(1000, 0, -240), new(1000, 600, -240), new(0, 600, -240),
             new(0, 0, -100), new(1000, 0, 200), new(1000, 600, 200), new(0, 600, -100)]);
         Draw(shed, Down, engine, farClip, d => Assert.Equal(Ring(LineClass.Visible, new(0, 0, -100), new(1000, 0, 200), new(1000, 600, 200), new(0, 600, -100)).Order(), Lines(d)));
+    });
+
+    [RhinoTheory]
+    [InlineData("hld", "none")]
+    [InlineData("hld", "noline")]
+    [InlineData("hld", "line")]
+    [InlineData("m2d", "none")]
+    [InlineData("m2d", "noline")]
+    [InlineData("m2d", "line")]
+    public void AnUprightSheetThroughBothPlanesIsOneCutLine(string engine, string farClip) => host.Run(() =>
+    {
+        using var surface = new PlaneSurface(new Plane(Point3d.Origin, Vector3d.XAxis, Vector3d.ZAxis), new Interval(0, 1000), new Interval(-240, 1200)); using var sheet = surface.ToBrep();
+        Draw(sheet, Down, engine, farClip, d =>
+        {
+            Assert.Empty(d.Items); var region = Assert.Single(d.Regions).Region; Assert.Null(region.Hatch);
+            var line = Assert.Single(region.Loops).Curve; Assert.Equal(Line(LineClass.Cut, new(0, 0, 1000), new(1000, 0, 1000)), Line(LineClass.Cut, line.PointAtStart, line.PointAtEnd));
+        });
     });
 
     [RhinoTheory]
