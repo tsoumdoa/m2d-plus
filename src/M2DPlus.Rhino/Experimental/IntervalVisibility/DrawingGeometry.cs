@@ -10,10 +10,12 @@ internal sealed class DrawingGeometry
     internal const long Reservation = 192L << 20; // 152 MiB geometry, 8 MiB counts plus two 16 MiB cell generations
     internal readonly record struct Key(string Source, string Definition, Transform Placement, double Tolerance, double Mesh);
     internal sealed record Face(Point3d[] Points, int[] Indices, int LocalFace);
-    internal sealed record Body(Face[] Faces, int Count, long Bytes, bool Valid, Transform View, BoundingBox Bounds);
+    internal sealed record Body(Face[] Faces, int Count, long Bytes, bool Valid, Transform View, BoundingBox Bounds, bool ByRhino = false);
+    internal static long Size(Key key, IEnumerable<(int Points, int Indices)> faces) =>
+        768L + (key.Definition.Length + key.Source.Length) * 2L + faces.Sum(f => 160L + f.Points * 24L + f.Indices * 4L);
     private readonly Dictionary<Key, Body> _bodies = [];
     // A refused fine mesh can dominate every subsequent edit. Only retain proven
-    // lower bounds, never an extrapolated sample or a transient memory failure.
+    // lower bounds, never a transient memory failure.
     private readonly Dictionary<Key, (long Value, bool Complete)> _minimum = [];
     private long _countBytes;
     internal void RecordCount(Key key, long count, bool complete = true)
@@ -29,28 +31,19 @@ internal sealed class DrawingGeometry
         }
     }
 
-    internal bool Exceeds(IReadOnlyList<VisibilityInput> inputs, double tolerance, double mesh, long budget, int sampleStep = 0)
+    internal bool Exceeds(IReadOnlyList<VisibilityInput> inputs, double tolerance, double mesh, long budget)
     {
-        long count = 0, sample = 0;
-        int sampleCount = sampleStep > 0 ? inputs.Count / sampleStep : 0;
+        long count = 0;
         lock (_bodies)
-            for (int i = 0; i < inputs.Count; i++)
-            {
-                if (Identify(inputs[i], tolerance, mesh) is not { } key) continue;
-                var minimum = _minimum.GetValueOrDefault(key).Value;
-                count += minimum;
-                if (sampleCount > 0 && (i + 1) % sampleStep == 0) sample += minimum;
-            }
-        // Apply the same sample rule as ProjectionBatch, including remainder inputs.
-        // Never persist this extrapolation as the true triangle count.
-        if (sampleCount > 0) count = Math.Max(count, checked(sample * inputs.Count) / sampleCount);
+            foreach (var input in inputs)
+                if (Identify(input, tolerance, mesh) is { } key) count += _minimum.GetValueOrDefault(key).Value;
         return Core.Experimental.RasterVisibility.RasterPolicy.MeshBytes(count) > budget;
     }
 
     // An edit can remove the last count that proved a fine mesh too large. Probe
     // only missing bodies, one at a time, before sacrificing the coarse cache.
     internal bool CanProveRefusal(IReadOnlyList<VisibilityInput> inputs, double tolerance, double mesh,
-        long budget, int step, Func<VisibilityInput, long> census)
+        long budget, Func<VisibilityInput, long> census)
     {
         long total = 0;
         var missing = new List<VisibilityInput>();
@@ -69,7 +62,7 @@ internal sealed class DrawingGeometry
             total += census(input);
             if (Core.Experimental.RasterVisibility.RasterPolicy.MeshBytes(total) > budget) return true;
         }
-        return Exceeds(inputs, tolerance, mesh, budget, step);
+        return Exceeds(inputs, tolerance, mesh, budget);
     }
 
     private long _bytes;

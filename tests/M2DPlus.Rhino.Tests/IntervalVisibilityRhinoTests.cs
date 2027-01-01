@@ -253,7 +253,7 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         Assert.Null(store.Find(key));
     });
 
-    [RhinoFact] public void SampledMeshesKeepSourceOrderAndFaceIdsAcrossRetries() => host.Run(() =>
+    [RhinoFact] public void MeshesKeepSourceOrderAndFaceIdsAcrossRetriesAndThreads() => host.Run(() =>
     {
         var frame = new Rectangle3d(Plane.WorldYZ, 20, 20);
         using var cube = Cube();
@@ -267,19 +267,21 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         }).ToArray();
         try
         {
+            var first = new Dictionary<double, RasterBuffer.Triangle[]>();
             foreach (var parallel in new[] { false, true })
             {
                 var batch = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, inputs, ViewRequest.Parse("Front"),
-                    frame, .1, .01, 4, parallel, long.MaxValue, default);
+                    frame, .1, .01, 4, parallel, long.MaxValue, default, ownMesher: true);
                 try
                 {
                     foreach (var error in new[] { .1, .4 })
                     {
                         batch.Tessellate(error);
                         var direct = batch.Triangles;
-                        batch.Tessellate(error, IntervalPolicy.SampleStep);
+                        batch.Tessellate(error);
                         Assert.NotEmpty(direct);
                         Assert.Equal(direct, batch.Triangles);
+                        if (!first.TryAdd(error, direct)) Assert.Equal(first[error], direct);
                     }
                     batch.AddEdges();
                     Assert.Contains(batch.Candidates, c => c.Input == inputs[15]);
@@ -325,7 +327,7 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         Assert.True(retained.Retired);
     });
 
-    [RhinoFact] public void RetryProbesPartialQuadCountsAndRechecksTheSample() => host.Run(() =>
+    [RhinoFact] public void RetryProbesPartialQuadCounts() => host.Run(() =>
     {
         using var box = Cube();
         var inputs = Enumerable.Range(0, 32).Select(i => new VisibilityInput(box, new PreparedLeaf("b" + i, [], box)
@@ -343,22 +345,21 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
             cache.RecordCount(Key(31), 200);
             return 200;
         }
-        // The last body has 100 quads. The raw total fits, but the sampled count does not.
-        var budget = RasterPolicy.MeshBytes(2000);
-        Assert.False(cache.Exceeds(inputs, .1, .1, budget, 16));
-        Assert.True(cache.CanProveRefusal(inputs, .1, .1, budget, 16, Count));
-        Assert.Equal(1, probes);
+        // The last body has 100 quads. Counted once each the total fits, as 200 triangles it does not.
+        var budget = RasterPolicy.MeshBytes(500);
         Assert.False(cache.Exceeds(inputs, .1, .1, budget));
-        Assert.True(cache.Exceeds(inputs, .1, .1, RasterPolicy.MeshBytes(500)));
+        Assert.True(cache.CanProveRefusal(inputs, .1, .1, budget, Count));
+        Assert.Equal(1, probes);
+        Assert.True(cache.Exceeds(inputs, .1, .1, budget));
     });
 
-    [RhinoFact] public void FullBudgetRetryRecordsTheUnsampledBodiesThatForceACoarserMesh() => host.Run(() =>
+    [RhinoFact] public void FullBudgetRetryRecordsTheBodiesThatForceACoarserMesh() => host.Run(() =>
     {
         using var ball = new Sphere(Point3d.Origin, 3000).ToBrep();
         using var box = Cube();
-        var inputs = Enumerable.Range(1, IntervalPolicy.SampleStep).Select(i =>
+        var inputs = Enumerable.Range(1, 16).Select(i =>
         {
-            var g = (i == IntervalPolicy.SampleStep ? box : ball).DuplicateBrep();
+            var g = (i == 16 ? box : ball).DuplicateBrep();
             g.Translate(7000 * i, 0, 0);
             return new VisibilityInput(g, new PreparedLeaf("u" + i, [], g)
                 { DefinitionKey = GeometryFingerprint.Compute(g), Placement = Transform.Identity });
@@ -393,13 +394,13 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         finally { foreach (var input in inputs) input.Geometry.Dispose(); }
     });
 
-    [RhinoFact] public void FineSampleRefusalKeepsCoarseBodiesForTheNextSolve() => host.Run(() =>
+    [RhinoFact] public void FineRefusalKeepsCoarseBodiesForTheNextSolve() => host.Run(() =>
     {
         using var ball = new Sphere(Point3d.Origin, 5000).ToBrep();
         using var box = Cube();
-        var inputs = Enumerable.Range(1, IntervalPolicy.SampleStep).Select(i =>
+        var inputs = Enumerable.Range(1, 16).Select(i =>
         {
-            var g = (i == IntervalPolicy.SampleStep ? ball : box).DuplicateBrep();
+            var g = (i <= 2 ? ball : box).DuplicateBrep();
             return new VisibilityInput(g, new PreparedLeaf("s" + i, [], g)
                 { DefinitionKey = GeometryFingerprint.Compute(g), Placement = Transform.Identity });
         }).ToArray();
@@ -412,25 +413,13 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
                 frame, .1, .01, 1, 4, true, budget, new(), default, cache);
             using var first = Draw();
             Assert.True(first.Coarser);
-            Assert.True(cache.Exceeds(inputs, .1, .1, budget, IntervalPolicy.SampleStep));
-            Assert.False(cache.Exceeds(inputs, .1, .1, budget));
+            Assert.True(cache.Exceeds(inputs, .1, .1, budget));
             using var second = Draw();
             Assert.Equal(inputs.Length, cache.Hits);
             Assert.Equal(first.MeshTolerance, second.MeshTolerance);
             Assert.Equal(Lines(first.Drawing), Lines(second.Drawing));
         }
         finally { foreach (var input in inputs) input.Geometry.Dispose(); }
-    });
-
-    [RhinoFact] public void ASampleMaySkipAMeshButNeverSendsAViewToHld() => host.Run(() =>
-    {
-        // The sample is every sixteenth input: here both balls and none of the boxes, so it expects sixteen times too much.
-        // Each input is its own copy, as in a prepared scene: Rhino crashes when two threads mesh one and the same Brep.
-        using var ball = new Sphere(Point3d.Origin, 5_000).ToBrep(); using var box = Cube();
-        VisibilityInput[] input = [.. Enumerable.Range(1, 2 * IntervalPolicy.SampleStep).Select(i => { var g = (i % IntervalPolicy.SampleStep == 0 ? ball : box).DuplicateBrep(); return new VisibilityInput(g, new PreparedLeaf("i" + i, [], g)); })];
-        var frame = new Rectangle3d(Plane.WorldXY, new Interval(-5_000, 5_000), new Interval(-5_000, 5_000));
-        using var drawn = IntervalProjection.Solve(input, ViewRequest.Parse("Top"), frame, .1, .01, 1, 8, true, RasterPolicy.MeshBytes(500_000), new(), default);
-        Assert.True(drawn.Coarser); Assert.Equal(.8, drawn.MeshTolerance, 12); Assert.NotEmpty(drawn.Drawing.Items);
     });
 
     /// <summary>A view's key holds the scene's cost and so the full reservation, but not that less memory was free.</summary>

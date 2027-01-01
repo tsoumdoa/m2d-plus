@@ -14,11 +14,11 @@ internal static class ProxyBench
         double scale, long budget, int repeats, string folder)
     {
         var mesh = IntervalPolicy.MeshTolerance(tolerance, scale);
-        Triangle[] Build(Rectangle3d frame, VisibilityInput[] source, int step = 0)
+        Triangle[] Build(Rectangle3d frame, VisibilityInput[] source)
         {
             var batch = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, source, view,
-                frame, tolerance, .01, 1, false, budget, default);
-            try { batch.Tessellate(mesh, step); return batch.Triangles; }
+                frame, tolerance, .01, 1, false, budget, default, ownMesher: true);
+            try { batch.Tessellate(mesh); return batch.Triangles; }
             finally { batch.DisposeMeshes(); }
         }
 
@@ -28,7 +28,6 @@ internal static class ProxyBench
         var bytes = world.LongLength * System.Runtime.CompilerServices.Unsafe.SizeOf<Triangle>();
         if (2 * bytes + RasterPolicy.MeshBytes(world.Length) > budget) throw new InvalidOperationException("Proxy exceeds budget");
         var runs = new List<object>();
-        var sample = inputs.Where((_, i) => (i + 1) % IntervalPolicy.SampleStep == 0).ToArray();
         foreach (var name in new[] { "Top", "Front", "SW" })
         {
             var frame = ViewRequest.Parse(name).Resolve(bounds, tolerance);
@@ -41,25 +40,9 @@ internal static class ProxyBench
             }
             for (var run = 0; run < repeats; run++)
             {
-                Triangle[] direct = [], reused = [];
-                double fresh = 0, prior = 0, once = 0;
-                void Previous()
-                {
-                    clock.Restart();
-                    if (sample.Length > 0) Build(frame, sample);
-                    var before = clock.Elapsed.TotalMilliseconds;
-                    direct = Build(frame, inputs);
-                    prior = clock.Elapsed.TotalMilliseconds;
-                    fresh = prior - before;
-                }
-                void Candidate()
-                {
-                    clock.Restart();
-                    reused = Build(frame, inputs, IntervalPolicy.SampleStep);
-                    once = clock.Elapsed.TotalMilliseconds;
-                }
-                if (run % 2 == 0) { Previous(); Candidate(); } else { Candidate(); Previous(); }
-                if (!direct.AsSpan().SequenceEqual(reused)) throw new InvalidDataException($"Sample changed {name}");
+                clock.Restart();
+                var direct = Build(frame, inputs);
+                var fresh = clock.Elapsed.TotalMilliseconds;
                 clock.Restart();
                 var replay = new Triangle[world.Length];
                 for (var i = 0; i < world.Length; i++)
@@ -69,8 +52,8 @@ internal static class ProxyBench
                 }
                 var cached = clock.Elapsed.TotalMilliseconds;
                 if (!direct.AsSpan().SequenceEqual(replay)) throw new InvalidDataException($"Triangles or face IDs changed in {name}");
-                Console.WriteLine($"{name} prior {prior:F1} ms once {once:F1} ms fresh {fresh:F1} ms replay {cached:F1} ms");
-                runs.Add(new { name, run, prior, once, fresh, cached });
+                Console.WriteLine($"{name} fresh {fresh:F1} ms replay {cached:F1} ms");
+                runs.Add(new { name, run, fresh, cached });
             }
         }
         File.WriteAllText(Path.Combine(folder, "proxy.json"), JsonSerializer.Serialize(new

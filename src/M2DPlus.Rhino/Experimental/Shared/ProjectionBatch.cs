@@ -1,6 +1,8 @@
+using System.Runtime.InteropServices;
 using M2DPlus.Rhino.Experimental.IntervalVisibility;
 using M2DPlus.Core.Experimental;
 using M2DPlus.Core.Experimental.RasterVisibility;
+using M2DPlus.Core.Experimental.SurfaceMeshing;
 using M2DPlus.Core;
 using M2DPlus.Rhino.Services;
 using Rhino.DocObjects;
@@ -32,7 +34,7 @@ internal sealed class ProjectionBatch
     private readonly ViewRequest _view;
     private readonly Rectangle3d _frame;
     private readonly double _tolerance, _angle;
-    private readonly bool _parallelNative;
+    private readonly bool _parallelNative, _ownMesher;
     private readonly long _budget;
     private readonly CancellationToken _token;
     private readonly List<(Mesh Mesh, int Face)>?[] _meshes;
@@ -51,6 +53,9 @@ internal sealed class ProjectionBatch
     internal RasterBuffer.Triangle[] Triangles { get; private set; } = [];
     internal List<Candidate> Candidates { get; } = [];
     internal int InvalidInputs => _invalidInputs;
+    /// <summary>How many Breps there are, and how many of them Rhino's mesher had to do.</summary>
+    internal int Bodies { get; private set; }
+    internal int BodiesMeshedByRhino { get; private set; }
     internal long CandidateBytes => _candidateBytes;
     internal long OutputBytes => _outputBytes;
     /// <summary>What the engine holds besides candidates and output. Charged against the same budget.</summary>
@@ -58,11 +63,12 @@ internal sealed class ProjectionBatch
 
     /// <param name="engine">Names the engine in refusals.</param>
     /// <param name="meshBytes">The engine's memory estimate for a number of triangles.</param>
+    /// <param name="ownMesher">Breps go to <see cref="BodyMesher"/>, and only those it cannot do to Rhino's mesher.</param>
     internal ProjectionBatch(string engine, Func<long, long> meshBytes, IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame,
-        double tolerance, double angle, int threads, bool parallelNative, long budgetBytes, CancellationToken token, DrawingGeometry? store = null, double meshTolerance = 0)
+        double tolerance, double angle, int threads, bool parallelNative, long budgetBytes, CancellationToken token, DrawingGeometry? store = null, double meshTolerance = 0, bool ownMesher = false)
     {
         _engine = engine; _meshBytes = meshBytes; _inputs = inputs; _view = view; _frame = frame; _tolerance = tolerance; _angle = angle;
-        _parallelNative = parallelNative; _budget = budgetBytes; _token = token;
+        _parallelNative = parallelNative; _ownMesher = ownMesher; _budget = budgetBytes; _token = token;
         _meshes = new List<(Mesh, int)>?[inputs.Count];
         Options = new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = token };
         WorldToLocal = Transform.PlaneToPlane(frame.Plane, Plane.WorldXY);
@@ -100,7 +106,7 @@ internal sealed class ProjectionBatch
     { p.Transform(WorldToLocal); return new(p.X, p.Y, p.Z); }
 
     /// <summary>Meshes every input and fills <see cref="Triangles"/>. May be repeated with another tolerance.</summary>
-    internal long Tessellate(double meshTolerance, int sampleStep = 0, DrawingGeometry? store = null, bool censusOnly = false)
+    internal long Tessellate(double meshTolerance, DrawingGeometry? store = null, bool censusOnly = false)
     {
         DisposeMeshes(); _invalidInputs = 0;
         var meshFaces = new int[_inputs.Count][][];
@@ -108,32 +114,53 @@ internal sealed class ProjectionBatch
         var cached = meshTolerance == _cachedTolerance ? _cached : null;
         var valid = new bool[_inputs.Count];
         long meshTriangles = 0;
-        // Census the sample in its final slots. On admission keep both the meshes and
-        // their index arrays. Extraction below still runs exactly once in source order.
-        var sampleCount = sampleStep > 0 ? _inputs.Count / sampleStep : 0;
-        if (sampleCount > 0)
+        void Charge(long count)
         {
-            if (_parallelNative) Parallel.For(0, sampleCount, Options, j => Census((j + 1) * sampleStep - 1));
-            else for (var j = 0; j < sampleCount; j++) Census((j + 1) * sampleStep - 1);
-            if (_meshBytes(checked(meshTriangles * _inputs.Count) / sampleCount) > _budget)
-                throw new MemoryRefusal(_engine + " memory admission: tessellation is expected to exceed projection budget");
+            if (_meshBytes(Interlocked.Add(ref meshTriangles, count)) > _budget)
+                throw new MemoryRefusal(_engine + " memory admission: tessellation exceeds projection budget");
         }
-        NativeFor(i => { if (_meshes[i] is null) Census(i); });
+        // Bodies that need no call to Rhino's mesher: kept from an earlier drawing, or made by our own.
+        var done = cached is null ? new DrawingGeometry.Body?[_inputs.Count] : (DrawingGeometry.Body?[])cached.Clone();
+        foreach (var body in done) if (body is not null) Charge(body.Count);
+        if (_ownMesher) MeshBodies();
+        NativeFor(Census);
+        Bodies = _inputs.Count(i => i.Geometry is Brep);
+        BodiesMeshedByRhino = Enumerable.Range(0, _inputs.Count).Count(i => _inputs[i].Geometry is Brep && done[i] is not { ByRhino: false });
+
+        // Only the reading asks Rhino anything. The meshing is ours and uses every thread in any host.
+        void MeshBodies()
+        {
+            var read = new BodyData?[_inputs.Count];
+            NativeFor(i => { if (done[i] is null && _inputs[i].Geometry is Brep brep) { valid[i] = brep.IsValid; read[i] = BrepReader.Read(brep, meshTolerance, out _); } });
+            var at = Enumerable.Range(0, read.Length).Where(i => read[i] is not null).ToArray();
+            var meshes = BodyMesher.Mesh([.. at.Select(i => read[i]!)], meshTolerance, Options, (_, count) => Charge(count));
+            Parallel.For(0, at.Length, Options, k =>
+            {
+                if (meshes[k].Failure is not null) return;
+                var i = at[k]; var faces = new DrawingGeometry.Face[meshes[k].Faces.Length]; long count = 0;
+                for (var f = 0; f < faces.Length; f++)
+                {
+                    var (points, corners) = meshes[k].Faces[f]; var indices = new int[corners.Length / 3 * 4];
+                    for (int from = 0, to = 0; from < corners.Length; from += 3, to += 4)
+                    { indices[to] = corners[from]; indices[to + 1] = corners[from + 1]; indices[to + 2] = indices[to + 3] = corners[from + 2]; }
+                    faces[f] = new(MemoryMarshal.Cast<double, Point3d>(points).ToArray(), indices, f); count += corners.Length / 3;
+                }
+                var key = store is null ? null : DrawingGeometry.Identify(_inputs[i], _tolerance, meshTolerance);
+                done[i] = new(faces, checked((int)count), key is { } id ? DrawingGeometry.Size(id, faces.Select(f => (f.Points.Length, f.Indices.Length))) : 0,
+                    valid[i], WorldToLocal, _inputBounds?[i] ?? BoundingBox.Empty);
+                if (key is not { } identity) return;
+                store!.RecordCount(identity, count);
+                if (cached is not null) store.Remember(identity, done[i]!);
+            });
+        }
 
         void Census(int i)
         {
             _token.ThrowIfCancellationRequested();
-            valid[i] = cached?[i]?.Valid ?? _inputs[i].Geometry.IsValid;
+            valid[i] = done[i]?.Valid ?? _inputs[i].Geometry.IsValid;
             if (!valid[i]) Interlocked.Increment(ref _invalidInputs);
             var batch = _meshes[i] = [];
-            if (cached?[i] is { } hit)
-            {
-
-                triangleCounts[i] = hit.Count;
-                if (_meshBytes(Interlocked.Add(ref meshTriangles, hit.Count)) > _budget)
-                    throw new MemoryRefusal(_engine + " memory admission: tessellation exceeds projection budget");
-                return;
-            }
+            if (done[i] is { } body) { triangleCounts[i] = body.Count; return; }
             using var parameters = new MeshingParameters
             {
                 Tolerance = meshTolerance,
@@ -195,8 +222,7 @@ internal sealed class ProjectionBatch
             var minimumCount = batch.Sum(p => (long)p.Mesh.Faces.Count);
             var identity = store is null ? null : DrawingGeometry.Identify(_inputs[i], _tolerance, meshTolerance);
             if (identity is { } partialKey) store!.RecordCount(partialKey, minimumCount, complete: false);
-            if (_meshBytes(Interlocked.Add(ref meshTriangles, minimumCount)) > _budget)
-                throw new MemoryRefusal(_engine + " memory admission: tessellation exceeds projection budget");
+            Charge(minimumCount);
             var faces = meshFaces[i] = new int[batch.Count][];
             long count = 0;
             for (var m = 0; m < batch.Count; m++)
@@ -210,8 +236,7 @@ internal sealed class ProjectionBatch
             }
             triangleCounts[i] = checked((int)count);
             if (identity is { } fullKey) store!.RecordCount(fullKey, count);
-            if (_meshBytes(Interlocked.Add(ref meshTriangles, count - minimumCount)) > _budget)
-                throw new MemoryRefusal(_engine + " memory admission: tessellation exceeds projection budget");
+            Charge(count - minimumCount);
         }
         if (censusOnly) return meshTriangles;
         var triangles = new RasterBuffer.Triangle[checked((int)meshTriangles)];
@@ -222,15 +247,13 @@ internal sealed class ProjectionBatch
         NativeFor(i =>
         {
             var triangleIndex = triangleOffsets[i];
-            var hit = cached?[i];
+            var hit = done[i];
             var key = cached is null || hit is not null || _inputs[i].Geometry is not Brep ? null : DrawingGeometry.Identify(_inputs[i], _tolerance, meshTolerance);
             DrawingGeometry.Face[]? faces = null;
             long size = 0;
             if (key is { } k)
             {
-                size = 768L + (k.Definition.Length + k.Source.Length) * 2L;
-                for (var m = 0; m < _meshes[i]!.Count; m++)
-                    size += 160L + _meshes[i]![m].Mesh.Vertices.Count * 24L + meshFaces[i][m].LongLength * 4;
+                size = DrawingGeometry.Size(k, _meshes[i]!.Select((part, m) => (part.Mesh.Vertices.Count, meshFaces[i][m].Length)));
                 // Reserve before cloning. Concurrent extractors share the same remaining allowance.
                 if (Interlocked.Add(ref available, -size) >= 0) faces = new DrawingGeometry.Face[_meshes[i]!.Count];
                 else Interlocked.Add(ref available, size);
@@ -271,7 +294,7 @@ internal sealed class ProjectionBatch
                 }
             }
             if (triangleIndex != triangleOffsets[i + 1]) throw new InvalidOperationException("Tessellation triangle census changed during extraction");
-            if (faces is not null && key is { } identity) store!.Remember(identity, new(faces, triangleCounts[i], size, valid[i], WorldToLocal, _inputBounds![i]));
+            if (faces is not null && key is { } identity) store!.Remember(identity, new(faces, triangleCounts[i], size, valid[i], WorldToLocal, _inputBounds![i], ByRhino: true));
         });
         Triangles = triangles;
         return meshTriangles;

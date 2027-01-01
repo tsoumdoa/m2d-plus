@@ -10,6 +10,12 @@ Current commands (see Program.cs for the complete replay/transport arguments):
   measures Pipes wrong-visible and wrong-hidden against repeated HLD on the
   owner/copy matrix.
   See [fixture definitions, receipts and baseline limits](PipePoc/README.md#regression-gate).
+- `mesh-check <resolver> <label> [tolerance in mm = 0.1] [--ours]` measures our own mesher against the real faces, then Rhino's mesher with the engine's
+  settings as the baseline. It reports reading and meshing time, triangles, why bodies failed, the furthest a triangle lies from
+  its surface and on which face, faces with too little or too much area, and cracks in closed bodies. Rhino answers where a surface is and how large a face is.
+  It asks at most 150 triangles per face, so a single bad one on a large face can be missed. `--ours` leaves out the baseline. Holds the timing mutex.
+- `mesh-export <resolver> <label> <file>` writes the Breps the engine sees for `tools/mesh-lab`, after checking what was read against
+  Rhino. The files hold model geometry: keep them outside git. Both commands use `jh-iso` for the public house and Top for other models.
 - `m2d-bench <resolver> <label> <view> <new-output-folder> [--repeats=3] [--no-hld] [--view-request=<external-json>]` draws one view with
   M2D+ (in a worker's settings and as in-process), Raster and HLD through the product route. It records projection
   time split into meshing, edges, silhouettes and classification, whole-drawing time, peak memory, the difference

@@ -10,7 +10,8 @@ the default, and its output, settings text and keys are unchanged.
 
 1. `ProjectionRoute` receives the same complete, prepared batch as HLD: culled, normalised,
    cut and capped, with clear glass already replaced by its lines.
-2. `ProjectionBatch` meshes it and collects edges, tangent silhouettes and points. Raster uses the same code.
+2. `ProjectionBatch` meshes it and collects edges, tangent silhouettes and points. Raster uses the same code, except for
+   [the mesher](#the-mesher).
 3. `IntervalEngine` (Core) computes where triangles hide each line. A triangle hides a straight
    segment where four linear conditions hold, so each hidden stretch is solved directly. There
    are no pixels and no samples. The work is divided over boxes of the drawing plane, and stops
@@ -23,6 +24,18 @@ The result does not depend on the number of threads: ties are broken on index. W
 a line is decided from those two alone, and boxes only leave out what a kept triangle hides as well.
 One more surface in front therefore never brings a line back. A test checks this on random scenes,
 and another compares the engine with the plain rule, every line against every triangle.
+
+## The mesher
+
+Inside Rhino's process its mesher does one face after another, which took most of the time of a large drawing. So M2D+ asks
+Rhino only for the numbers: `BrepReader` copies every surface, edge and trim into plain records (`BodyData`), and `BodyMesher`
+(Core) turns those into triangles on all threads, in any host. Reading stays serial in Rhino's process and is parallel in our workers.
+
+- Spheres, cylinders and everything else made by turning an arc run by angle, and so do their trims. Their NURBS form does not.
+  `BrepReader` rebuilds those trims in the parameters of the NURBS form, within a tenth of the mesh tolerance.
+- A body that cannot be read or that `BodyMesher` refuses goes to Rhino's mesher, whole. Info says how many did.
+- Raster keeps Rhino's mesher for everything.
+- `mesh-check` in the [bench](../../../../tools/worker-bench/README.md) measures both meshers against the real faces.
 
 ## Flush surfaces
 
@@ -99,14 +112,8 @@ Cut-only and zero-depth views keep their path without projection.
 ## Memory
 
 The reservation, worker sizing and macOS check are Raster's (`RasterPolicy`). The view gets the finest mesh that fits:
-0.1, 0.2, 0.4 or 0.8 mm, with a grey remark when it is not the first. If none fits, HLD draws the view. Rhino refines
-in steps that double a grid, so sizes in between would gain little.
-
-A mesh that is refused half way is wasted time, so every sixteenth input is meshed first.
-Each sampled mesh stays in its original input slot until extraction or refusal, avoiding a second native mesh call.
-If the projected triangle count exceeds the budget, the engine skips that mesh size.
-The guess was within a quarter on the views tried. If it is too high the mesh is coarser
-than it had to be, but the coarsest size is always tried for real, so a guess never sends a view to HLD.
+0.1, 0.2, 0.4 or 0.8 mm, with a grey remark when it is not the first. If none fits, HLD draws the view.
+Triangles are charged as each body is finished, and a mesh that goes over the budget stops there.
 
 A coarser drawing can be reused after an edit when it had the full reservation: that follows from the scene's cost, which
 is in the view's key. With less memory free it is drawn again next time. The number of triangles decides the size, the same
@@ -123,7 +130,7 @@ For uncut views with the full projection reservation, each scene cache or worker
 
 The engine always rebuilds the grid, covers, clipped stroke segments and triangle membership. It compares each occupied cell against the previous completed grid using SHA-256 over its ordered triangle IDs and coordinates, segment indices, clipped ranges, segment coordinates, face IDs, error allowances, origin and tolerances. Only matching cells reuse hidden intervals. The engine recomputes the remaining cells and merges intervals into new pieces from current curves. A different grid or ordering can reduce reuse. The cached intervals never hold Rhino objects or published output.
 
-The 192 MiB allowance includes 152 MiB of geometry, 8 MiB of triangle counts and two 16 MiB grids. Old geometry is trimmed under pressure. Recorded per-body counts can skip a fine attempt when the total or the current sample projection exceeds the full budget. The coarsest mesh never uses sample extrapolation. Every decision uses the current budget. A refusal due to cache pressure retries the same tolerance without the cache before considering coarser meshes. Clearing the scene cache or closing a tracked document retires the store. A view without a full cache reservation releases retained geometry before drawing. A worker restart loses it. There is no disk cache or cross-process sharing.
+The 192 MiB allowance includes 152 MiB of geometry, 8 MiB of triangle counts and two 16 MiB grids. Old geometry is trimmed under pressure. Recorded per-body counts can skip a fine attempt when their total exceeds the full budget. Every decision uses the current budget. A refusal due to cache pressure retries the same tolerance without the cache before considering coarser meshes. Clearing the scene cache or closing a tracked document retires the store. A view without a full cache reservation releases retained geometry before drawing. A worker restart loses it. There is no disk cache or cross-process sharing.
 
 See [the real-model measurements](../../../../docs/research/incremental-drawing.md).
 
@@ -138,14 +145,14 @@ The name shown to users is defined once, in `IntervalPolicy`.
 
 ## Native calls
 
-Meshing, topology and silhouettes run one after another in Rhino's process and in parallel only in
+Reading Breps, Rhino's mesher, topology and silhouettes run one after another in Rhino's process and in parallel only in
 our own workers. Sampling and cutting lines runs in parallel everywhere, on owned curve copies. This
 is Raster's documented exception (owner, 2026-11-30), used here in the same way.
 
 ## Tests and bench
 
 - `IntervalVisibilityTests`, `IntervalRuleTests`, `IntervalSettingTests`, `EngineKeyTextTests` (Core): no Rhino needed.
-- `IntervalVisibilityRhinoTests` (licensed): see the [test instructions](../../../../tests/M2DPlus.Rhino.Tests/README.md).
+- `IntervalVisibilityRhinoTests` and `SurfaceMeshingRhinoTests` (licensed): see the [test instructions](../../../../tests/M2DPlus.Rhino.Tests/README.md).
 - `tools/worker-bench/Run-M2DBench.ps1`: see the [bench instructions](../../../../tools/worker-bench/README.md).
 
 Drawing times on 2026-12-23, .NET 10, 16 threads, median of three (HLD once), in seconds:

@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../tools/measurement/*.cs" Link="Measurement/%(Filename)%(Extension)" />
+    <Compile Include="../../tools/worker-bench/ReadBack.cs" Link="Measurement/ReadBack.cs" />
     <ProjectReference Include="../../src/M2DPlus.Rhino/M2DPlus.Rhino.csproj" />
     <ProjectReference Include="../../src/M2DPlus.Grasshopper/M2DPlus.Grasshopper.csproj" ReferenceOutputAssembly="false" />
     <PackageReference Include="Grasshopper" Version="$(RhinoApiVersion)" ExcludeAssets="runtime" />
