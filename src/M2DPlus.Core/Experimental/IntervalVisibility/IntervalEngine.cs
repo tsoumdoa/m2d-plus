@@ -7,10 +7,10 @@ namespace M2DPlus.Core.Experimental.IntervalVisibility;
 /// <summary>One line to classify, in view space: X right, Y up, larger Z nearer the viewer.</summary>
 /// <param name="Points">xyz of each vertex. One vertex is a point, which gets a single piece.</param>
 /// <param name="FaceA">A face this line lies on, or -1 when that is not known: it may then lie on any of them.</param>
-/// <param name="OwnError">How far the line and its own faces' facets may disagree, square to the facet. Its own faces
+/// <param name="OwnError">How far the line and its own faces' facets may disagree, square to the facet. An edge's own faces
 /// hide it only when they are further in front than this.</param>
 /// <param name="Outline">Its own face turns away from the viewer here, so next to the line that face lies on one side only. It hides the line
-/// where it is in front on both sides too, OwnError away, however near. Not for an outline along a sharp edge, where the face ends.</param>
+/// only where it is in front of both its sides too, OwnError away. Not for an outline along a sharp edge, where the face ends.</param>
 public readonly record struct IntervalLine(double[] Points, int FaceA = -1, int FaceB = -1, double OwnError = 0, bool Outline = false);
 
 /// <summary>From and To are fractions of the line's own 3D length.</summary>

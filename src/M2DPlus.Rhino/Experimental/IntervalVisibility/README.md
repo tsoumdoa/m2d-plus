@@ -72,12 +72,12 @@ house, 848 mm were the rims and outlines of round parts, hidden by their own fac
 - **Steep facets:** near an outline, 0.1 mm sideways can be many millimetres in depth. The allowance therefore
   ends below the facet's lowest corner, the same errors further down: what lies deeper is hidden. With long facets that corner can be
   far down: under a face at 100:1, a free curve 0.15 mm from the face shows although it is 15 mm behind it in the view.
-- **Outlines** have a rule of their own. Their face hides them where it is in front, like any other face, but only if it is in front on
+- **Outlines** have a rule of their own. Their face hides them where it is more than the drawing tolerance in front, and only if it is so on
   both sides of them too, those errors away (0.21 mm at a drawing tolerance of 0.1). Next to an outline its face lies on one side only, but a
   facet there can reach 0.1 mm over the line and end well above it. By the rule for edges a ring (major radius 330, minor 110) tilted by
   1 degree lost 7 % of its outline, and owner-2 Top 1.8 m that HLD draws. On 7,952 random bent sheets that rule lost 2,152 of 26,160 m of
   visible outline, this one 1.9 m. Of 12,963 m that are hidden 2.3 m showed. Either needs another part of the same face that ends, turns or
-  passes within about 0.4 mm of the line.
+  passes within about 0.4 mm of the line, or further with a mesh coarser than 0.1 mm.
   No test of a single facet does the same. Its height, its lowest corner and the distance to its plane were tried, and each let a fold show
   30 mm below a sheet 1 m high and 2 mm out of plumb, or below the same sheet sloping along its length.
   An outline along a sharp edge is judged like that edge, which is drawn as well. Seen exactly from the side, both halves of a pipe's end
