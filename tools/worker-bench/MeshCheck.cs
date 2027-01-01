@@ -28,7 +28,7 @@ internal static class MeshCheck
         });
     }
 
-    /// <summary><c>mesh-check resolver label [tolerance in mm = 0.1] [--ours]</c>: our mesher, then Rhino's with the engine's own settings as the baseline.</summary>
+    /// <summary><c>mesh-check resolver label [tolerance in mm = 0.1] [--ours]</c>: our mesher, then Rhino's as Raster uses it, as the baseline.</summary>
     internal static void Run(string[] args)
     {
         var millimetres = args.Length > 3 && !args[3].StartsWith('-') ? double.Parse(args[3], CultureInfo.InvariantCulture) : IntervalPolicy.MeshMillimetres;
@@ -62,7 +62,7 @@ internal static class MeshCheck
         finally { mutex.ReleaseMutex(); }
     }
 
-    /// <summary>Through the code the engine uses, so these are always its settings. Three points per triangle, per face.</summary>
+    /// <summary>Through the code Raster uses, so these are always its settings. Three points per triangle, per face.</summary>
     private static Point3d[]?[] Rhinos(Brep brep, double tolerance, double drawing)
     {
         var batch = new ProjectionBatch("check", _ => 0, [new(brep, new PreparedLeaf("check", [], brep))], ViewRequest.Parse("Top"), new Rectangle3d(Plane.WorldXY, 1, 1), drawing, .01, 1, false, long.MaxValue, default);

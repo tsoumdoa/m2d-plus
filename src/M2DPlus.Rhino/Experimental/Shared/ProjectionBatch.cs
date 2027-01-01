@@ -63,7 +63,7 @@ internal sealed class ProjectionBatch
 
     /// <param name="engine">Names the engine in refusals.</param>
     /// <param name="meshBytes">The engine's memory estimate for a number of triangles.</param>
-    /// <param name="ownMesher">Breps go to <see cref="BodyMesher"/>, and only those it cannot do to Rhino's mesher.</param>
+    /// <param name="ownMesher">Breps go to <see cref="BodyMesher"/>, and only those it cannot do to Rhino's mesher, with long facets. Without it, all go to Rhino's with its usual facets.</param>
     internal ProjectionBatch(string engine, Func<long, long> meshBytes, IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame,
         double tolerance, double angle, int threads, bool parallelNative, long budgetBytes, CancellationToken token, DrawingGeometry? store = null, double meshTolerance = 0, bool ownMesher = false)
     {
@@ -176,6 +176,9 @@ internal sealed class ProjectionBatch
                 GridAngle = .2,
                 RefineAngle = .2
             };
+            // Facets as long and thin as their face, for an engine that keeps a face from hiding its own outline. The default of 6
+            // slices a pipe into rings, about 15 times the triangles. Large values are no substitute for 0: with 1000 a facet came out 204 mm off its face.
+            if (_ownMesher) parameters.GridAspectRatio = 0;
             switch (_inputs[i].Geometry)
             {
                 case Brep b:
@@ -247,7 +250,13 @@ internal sealed class ProjectionBatch
         for (var i = 0; i < _inputs.Count; i++) triangleOffsets[i + 1] = checked(triangleOffsets[i] + triangleCounts[i]);
         long extractionBytes = 0;
         long available = store?.Available ?? 0;
-        NativeFor(i =>
+        // Plain numbers can be copied on every thread in any host; Rhino's meshes only as it allows.
+        Parallel.For(0, _inputs.Count, Options, i => { if (done[i] is not null) Extract(i); });
+        NativeFor(i => { if (done[i] is null) Extract(i); });
+        Triangles = triangles;
+        return meshTriangles;
+
+        void Extract(int i)
         {
             var triangleIndex = triangleOffsets[i];
             var hit = done[i];
@@ -298,9 +307,7 @@ internal sealed class ProjectionBatch
             }
             if (triangleIndex != triangleOffsets[i + 1]) throw new InvalidOperationException("Tessellation triangle census changed during extraction");
             if (faces is not null && key is { } identity) store!.Remember(identity, new(faces, triangleCounts[i], size, valid[i], WorldToLocal, _inputBounds![i], ByRhino: true));
-        });
-        Triangles = triangles;
-        return meshTriangles;
+        }
     }
 
     private Candidate Own(Curve curve, VisibilityInput input, int[] adjacent, string feature, bool profile = false)

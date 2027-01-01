@@ -199,6 +199,37 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         ProjectionRoute.Solve([], empty, view, new(), scene.Value, default); Assert.True(empty.IntervalRan); Assert.Equal(0, empty.NativeCalls);
     });
 
+    /// <summary>Rhino's default limit on a facet's proportions slices this pipe into hundreds of rings.</summary>
+    [RhinoFact] public void ALongThinPipeGetsFewTrianglesAllWithinTheTolerance() => host.Run(() =>
+    {
+        const double Radius = 10, Mesh = .1; var pipe = new Plane(new Point3d(50, -20, 30), new Vector3d(1, .3, .2));
+        using var body = new Cylinder(new Circle(pipe, Radius), 10_000).ToBrep(true, true);
+        var view = ViewRequest.Parse("Top"); var frame = view.Resolve(body.GetBoundingBox(true), .1);
+        var batch = new ProjectionBatch("test", RasterPolicy.MeshBytes, [new(body, new PreparedLeaf("pipe", [], body))], view, frame, .1, .01, 1, false, long.MaxValue, default, ownMesher: true);
+        try { batch.Tessellate(Mesh); } finally { batch.DisposeMeshes(); }
+        Assert.InRange(batch.Triangles.Length, 50, 500);
+        Assert.True(batch.WorldToLocal.TryGetInverse(out var back)); var wall = 0;
+        foreach (var t in batch.Triangles.Where(t => !body.Faces[t.Face].IsPlanar()))
+        {
+            wall++; Point3d At(RasterBuffer.Vertex v) { var p = new Point3d(v.X, v.Y, v.Z); p.Transform(back); return p; }
+            Point3d a = At(t.A), b = At(t.B), c = At(t.C); var axis = new Line(pipe.Origin, pipe.ZAxis);
+            foreach (var p in new[] { a, b, c, (a + b) / 2, (b + c) / 2, (c + a) / 2, (a + b + c) / 3 })
+                Assert.InRange(axis.DistanceTo(p, false), Radius - Mesh, Radius + 1e-6);
+        }
+        Assert.True(wall > 0);
+    });
+
+    /// <summary>A curve names no face, so a little under one it still counts as drawn on it: 0.25 mm with the finest mesh.</summary>
+    [RhinoTheory]
+    [InlineData(.05, true)] [InlineData(.24, true)] [InlineData(.26, false)] [InlineData(.4, false)]
+    public void ALooseCurveShowsUpToAQuarterMillimetreUnderAFace(double depth, bool shown) => host.Run(() =>
+    {
+        using var doc = Document(.1); using var slab = Cube(); using var line = new LineCurve(new Point3d(1, 5, 10 - depth), new Point3d(9, 5, 10 - depth));
+        using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(slab, [], "slab"), new(line, [], "line")]);
+        using var batch = Solve(scene.Value, View(scene.Value, "Top")); var drawing = batch.Views[0]; Assert.True(drawing.IntervalRan, drawing.Info);
+        Assert.Equal(shown ? 8 : 0, Length(drawing, "line", LineClass.Visible), 3); Assert.Equal(shown ? 0 : 8, Length(drawing, "line", LineClass.Hidden), 3);
+    });
+
     [RhinoFact] public void TooLittleMemoryFirstMakesTheMeshCoarserThenRefuses() => host.Run(() =>
     {
         using var ball = new Sphere(Point3d.Origin, 5_000).ToBrep(); var source = new PreparedLeaf("ball", [], ball);

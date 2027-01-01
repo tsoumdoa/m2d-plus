@@ -132,11 +132,23 @@ public sealed class SurfaceMeshingRhinoTests(RhinoHost host)
             var batch = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, inputs, ViewRequest.Parse("Top"), new Rectangle3d(Plane.WorldXY, 50, 50), .01, .01, 4, parallel, long.MaxValue, default, ownMesher: true);
             try
             {
-                batch.Tessellate(Mesh); Assert.Equal(3, batch.Bodies); Assert.InRange(batch.BodiesMeshedByRhino, 1, 3);
+                batch.Tessellate(Mesh); Assert.Equal(3, batch.Bodies); Assert.Equal(1, batch.BodiesMeshedByRhino);
                 var faces = batch.Triangles.Select(t => t.Face).Distinct().Order(); Assert.Equal(Enumerable.Range(0, 8), faces);
             }
             finally { batch.DisposeMeshes(); }
         }
+    });
+
+    /// <summary>M2D+ and Raster share Rhino's mesher, but not its limit on a facet's proportions: Raster draws pipes worse without it.</summary>
+    [RhinoFact] public void OnlyM2DPlusAsksRhinoForLongFacets() => host.Run(() =>
+    {
+        using var pipe = new Cylinder(new Circle(Plane.WorldXY, 10), 10_000).ToBrep(true, true); using var bad = WithoutEdges(); pipe.Append(bad);
+        int Count(bool own)
+        {
+            var batch = new ProjectionBatch("test", RasterPolicy.MeshBytes, [new(pipe, new PreparedLeaf("pipe", [], pipe))], ViewRequest.Parse("Top"), new Rectangle3d(Plane.WorldXY, 50, 50), .1, .01, 1, false, long.MaxValue, default, ownMesher: own);
+            try { batch.Tessellate(Mesh); Assert.Equal(1, batch.BodiesMeshedByRhino); return batch.Triangles.Length; } finally { batch.DisposeMeshes(); }
+        }
+        Assert.InRange(Count(true), 50, 500); Assert.True(Count(false) > 2000);
     });
 
     [RhinoFact] public void InfoCountsTheBodiesRhinoMeshedAlsoWhenTheyAreReused() => host.Run(() =>
@@ -147,10 +159,10 @@ public sealed class SurfaceMeshingRhinoTests(RhinoHost host)
         var view = ViewRequest.Parse("Top"); var frame = new Rectangle3d(Plane.WorldXY, 60, 60); var store = new DrawingGeometry();
         using var first = IntervalProjection.Solve(inputs, view, frame, .01, .01, 1, 4, false, 1L << 30, new(), default, store);
         using var again = IntervalProjection.Solve(inputs, view, frame, .01, .01, 1, 4, false, 1L << 30, new(), default, store);
-        Assert.Equal(2, store.Hits); Assert.Equal(2, first.Bodies); Assert.InRange(first.BodiesMeshedByRhino, 1, 2); Assert.Equal(first.BodiesMeshedByRhino, again.BodiesMeshedByRhino);
+        Assert.Equal(2, store.Hits); Assert.Equal(2, first.Bodies); Assert.Equal(1, first.BodiesMeshedByRhino); Assert.Equal(1, again.BodiesMeshedByRhino);
         using var output = new ViewDrawing { Frame = frame, Tolerance = .01 };
         IntervalProjectionRoute.Project(inputs, output, view, new(), scene.Value, 1L << 30, default);
-        Assert.Contains($"Rhino's mesher did {first.BodiesMeshedByRhino} of 2 ", output.Info);
+        Assert.Contains("Rhino's mesher did 1 of 2 ", output.Info);
     });
 
     [RhinoFact] public void EveryRouteDrawsTheSameAndRasterNeverUsesOurMesher() => host.Run(() =>

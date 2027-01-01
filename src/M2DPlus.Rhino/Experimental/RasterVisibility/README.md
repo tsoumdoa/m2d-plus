@@ -58,7 +58,12 @@ admission calculation is deliberately retained to keep sample spacing identical
 under the same reservation. Actual memory reports count CSR arrays and triangle
 maximum Z, plus front-ID storage when selected. Peak admission includes the
 temporary depth array in that case. Brep tessellation explicitly requests double-precision mesh vertices; float rounding
-at survey coordinates can otherwise fragment grazing silhouettes. Mesh distance tolerance is
+at survey coordinates can otherwise fragment grazing silhouettes. Raster keeps Rhino's default
+limit on a facet's proportions, unlike M2D+ since 2027-01-01. With long facets it drew the public
+house nearly as well with 20 times fewer triangles, but on owner-2 Plan A and Top it lost
+another 65 and 71 m of line that HLD draws: on Plan A mostly outlines of pipes, hidden by their own pipe, because
+this engine has no rule for own faces. A finer mesh made it worse, and a larger depth allowance
+did not bring it back to par. Mesh distance tolerance is
 `max(effective drawing tolerance, nominal pixel / 32)`; depth allowance is
 `2 * effective drawing tolerance + mesh tolerance`. The tolerance has always been the
 resolved per-view drawing tolerance, including explicit overrides; it is not independently

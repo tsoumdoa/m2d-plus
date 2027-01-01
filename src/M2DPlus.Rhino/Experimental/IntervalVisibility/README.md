@@ -59,6 +59,10 @@ house, 848 mm were the rims and outlines of round parts, hidden by their own fac
 
 - **Mesh:** within 0.1 mm, or the drawing tolerance if that is smaller. Planar faces need no refinement. A scene too large
   for that gets a coarser mesh, see [Memory](#memory).
+- **Long facets:** a facet may be as long and thin as its face. Our mesher works that way, and Rhino's does with
+  `GridAspectRatio = 0`. Its default of 6 slices a pipe into rings, which took 17 times the triangles on the public house and 14 times
+  on owner-2. On strips bent like a hairpin it also cut straight across the bend, up to 152 mm off the face, and a large number
+  is no better than the default: with 1000 it was up to 204 mm. With 0 those faces are within 0.2 mm, and with our mesher within 0.1 mm.
 - **Lines:** within a tenth of the mesh tolerance. The two errors add up, so the lines must be much finer.
 - **Own faces:** a line's own faces hide it only when they are further in front than mesh error,
   line error and the edge's own tolerance together, measured square to the facet. A silhouette
@@ -68,7 +72,8 @@ house, 848 mm were the rims and outlines of round parts, hidden by their own fac
   applies only as deep as the facet itself goes. A line below the facet's lowest corner is hidden.
 - **Own faces keep the whole flush tolerance**, at any angle, because a facet's angle is not that of the true face.
 - **Free curves:** a curve object, or a line left by clear glass, names no face, but is often drawn on one. Any face may
-  be the one, so all of them get the own-face allowance: 0.2 mm square to the face, or mesh and line error if that is more.
+  be the one, so all of them get the own-face allowance: 2.5 times the finest mesh (0.25 mm) square to the face, or mesh and
+  line error if that is more. With 0.22 mm owner-2 Top lost 8 m of line that HLD draws, and with 0.3 mm it gained 10 m that HLD hides.
   In two views of a private model with many such curves on pipes, HLD shows them up to about 0.2 mm below the surface and
   hides them from about 0.3 mm. Measured along the view, as for edges, no single distance separates the two.
 - **Mesh inputs** are exact, so their edges get no allowance.
@@ -100,7 +105,7 @@ Known limits:
 - Sites of hundreds of kilometres: the rounding allowance grows with the drawing, so a steep, narrow wall may hide nothing.
 - Lines that coincide can be drawn twice, as in Raster.
 - A free curve 0.2 to 0.3 mm below a curved surface can come out differently from HLD, either way: HLD is not consistent there.
-- A free curve that passes behind a face at a flat angle shows until it is 0.2 mm deep, so it can leave a short stub at a joint.
+- A free curve that passes behind a face at a flat angle shows until it is 0.25 mm deep, so it can leave a short stub at a joint.
 
 ## When HLD takes over
 
@@ -121,7 +126,9 @@ in every run. Only when a scene is within a few megabytes of the limit can the t
 working lists count too.
 
 The engine counts its own tables against the same budget, in 64 bits. Rhino's meshes are released before its triangle table
-is made, so the two are not added up. Between a 0.1 and a 0.2 mm mesh the measured peak grew by about 300 bytes per triangle; 320 are charged.
+is made, so the two are not added up. Between a 0.1 and a 0.2 mm mesh the measured peak grew by about 300 bytes per triangle; 320 are charged. That was with
+the old, much larger meshes. Now Rhino's own memory while it meshes weighs more, and this count does not see it: a first drawing
+of owner-2 Top grows the process by 2.2 GB, of which the engine counts 0.9 GB. Before it was 4.9 and 3.2 GB.
 These are estimates, not hard limits; the worker's Job Object is the hard limit.
 
 ## Drawing geometry and incremental visibility
@@ -155,28 +162,30 @@ is Raster's documented exception (owner, 2026-11-30), used here in the same way.
 - `IntervalVisibilityRhinoTests` and `SurfaceMeshingRhinoTests` (licensed): see the [test instructions](../../../../tests/M2DPlus.Rhino.Tests/README.md).
 - `tools/worker-bench/Run-M2DBench.ps1`: see the [bench instructions](../../../../tools/worker-bench/README.md).
 
-Drawing times on 2026-12-23, .NET 10, 16 threads, median of three (HLD once), in seconds:
+Drawing times on .NET 10, 16 threads, median of three (HLD once), in seconds. M2D+ on 2027-01-01, meshed from
+scratch each time, with the time before long facets in brackets. Raster and HLD on 2026-12-23:
 
 | View | M2D+ in a worker | M2D+ in Rhino's process | Raster | HLD |
 | --- | --- | --- | --- | --- |
-| jh-iso | 1.6 | 3.4 | 4.4 | 18.8 |
-| jh-top | 1.9 | 5.0 | 1.5 | 8.6 |
-| jh-plan (section) | 3.4 | 4.9 | 3.3 | 4.7 |
-| owner-2 Plan A (section) | 19.5 | 38.9 | 19.3 | 47.9 |
-| owner-2 Top | 8.4 | 45.3 | 10.6 | 82.3 |
+| jh-iso | 0.9 (1.2) | 2.3 (3.3) | 4.4 | 18.8 |
+| jh-top | 1.3 (1.6) | 4.0 (4.8) | 1.5 | 8.6 |
+| jh-plan (section) | 3.4 (3.5) | 3.1 (4.4) | 3.3 | 4.7 |
+| owner-2 Plan A (section) | 17.8 (18.2) | 30.5 (35.8) | 19.3 | 47.9 |
+| owner-2 Top | 6.4 (7.4), one run | 32.1 (42.3) | 10.6 | 82.3 |
 
-The PC was in use, so all engines were 10 to 30 % slower than the day before. Compare within a row.
+The PC was in use on both days, and single runs differ by up to a third. Compare the two M2D+ figures in a cell, not the dates.
+Drawn again with the geometry kept, owner-2 Top takes 6.2 s in Rhino's process (20.1 before, when only part of its mesh fitted in the store).
 
-The same drawings against HLD, in metres of line. HLD makes mistakes too, and its own result moves by a metre or two
+The drawings of 2027-01-01 against HLD, in metres of line. HLD makes mistakes too, and its own result moves by a metre or two
 from run to run, so this is a difference and not an error:
 
 | View | Mesh | Visible, HLD hides it | Hidden, HLD shows it | Raster: the same two |
 | --- | --- | --- | --- | --- |
-| jh-iso | 0.1 mm | 28.0 (1.02 %) | 29.5 (1.65 %) | 36.8, 26.5 |
-| jh-top | 0.1 mm | 2.9 (0.09 %) | 11.5 (0.77 %) | 5.4, 10.6 |
-| jh-plan | 0.1 mm | 2.3 (0.21 %) | 0.1 (0.02 %) | 2.3, 1.1 |
-| owner-2 Plan A | 0.1 mm | 5.8 (0.45 %) | 33.5 (2.99 %) | 7.0, 47.9 |
-| owner-2 Top | 0.2 mm | 30.5 (0.92 %) | 76.8 (2.70 %) | 18.2, 116.7 |
+| jh-iso | 0.1 mm | 25.8 (0.94 %) | 31.1 (1.73 %) | 34.6, 27.8 |
+| jh-top | 0.1 mm | 1.8 (0.05 %) | 10.9 (0.73 %) | 4.3, 10.0 |
+| jh-plan | 0.1 mm | 2.7 (0.25 %) | 0.1 (0.02 %) | 2.7, 1.1 |
+| owner-2 Plan A | 0.1 mm | 10.9 (0.84 %) | 24.6 (2.20 %) | 7.7, 46.0 |
+| owner-2 Top | 0.1 mm | 32.9 (0.99 %) | 74.2 (2.61 %) | 19.2, 117.0 |
 
 Most of the time is Rhino's meshing. In Rhino's own process that runs one face after another, which is why it is
 so much slower there.
