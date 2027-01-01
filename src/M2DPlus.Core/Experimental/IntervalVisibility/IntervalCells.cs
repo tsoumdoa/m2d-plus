@@ -1,5 +1,4 @@
 using System.Runtime.CompilerServices;
-using Triangle = M2DPlus.Core.Experimental.RasterVisibility.RasterBuffer.Triangle;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 
@@ -36,7 +35,6 @@ public sealed partial class IntervalEngine
         Span<double> context = stackalloc double[] { ox, oy, _eps, _tolerance, ids.Length, strokes.Length };
         hash.AppendData(MemoryMarshal.AsBytes(context));
         hash.AppendData(MemoryMarshal.AsBytes(ids));
-        hash.AppendData(MemoryMarshal.AsBytes(strokes));
         Span<byte> buffer = stackalloc byte[4096];
         AppendRecords(hash, buffer, ids, strokes);
         var digest = hash.GetHashAndReset();
@@ -59,19 +57,36 @@ public sealed partial class IntervalEngine
 
     private void AppendRecords(IncrementalHash hash, Span<byte> buffer, ReadOnlySpan<int> ids, ReadOnlySpan<Part> strokes)
     {
+        // Part and Triangle contain alignment padding whose bytes may vary between
+        // identical solves in optimized builds. Only write their actual fields.
         int used = 0;
         foreach (var id in ids)
         {
-            if (used + Unsafe.SizeOf<Triangle>() > buffer.Length) { _token.ThrowIfCancellationRequested(); hash.AppendData(buffer[..used]); used = 0; }
-            MemoryMarshal.Write(buffer[used..], in _source[id]);
-            used += Unsafe.SizeOf<Triangle>();
+            ref readonly var triangle = ref _source[id];
+            Append(hash, buffer, ref used, triangle.A);
+            Append(hash, buffer, ref used, triangle.B);
+            Append(hash, buffer, ref used, triangle.C);
+            Append(hash, buffer, ref used, triangle.Face);
         }
         foreach (ref readonly var p in strokes)
         {
-            if (used + Unsafe.SizeOf<Segment>() > buffer.Length) { _token.ThrowIfCancellationRequested(); hash.AppendData(buffer[..used]); used = 0; }
-            MemoryMarshal.Write(buffer[used..], in _segments[p.Segment]);
-            used += Unsafe.SizeOf<Segment>();
+            Append(hash, buffer, ref used, p.Segment);
+            Append(hash, buffer, ref used, p.T0);
+            Append(hash, buffer, ref used, p.T1);
+            Append(hash, buffer, ref used, in _segments[p.Segment]);
         }
         hash.AppendData(buffer[..used]);
+    }
+
+    private void Append<T>(IncrementalHash hash, Span<byte> buffer, ref int used, in T value) where T : unmanaged
+    {
+        if (used + Unsafe.SizeOf<T>() > buffer.Length)
+        {
+            _token.ThrowIfCancellationRequested();
+            hash.AppendData(buffer[..used]);
+            used = 0;
+        }
+        MemoryMarshal.Write(buffer[used..], in value);
+        used += Unsafe.SizeOf<T>();
     }
 }
