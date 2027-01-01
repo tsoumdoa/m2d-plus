@@ -59,25 +59,16 @@ internal sealed class FaceGridMaker(double tolerance, Effort effort)
         internal readonly List<int> Span = [];
         internal double[] Bend = [], Twist = [], Turned = [], Jump = [];
 
-        /// <summary>Places that must be where sample I is: both sides of each knot, and all of a span that is too short to be used.</summary>
-        internal readonly List<(double At, int Span, int I)> Same = [];
-
         /// <summary>Several places in each knot span, both ends included, so each knot is seen from both sides.</summary>
-        internal void Sample(double[] knots, int degree, int count, double from, double to)
+        internal void Sample(double[] knots, int degree, int count, double from, double to, int parts)
         {
-            At.Clear(); Span.Clear(); Same.Clear();
+            At.Clear(); Span.Clear();
             int first = Spline.Span(knots, degree, count, from, -1), last = Spline.Span(knots, degree, count, to, -1);
             for (var s = first; s <= last; s++)
             {
                 double a = Math.Max(from, knots[s]), b = Math.Min(to, knots[s + 1]);
                 if (!(b > a)) continue;
-                var isShort = b - a <= Spline.Least * (to - from);
-                if (At.Count > 0 && !isShort) Same.Add((a, s, At.Count - 1));
-                for (var k = 0; k <= degree; k++)
-                {
-                    var at = k == degree ? b : a + (b - a) * k / degree;
-                    if (isShort) Same.Add((at, s, Math.Max(At.Count - 1, 0))); else { At.Add(at); Span.Add(s); }
-                }
+                for (var k = 0; k <= parts; k++) { At.Add(k == parts ? b : a + (b - a) * k / parts); Span.Add(s); }
             }
             if (Bend.Length < At.Count) { var n = 2 * At.Count; Bend = new double[n]; Twist = new double[n]; Turned = new double[n]; Jump = new double[n]; }
             else { Array.Clear(Bend); Array.Clear(Twist); Array.Clear(Turned); Array.Clear(Jump); }
@@ -130,12 +121,16 @@ internal sealed class FaceGridMaker(double tolerance, Effort effort)
         if (!(u1 - u0 > 1e-9 * Math.Max(Math.Abs(_surface.U0), Math.Abs(_surface.U1))) || !(v1 - v0 > 1e-9 * Math.Max(Math.Abs(_surface.V0), Math.Abs(_surface.V1))))
             throw new BadGeometry("a face uses too little of its surface");
 
-        _inU.Sample(s.KnotsU, s.DegreeU, s.CountU, u0, u1);
-        _inV.Sample(s.KnotsV, s.DegreeV, s.CountV, v0, v1);
-        if ((long)(_inU.At.Count + _inU.Same.Count) * (_inV.At.Count + _inV.Same.Count) > Most) throw new BadGeometry("a surface has too many parts");
-        foreach (var (at, span, i) in _inU.Same) for (var j = 0; j < _inV.At.Count; j++) Same(at, span, _inV.At[j], _inV.Span[j], _inU.At[i], _inU.Span[i], _inV.At[j], _inV.Span[j]);
-        foreach (var (at, span, j) in _inV.Same) for (var i = 0; i < _inU.At.Count; i++) Same(_inU.At[i], _inU.Span[i], at, span, _inU.At[i], _inU.Span[i], _inV.At[j], _inV.Span[j]);
-        Measure(out var ratio);
+        double ratio;
+        for (var more = 1; ; more *= 2)
+        {
+            _inU.Sample(s.KnotsU, s.DegreeU, s.CountU, u0, u1, more * s.DegreeU);
+            _inV.Sample(s.KnotsV, s.DegreeV, s.CountV, v0, v1, more * s.DegreeV);
+            if ((long)_inU.At.Count * _inV.At.Count > Most) throw new BadGeometry("a surface has too many parts");
+            if (Measure(out ratio)) break;
+            // A steep arch only seems to turn back while the places are too far apart.
+            if (more == 4) throw new BadGeometry("a surface turns back between two knots");
+        }
         // Both directions share the tolerance, in the proportion that needs the fewest pieces.
         double best = double.MaxValue, share = .5;
         foreach (var part in Shares)
@@ -163,18 +158,8 @@ internal sealed class FaceGridMaker(double tolerance, Effort effort)
         return ([.. _cuts], folds);
     }
 
-    /// <summary>Within a knot nothing is looked at, so nothing may happen there.</summary>
-    internal const double Still = .05;
-
-    private void Same(double u, int spanU, double v, int spanV, double u1, int spanU1, double v1, int spanV1)
-    {
-        _surface.At(u, v, 0, spanU, spanV); var p = _surface.P;
-        _surface.At(u1, v1, 0, spanU1, spanV1);
-        if (!((_surface.P - p).Length <= Still * tolerance)) throw new BadGeometry("a surface is torn or folded within a knot");
-    }
-
-    /// <summary>Looks at the surface in every sample of both directions.</summary>
-    private void Measure(out double ratio)
+    /// <summary>Looks at the surface in every sample of both directions. False when it turns back between two of them.</summary>
+    private bool Measure(out double ratio)
     {
         int nu = _inU.At.Count, nv = _inV.At.Count;
         if (_samples.Length < nu * nv) _samples = new (Vec, Vec, Vec, Vec)[2 * nu * nv];
@@ -200,15 +185,18 @@ internal sealed class FaceGridMaker(double tolerance, Effort effort)
                 if (i > 0) Compare(_inU, i, _samples[(i - 1) * nv + j].Du, du, leastU);
                 if (j > 0) Compare(_inV, j, _samples[i * nv + j - 1].Dv, dv, leastV);
                 var n = Vec.Cross(du, dv); var area = n.Length;
-                if (lu <= leastU || lv <= leastV || area <= 1e-6 * lu * lv) continue;
-                _samples[i * nv + j].Normal = n;
                 // No triangle would reach into a part that lies back over the rest. At a knot it is a fold, where triangles are cut.
-                if (i > 0 && _inU.Span[i] == _inU.Span[i - 1] && Vec.Dot(n, _samples[(i - 1) * nv + j].Normal) < 0 || j > 0 && _inV.Span[j] == _inV.Span[j - 1] && Vec.Dot(n, _samples[i * nv + j - 1].Normal) < 0)
-                    throw new BadGeometry("a surface turns back between two knots");
+                Vec besideU = i > 0 && _inU.Span[i] == _inU.Span[i - 1] ? _samples[(i - 1) * nv + j].Normal : default, besideV = j > 0 && _inV.Span[j] == _inV.Span[j - 1] ? _samples[i * nv + j - 1].Normal : default;
+                // A place without a direction, such as a pole or the very turn, passes on the one beside it.
+                var none = lu <= leastU || lv <= leastV || area <= 1e-6 * lu * lv;
+                _samples[i * nv + j].Normal = !none ? n : besideV != default ? besideV : besideU;
+                if (none) continue;
+                if (Vec.Dot(n, besideU) < 0 || Vec.Dot(n, besideV) < 0) return false;
                 // Twist within the surface does no harm, unlike twist out of it.
                 var off = Math.Abs(Vec.Dot(twist, n)) / area;
                 _inU.Twist[i] = Math.Max(_inU.Twist[i], off); _inV.Twist[j] = Math.Max(_inV.Twist[j], off);
             }
+        return true;
     }
 
     private static void Compare(Direction d, int i, Vec a, Vec b, double least)

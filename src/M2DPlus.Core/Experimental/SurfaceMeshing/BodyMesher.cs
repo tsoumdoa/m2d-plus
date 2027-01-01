@@ -121,6 +121,9 @@ public static class BodyMesher
     }
 }
 
+/// <summary>A corner of a face's boundary: in steps of its grid, and in space.</summary>
+internal readonly record struct Corner(double X, double Y, Vec Point);
+
 /// <summary>One body and what is known about it so far.</summary>
 internal sealed class BodyWork
 {
@@ -135,11 +138,14 @@ internal sealed class BodyWork
     internal readonly Vec[] Ends = [];
     /// <summary>The trims of edge e are Uses[FirstUse[e]] up to Uses[FirstUse[e + 1]].</summary>
     internal readonly int[] FirstUse = [];
-    internal readonly (int Face, TrimData Trim)[] Uses = [];
+    internal readonly (int Face, TrimData Trim, int Number)[] Uses = [];
+    /// <summary>The number of each face's first trim, when all trims of the body are counted.</summary>
+    internal readonly int[] FirstTrim = [];
+    /// <summary>What each trim of a curved face adds to its boundary, from its start to its end.</summary>
+    internal readonly Corner[][] Corners = [];
 
     internal readonly FaceGrid[] Grids = [];
-    /// <summary>Cuts of each edge: its parameters and the points there.</summary>
-    internal readonly double[][] Cuts = [];
+    /// <summary>The points along each edge.</summary>
     internal readonly Vec[][] Points = [];
     internal readonly FaceMesh[] Meshes = [];
 
@@ -151,8 +157,8 @@ internal sealed class BodyWork
         try
         {
             int edges = body.Edges.Length, faces = body.Faces.Length;
-            Grids = new FaceGrid[faces]; Meshes = new FaceMesh[faces]; Cuts = new double[edges][]; Points = new Vec[edges][];
-            FirstUse = new int[edges + 1]; Ends = new Vec[2 * edges];
+            Grids = new FaceGrid[faces]; Meshes = new FaceMesh[faces]; Points = new Vec[edges][];
+            FirstUse = new int[edges + 1]; FirstTrim = new int[faces]; Ends = new Vec[2 * edges];
             foreach (var edge in body.Edges) Check(edge.Curve, 3, effort);
             foreach (var face in body.Faces)
             {
@@ -169,10 +175,18 @@ internal sealed class BodyWork
                 }
             }
             for (var e = 0; e < edges; e++) FirstUse[e + 1] += FirstUse[e];
-            Uses = new (int, TrimData)[FirstUse[edges]];
-            var used = new int[edges];
-            for (var f = 0; f < faces; f++) foreach (var loop in body.Faces[f].Loops) foreach (var trim in loop)
-                if (trim.Edge >= 0) Uses[FirstUse[trim.Edge] + used[trim.Edge]++] = (f, trim);
+            Uses = new (int, TrimData, int)[FirstUse[edges]];
+            var used = new int[edges]; var number = 0;
+            for (var f = 0; f < faces; f++)
+            {
+                FirstTrim[f] = number;
+                foreach (var loop in body.Faces[f].Loops) foreach (var trim in loop)
+                {
+                    if (trim.Edge >= 0) Uses[FirstUse[trim.Edge] + used[trim.Edge]++] = (f, trim, number);
+                    number++;
+                }
+            }
+            Corners = new Corner[number][];
             Join(tolerance, effort); effort.End();
         }
         catch (OperationCanceledException) { throw; }

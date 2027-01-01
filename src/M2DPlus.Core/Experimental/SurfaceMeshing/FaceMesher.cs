@@ -15,7 +15,6 @@ internal sealed class FaceMesher(double tolerance, Effort effort)
     private readonly PlaneMesh _plane = new();
     private readonly SurfaceEvaluator _surface = new(effort);
     private readonly CurveEvaluator _trim = new(effort);
-    private readonly TrimFollower _follower = new(tolerance, effort);
     private readonly List<double> _corners = []; // x, y of the loops
     private readonly List<int> _loops = [];
     private readonly List<Vec> _points = [];
@@ -29,14 +28,25 @@ internal sealed class FaceMesher(double tolerance, Effort effort)
         _corners.Clear(); _loops.Clear(); _points.Clear();
         var face = work.Body.Faces[f];
         _surface.Bind(face.Surface);
+        var number = work.FirstTrim[f];
         foreach (var loop in face.Loops)
         {
-            var first = _points.Count;
-            for (var i = 0; i < loop.Length; i++) if (_grid.Flat) AddFlat(work, loop[i]); else AddCurved(work, face.Surface, loop, i);
+            // A pole is where the edge before it ends.
+            var first = _points.Count; var before = Array.FindLast(loop, t => t.Edge >= 0)!;
+            foreach (var trim in loop)
+            {
+                // Every trim adds all its corners but the last, which the next one starts with.
+                if (trim.Edge < 0) { if (!_grid.Flat) AddPole(trim, work.Ends[2 * before.Edge + (before.Reversed ? 0 : 1)]); }
+                else if (_grid.Flat) AddFlat(work, trim);
+                else foreach (var corner in work.Corners[number].AsSpan()[..^1]) Add(corner.X, corner.Y, corner.Point);
+                if (trim.Edge >= 0) before = trim;
+                number++;
+            }
             _loops.Add(first); _loops.Add(_points.Count - first);
         }
         // A boundary that encloses nothing is no failure: it gives no triangles.
         if (!_plane.Build(CollectionsMarshal.AsSpan(_corners), CollectionsMarshal.AsSpan(_loops), effort.Spend)) throw new BadGeometry(_plane.Failure!);
+        if (!(_plane.Cell * LongestStep() <= tolerance)) throw new BadGeometry("a face is too long for its narrow parts");
         for (var i = _points.Count; i < _plane.PointCount; i++) _points.Add(Crossing(i));
         if (!_grid.Flat) { Fill(); Refine(); }
 
@@ -55,68 +65,41 @@ internal sealed class FaceMesher(double tolerance, Effort effort)
 
     private void Add(double x, double y, Vec point) { effort.Spend(4); _corners.Add(x); _corners.Add(y); _points.Add(point); }
 
-    /// <summary>Every trim adds all its points but the last, which the next one starts with. A flat face ends at its edges, also where the
-    /// model has them beside the trims within the plane: the neighbour and the drawn line end there too.</summary>
+    /// <summary>The length in space of a step along the boundary. Only steps in a straight direction are long, and those are along it too.</summary>
+    private double LongestStep()
+    {
+        var longest = 0d;
+        for (var i = 1; i < _points.Count; i++)
+        {
+            double dx = _corners[2 * i] - _corners[2 * i - 2], dy = _corners[2 * i + 1] - _corners[2 * i - 1], square = dx * dx + dy * dy;
+            if (square > .01) longest = Math.Max(longest, Math.Sqrt(Square(_points[i] - _points[i - 1]) / square));
+        }
+        return longest;
+    }
+
+    /// <summary>A flat face ends at its edges, also where the model has them beside the trims within the plane: the neighbour and the drawn
+    /// line end there too. An edge may be off the plane by about as much as it states. (Rhino states what it saw at a few places. That is up to
+    /// half of the most.)</summary>
     private void AddFlat(BodyWork work, TrimData trim)
     {
-        if (trim.Edge < 0) return;
         var points = work.Points[trim.Edge]; var n = points.Length - 1;
         for (var i = 0; i < n; i++)
         {
             var p = points[trim.Reversed ? n - i : i]; var d = p - _grid.Origin;
             double x = Vec.Dot(d, _grid.Right), y = Vec.Dot(d, _grid.Up);
-            var flat = Lift(x, y);
-            Add(x, y, TrimFollower.IsLoose((p - flat).Length, work.Body.Edges[trim.Edge].Tolerance, tolerance) ? flat : p);
-        }
-    }
-
-    private void AddCurved(BodyWork work, SurfaceData face, TrimData[] loop, int index)
-    {
-        var trim = loop[index];
-        _trim.Bind(trim.Curve);
-        _trim.At(_trim.Start, 0);
-        double u = _trim.P.X, v = _trim.P.Y;
-        if (trim.Edge < 0) { AddPole(work, loop, index, X(u), Y(v)); return; }
-        var edge = work.Body.Edges[trim.Edge];
-        var points = work.Points[trim.Edge]; var cuts = work.Cuts[trim.Edge]; var n = cuts.Length - 1;
-        // The first point belongs to the start of the trim, where the loop must close.
-        var start = points[trim.Reversed ? n : 0];
-        At(u, v, 0);
-        var surface = _surface.P; var off = (surface - start).Length;
-        // Some trims begin a little before their edge does.
-        var late = off > .1 * tolerance;
-        var first = _points.Count;
-        Add(X(u), Y(v), start);
-        if (n > 1 || late)
-        {
-            // The follower goes along the edge, the loop along the trim.
-            _follower.Begin(face, trim, edge);
-            if (late && !trim.Reversed) Move();
-            for (var i = 1; i < n; i++) { _follower.Find(cuts[i], points[i]); Add(X(_follower.U), Y(_follower.V), _follower.Loose ? _follower.Surface : points[i]); }
-            if (late && trim.Reversed) Move();
-        }
-        if (TrimFollower.IsLoose(off, edge.Tolerance, tolerance)) _points[first] = surface;
-        if (!trim.Reversed) return;
-        first++;
-        _points.Reverse(first, n - 1); _corners.Reverse(2 * first, 2 * n - 2);
-        for (var i = 2 * first; i < _corners.Count; i += 2) (_corners[i], _corners[i + 1]) = (_corners[i + 1], _corners[i]);
-
-        void Move()
-        {
-            _follower.Find(trim.Reversed ? cuts[n] : cuts[0], start);
-            if (_follower.Off >= off) return;
-            off = _follower.Off; surface = _follower.Surface; _corners[2 * first] = X(_follower.U); _corners[2 * first + 1] = Y(_follower.V);
+            var flat = Lift(x, y); var off = (p - flat).Length;
+            if (!(off <= 2 * work.Body.Edges[trim.Edge].Tolerance + tolerance)) throw new BadGeometry("an edge is not on its flat face");
+            Add(x, y, off > TrimFollower.Loose * tolerance ? flat : p);
         }
     }
 
     /// <summary>A pole is one place in space but a whole side in parameters. It gets a corner at each grid line.</summary>
-    private void AddPole(BodyWork work, TrimData[] loop, int index, double x, double y)
+    private void AddPole(TrimData trim, Vec place)
     {
-        var k = index;
-        do k = (k + loop.Length - 1) % loop.Length; while (loop[k].Edge < 0);
-        var place = work.Ends[2 * loop[k].Edge + (loop[k].Reversed ? 0 : 1)];
-        var c = loop[index].Curve;
+        var c = trim.Curve; _trim.Bind(c);
         for (var i = 0; i < c.Points.Length; i += 3) Check(c.Points[i] / c.Points[i + 2], c.Points[i + 1] / c.Points[i + 2]);
+        _trim.At(_trim.Start, 0);
+        double x = X(_trim.P.X), y = Y(_trim.P.Y);
         _trim.At(_trim.End, 0);
         double x1 = X(_trim.P.X), y1 = Y(_trim.P.Y);
         Add(x, y, place);
@@ -245,7 +228,7 @@ internal sealed class FaceMesher(double tolerance, Effort effort)
             }
             if (!found) continue;
             if (Insert(x, y)) continue;
-            // That was the middle of a boundary side, which stays. A point inside may still help the rest of the triangle.
+            // That was the middle of a boundary side, which stays: the edge and the trim were compared with it already. A point inside may still help the rest of the triangle.
             double midX = (ax + bx + cx) / 3, midY = (ay + by + cy) / 3;
             if ((Distance(midX, midY, (pa + pb + pc) * (1 / 3d), longest) > _allowed || Turned(pa, pb, pc, longest, midX, midY)) && !Insert(midX, midY))
                 throw new BadGeometry("a triangle stays too far from its surface");
@@ -296,12 +279,12 @@ internal sealed class FaceMesher(double tolerance, Effort effort)
             best = Math.Min(best, square);
             Vec du = _surface.Du, dv = _surface.Dv, n = Vec.Cross(du, dv); var area = Square(n);
             double e = Square(du), g = Square(dv);
-            if (area <= 1e-18 * e * g || round == 5) return Math.Sqrt(best);
+            if (area <= 1e-18 * e * g) return Math.Sqrt(best);
             var across = Vec.Dot(d, n); across *= across / area; // squared distance to the tangent plane
             var along = square - across;
             // Parameters this uneven say little about where the closest place is.
             if (round == 0 && along > .16 * longest) return Math.Sqrt(square);
-            if (along <= .01 * across) return Math.Sqrt(across);
+            if (round == 5 || along <= .01 * across) return Math.Sqrt(best);
             double f = Vec.Dot(du, dv), p = Vec.Dot(d, du), q = Vec.Dot(d, dv);
             u += (p * g - q * f) / area; v += (q * e - p * f) / area;
         }

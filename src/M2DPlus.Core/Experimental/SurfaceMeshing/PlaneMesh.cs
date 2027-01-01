@@ -38,6 +38,9 @@ public sealed class PlaneMesh
     private readonly List<(int From, int To, int Parent)> _gaps = [];
     private readonly List<int> _left = [], _right = [], _removed = [], _chain = [], _flood = [];
 
+    /// <summary>Points closer together than this may become one.</summary>
+    public double Cell => _cell;
+
     /// <summary>Why the last <see cref="Build"/> returned false.</summary>
     public string? Failure { get; private set; }
 
