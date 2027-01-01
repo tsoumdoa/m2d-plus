@@ -51,10 +51,12 @@ internal static class Check
             foreach (var (a, b, c) in triangles) { near = Math.Min(near, ToTriangle(p, a, b, c)); if (near < .1 * tolerance) break; }
             missing = Math.Max(missing, near);
         }
-        for (var k = 0; k < Math.Min(60, 3 * triangles.Length); k++)
+        for (var k = 0; k < Math.Min(120, 6 * triangles.Length); k++)
         {
-            var (a, b, c) = triangles[triangles.Length <= 20 ? k % triangles.Length : random.Next(triangles.Length)];
+            var (a, b, c) = triangles[triangles.Length <= 20 ? k / 2 % triangles.Length : random.Next(triangles.Length)];
             double x = random.NextDouble(), y = random.NextDouble(); if (x + y > 1) (x, y) = (1 - x, 1 - y);
+            // Half of them close to a side, where a strip could be too much.
+            if (k % 2 == 1) { x *= Math.Pow(10, -1 - 2 * random.NextDouble()); (a, b, c) = random.Next(3) switch { 0 => (a, b, c), 1 => (b, c, a), _ => (c, a, b) }; }
             extra = Math.Max(extra, s.Outside(a + (b - a) * x + (c - a) * y));
         }
         return (missing, extra);
@@ -173,11 +175,11 @@ internal static class Check
             Array.Resize(ref _seeds, k);
         }
 
-        private static double[] Places(double[] knots, int degree, double from, double to)
+        private static double[] Places(double[] knots, int degree, double from, double to, int times = 1)
         {
             var at = new List<double> { from };
             at.AddRange(knots.Skip(degree - 1).Take(knots.Length - 2 * degree + 2).Where(t => t > from && t < to).Distinct()); at.Add(to);
-            var parts = Math.Max(1, (degree == 1 ? 2 : 6) / (1 + at.Count / 30));
+            var parts = Math.Max(1, times * (degree == 1 ? 2 : 6) / (1 + at.Count / 30));
             var all = new List<double>();
             for (var i = 1; i < at.Count; i++) for (var k = 0; k < parts; k++) all.Add(at[i - 1] + (at[i] - at[i - 1]) * k / parts);
             all.Add(to); return [.. all];
@@ -208,12 +210,12 @@ internal static class Check
             return i;
         }
 
-        private double _lastU = double.NaN, _lastV = double.NaN; private int _spanU, _spanV;
+        private double _lastU = double.NaN, _lastV = double.NaN; private int _spanU, _spanV; private bool _stay;
         private void At(double u, double v, out V3 point, out V3 du, out V3 dv)
         {
             int p = _s.DegreeU, q = _s.DegreeV;
-            if (u != _lastU) _spanU = Span(_s.KnotsU, p, _lastU = u);
-            if (v != _lastV) _spanV = Span(_s.KnotsV, q, _lastV = v);
+            if (u != _lastU && !_stay) _spanU = Span(_s.KnotsU, p, _lastU = u);
+            if (v != _lastV && !_stay) _spanV = Span(_s.KnotsV, q, _lastV = v);
             for (var i = 0; i <= p; i++) Curve(_s.KnotsV, q, _spanV, v, _s.Points.AsSpan(4 * ((_spanU - p + 1 + i) * _s.CountV + _spanV - q + 1)), _row.AsSpan(4 * i), _slope.AsSpan(4 * i));
             Curve(_s.KnotsU, p, _spanU, u, _row, _four, _four1);
             double w = _four[3]; point = new(_four[0] / w, _four[1] / w, _four[2] / w);
@@ -222,10 +224,20 @@ internal static class Check
             dv = new((_four[0] - point.X * _four[3]) / w, (_four[1] - point.Y * _four[3]) / w, (_four[2] - point.Z * _four[3]) / w);
         }
 
+        /// <summary>The distance to the smooth piece of the surface that a place is on. A step across a knot may lead anywhere.</summary>
+        private double NearPiece(V3 p, double u, double v, out (double, double) at)
+        {
+            _spanU = Span(_s.KnotsU, _s.DegreeU, u); _spanV = Span(_s.KnotsV, _s.DegreeV, v); _stay = true;
+            var off = Near(p, u, v, out at);
+            _stay = false; _lastU = _lastV = double.NaN;
+            return off;
+        }
+
         /// <summary>The distance to the surface, walking from one place on it.</summary>
         internal double Near(V3 p, double u, double v, out (double, double) at)
         {
             double a0 = _s.KnotsU[_s.DegreeU - 1], a1 = _s.KnotsU[_s.CountU - 1], b0 = _s.KnotsV[_s.DegreeV - 1], b1 = _s.KnotsV[_s.CountV - 1], best = double.MaxValue;
+            if (_stay) (a0, a1, b0, b1) = (_s.KnotsU[_spanU], _s.KnotsU[_spanU + 1], _s.KnotsV[_spanV], _s.KnotsV[_spanV + 1]);
             at = (u, v);
             for (var round = 0; round < 30; round++)
             {
@@ -262,11 +274,11 @@ internal static class Check
         internal (double, double) Search(V3 p, out double distance)
         {
             distance = double.MaxValue; (double, double) at = default;
-            var starts = _seeds.OrderBy(q => V3.Dot(q.P - p, q.P - p)).Take(12).ToArray(); // both sides of a seam are in the same place
-            for (var i = 0; i < 2 * starts.Length && distance > (i < starts.Length ? .01 : 1) * _tolerance; i++)
+            var starts = _seeds.OrderBy(q => V3.Dot(q.P - p, q.P - p)).Take(64).ToArray(); // both sides of a seam are in the same place, and a whole ring may be nearer than the right one
+            for (var i = 0; i < starts.Length + Math.Min(12, starts.Length) && distance > (i < starts.Length ? .01 : 1) * _tolerance; i++)
             {
                 var seed = starts[i % starts.Length];
-                var found = i < starts.Length ? Near(p, seed.U, seed.V, out var place) : Walk(p, seed.U, seed.V, out place);
+                var found = i < starts.Length ? NearPiece(p, seed.U, seed.V, out var place) : Walk(p, seed.U, seed.V, out place);
                 if (found < distance) { distance = found; at = place; }
             }
             return at;
@@ -294,7 +306,8 @@ internal static class Check
         {
             around = Sides.Sum(s => (s.P1 - s.P).Length);
             double area = 0; var cuts = new List<double>();
-            var knots = _s.KnotsU.Where(k => k > _u0 && k < _u1).Distinct().ToArray();
+            // The length of a steep curve needs several places in every span.
+            var knots = _s.KnotsU.Distinct().Zip(_s.KnotsU.Distinct().Skip(1), (a, b) => Enumerable.Range(0, 8).Select(i => a + (b - a) * i / 8)).SelectMany(k => k).Where(k => k > _u0 && k < _u1).ToArray();
             // In every span, however short it is.
             var spans = _s.KnotsV.Where(k => k > _v0 && k < _v1).Prepend(_v0).Append(_v1).Distinct().ToArray(); var rows = Math.Max(8, 200 / (spans.Length - 1));
             for (var r = 0; r < rows * (spans.Length - 1); r++)
@@ -322,6 +335,7 @@ internal static class Check
             {
                 if (_sides is not null) return _sides;
                 _sides = [];
+                double[] us = Places(_s.KnotsU, _s.DegreeU, _u0, _u1, 8), vs = Places(_s.KnotsV, _s.DegreeV, _v0, _v1, 8);
                 foreach (var loop in _face.Loops)
                 {
                     var chain = new List<(double U, double V, V3 P)>();
@@ -332,12 +346,23 @@ internal static class Check
                         for (var s = p - 1; s < c.Count - 1; s++)
                         {
                             if (!(c.Knots[s + 1] > c.Knots[s])) continue;
-                            var parts = p == 1 ? 8 : c.Count > 40 ? 16 : 64;
+                            const int parts = 64; var (u, v) = On(0);
                             for (var k = 0; k < parts; k++)
                             {
-                                Plain(c.Knots, p, s, c.Knots[s] + (c.Knots[s + 1] - c.Knots[s]) * k / parts, points.AsSpan(4 * (s - p + 1)));
-                                double u = _four[0] / _four[3], v = _four[1] / _four[3];
-                                At(Math.Clamp(u, _u0, _u1), Math.Clamp(v, _v0, _v1), out var place, out _, out _); chain.Add((u, v, place));
+                                // Also between all knots of the surface that it crosses, because many of those may be in a short part.
+                                var (u1, v1) = On((k + 1d) / parts);
+                                foreach (var x in Between(us, u, u1).Concat(Between(vs, v, v1)).Order().Prepend(0).ToArray())
+                                {
+                                    var (a, b) = x == 0 ? (u, v) : On((k + x) / parts);
+                                    At(Math.Clamp(a, _u0, _u1), Math.Clamp(b, _v0, _v1), out var place, out _, out _); chain.Add((a, b, place));
+                                }
+                                (u, v) = (u1, v1);
+                            }
+
+                            (double, double) On(double x)
+                            {
+                                Plain(c.Knots, p, s, c.Knots[s] + (c.Knots[s + 1] - c.Knots[s]) * x, points.AsSpan(4 * (s - p + 1)));
+                                return (_four[0] / _four[3], _four[1] / _four[3]);
                             }
                         }
                     }
@@ -345,6 +370,13 @@ internal static class Check
                 }
                 return _sides;
             }
+        }
+
+        /// <summary>The places strictly between two others, as parts of the way.</summary>
+        private static IEnumerable<double> Between(double[] places, double from, double to)
+        {
+            var i = Array.BinarySearch(places, Math.Min(from, to));
+            for (i = i < 0 ? ~i : i + 1; i < places.Length && places[i] < Math.Max(from, to); i++) yield return (places[i] - from) / (to - from);
         }
 
         private bool IsInside(double u, double v)
@@ -380,9 +412,9 @@ internal static class Check
         {
             bool Good(double off, double u, double v) => off <= 1.02 * _tolerance && IsInside(u, v);
             // Several starts, because a surface may come back near itself.
-            var starts = _seeds.OrderBy(q => V3.Dot(q.P - p, q.P - p)).Take(8).ToArray();
-            foreach (var q in starts) { var off = Near(p, q.U, q.V, out var at); if (Good(off, at.Item1, at.Item2)) return 0; }
-            foreach (var q in starts) { var off = Walk(p, q.U, q.V, out var at); if (Good(off, at.Item1, at.Item2)) return 0; }
+            var starts = _seeds.OrderBy(q => V3.Dot(q.P - p, q.P - p)).Take(64).ToArray();
+            foreach (var q in starts) { var off = NearPiece(p, q.U, q.V, out var at); if (Good(off, at.Item1, at.Item2)) return 0; }
+            foreach (var q in starts.Take(8)) { var off = Walk(p, q.U, q.V, out var at); if (Good(off, at.Item1, at.Item2)) return 0; }
             return ToBoundary(p);
         }
 
