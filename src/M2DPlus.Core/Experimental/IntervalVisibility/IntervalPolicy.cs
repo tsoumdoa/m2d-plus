@@ -9,7 +9,7 @@ public static class IntervalPolicy
     public const string Name = Label + " (experimental)";
 
     /// <summary>Keyed only by drawings that use this engine. Change it whenever the same input may draw differently.</summary>
-    public const string Identity = "interval-v4/mesh0.1mm-to-0.8-by-memory/line0.1mesh/own-face=mesh+line-or-below-facet/free-curve=any-face-2mesh/flush-angle=4";
+    public const string Identity = "interval-v5/mesh0.1mm-to-0.8-by-memory-any-aspect/line0.1mesh/own-face=mesh+line-or-below-facet/free-curve=any-face-2.5mesh/flush-angle=4";
 
     /// <summary>How far curved faces may lie from their facets, unless the drawing tolerance asks for less.</summary>
     public const double MeshMillimetres = .1;
@@ -28,7 +28,7 @@ public static class IntervalPolicy
     }
     /// <summary>How far a sampled line may lie from its true curve. Small beside the mesh error: the two add up.</summary>
     public static double LineTolerance(double meshTolerance) => meshTolerance / 10;
-    /// <summary>How far under a surface a curve that names no face may lie and still count as drawn on it: twice the finest mesh, whichever
-    /// mesh was used, and never less than what the mesh in use can tell. In the owner's models HLD shows such curves up to about 0.2 mm and hides them from 0.3 mm.</summary>
-    public static double FreeCurveError(double finestMesh, double mesh) => Math.Max(finestMesh * 2, mesh + LineTolerance(mesh));
+    /// <summary>How far under a surface a curve that names no face may lie and still count as drawn on it: 2.5 times the finest mesh (0.25 mm),
+    /// whichever mesh was used, and never less than what the mesh in use can tell. In the owner's models HLD shows such curves up to about 0.2 mm and hides them from 0.3 mm.</summary>
+    public static double FreeCurveError(double finestMesh, double mesh) => Math.Max(finestMesh * 2.5, mesh + LineTolerance(mesh));
 }

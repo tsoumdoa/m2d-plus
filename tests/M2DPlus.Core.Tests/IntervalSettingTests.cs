@@ -35,7 +35,8 @@ public sealed class IntervalSettingTests
     [Fact] public void CurvedFacesAreMeshedToATenthOfAMillimetreInAnyUnitAndOnlyCoarserWhenNeeded()
     {
         Assert.Equal(.1, IntervalPolicy.MeshTolerance(.1, 1)); Assert.Equal(.1, IntervalPolicy.MeshTolerance(5, 1));
-        Assert.Equal(.2, IntervalPolicy.FreeCurveError(.1, .1)); Assert.Equal(.22, IntervalPolicy.FreeCurveError(.1, .2), 12);
+        Assert.Equal(.25, IntervalPolicy.FreeCurveError(.1, .1)); Assert.Equal(.25, IntervalPolicy.FreeCurveError(.1, .2));
+        Assert.Equal(.44, IntervalPolicy.FreeCurveError(.1, .4), 12);
         Assert.Equal(.0001, IntervalPolicy.MeshTolerance(.001, 1000), 12); Assert.Equal(.01, IntervalPolicy.MeshTolerance(.01, 1));
     }
 }
