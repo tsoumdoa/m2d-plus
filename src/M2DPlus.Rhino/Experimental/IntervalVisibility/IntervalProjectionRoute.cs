@@ -29,6 +29,8 @@ internal static class IntervalProjectionRoute
         }
         if (result.InvalidInputs > 0)
             output._diagnostics.Add($"{Name} engine: {result.InvalidInputs} prepared geometries fail Rhino validity checks; their tessellations and linework are approximate, not certified.");
+        if (result.BodiesMeshedByRhino > 0)
+            output._diagnostics.Add($"{Name} meshing: Rhino's mesher did {result.BodiesMeshedByRhino} of {result.Bodies} solids and surfaces.");
         output._diagnostics.Add($"{Name} threading: native={(settings.IsWorker && threads > 1 ? "parallel (isolated worker)" : "serial")}; managed={(threads > 1 ? "parallel" : "serial")}; reserved projection bytes={budget}.");
         output._diagnostics.Add(FormattableString.Invariant($"{Name}: triangles={result.Triangles}; candidates={result.Candidates}; silhouettes={result.Silhouettes}; estimated projection bytes={result.EstimatedBytes}; mesh tolerance={result.MeshTolerance:G6} document units."));
     }

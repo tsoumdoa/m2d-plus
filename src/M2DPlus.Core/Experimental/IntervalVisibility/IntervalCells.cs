@@ -32,7 +32,7 @@ public sealed partial class IntervalEngine
         // Hash exactly what Node can read, including absolute indices for tie breaking and
         // face ownership. Covers and fully hidden strokes have already been handled afresh.
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        Span<double> context = stackalloc double[] { ox, oy, _eps, _tolerance, ids.Length, strokes.Length };
+        Span<double> context = stackalloc double[] { ox, oy, _eps, _wide, _tolerance, ids.Length, strokes.Length };
         hash.AppendData(MemoryMarshal.AsBytes(context));
         hash.AppendData(MemoryMarshal.AsBytes(ids));
         Span<byte> buffer = stackalloc byte[4096];

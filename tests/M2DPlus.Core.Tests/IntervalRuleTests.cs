@@ -81,6 +81,39 @@ public sealed class IntervalRuleTests
         Assert.Equal(48, Hidden(facet, new IntervalLine([9.55, 10, 3.9, 9.55, 90, -1.1], 0, -1, .1)) * 80 / Math.Sqrt(80 * 80 + 25), 0);
     }
 
+    [Fact] public void ItsOwnFaceHidesAnOutlineOnlyFromInFrontOfBothSides()
+    {
+        // The face turns away at 9.6. Just above, one of its facets reaches 0.05 past the line and ends 2 above it.
+        Triangle[] Sheet(double x0, double z0, double x1, double z1, int face = 0) => [Tri(face, x0, 0, z0, x1, 0, z1, x0, 100, z0), Tri(face, x1, 0, z1, x1, 100, z1, x0, 100, z0)];
+        IntervalLine line = new([9.6, 10, 0, 9.6, 90, 0], 0, -1, .2, true); Triangle[] near = Sheet(9.55, 2, 10.5, 30);
+        Assert.Equal(80, Hidden(near, line with { Outline = false }), 3);
+        Assert.Equal(0, Hidden(near, line), 3);
+        // Another part of the face, over both sides: hidden. Up to the line only, such as the next turn of a spring: the line between them shows.
+        Assert.Equal(80, Hidden([.. near, .. Sheet(0, 50, 20, 50)], line), 3); Assert.Equal(80, Hidden([.. near, .. Sheet(0, 50, 9.56, 50)], line), 3);
+        Assert.Equal(0, Hidden([.. Sheet(9.61, 2, 10.5, 30), .. Sheet(0, 5, 9.59, 5)], line), 3);
+        // Where it ends nearer to the line than their errors, the line shows beside that end.
+        Assert.Equal(0, Hidden([.. near, .. Sheet(0, 50, 9.35, 50)], line), 3); Assert.Equal(0, Hidden(Sheet(9.55, 50, 20, 50), line), 3); Assert.Equal(80, Hidden(Sheet(9.55, 50, 20, 50, 1), line), 3);
+        // A sheet 1 m high and 2 mm out of plumb, folded back at its foot. An outline behind it, 30 below its foot, is hidden however tall the sheet is.
+        Triangle[] tall = [.. Sheet(0, 0, 2, 1000), .. Sheet(-5, -15, 0, 0)];
+        foreach (var turned in new double[][] { [.12, 90, -30, .12, 10, -30], [.12, 10, -30, .12, 90, -30] }) Assert.Equal(80, Hidden(tall, new IntervalLine(turned, 0, -1, .21, true)), 3);
+        // So is one that lies on a slope, where each facet of the tall sheet reaches from far below the line to far above it.
+        static Triangle Up(Triangle t) { static Vertex Rise(Vertex v) => v with { Z = v.Z + v.Y }; return t with { A = Rise(t.A), B = Rise(t.B), C = Rise(t.C) }; }
+        Assert.Equal(80, Hidden([.. tall.Select(Up)], new IntervalLine([.12, 10, -20, .12, 90, 60], 0, -1, .21, true)) / Math.Sqrt(2), 3);
+        // A cover that hides what one side needs must not take it away: face 1 is in front of that part of the face everywhere, but not enough in front of the line.
+        Triangle[] both = [.. Sheet(0, 50, 9.9, 50), .. Sheet(10, .2, 30, 24.2)]; IntervalLine edge = new([9.5, 10, 0, 9.5, 90, 0], 0, -1, 1, true);
+        Assert.Equal(80, Hidden(both, edge), 3); Assert.Equal(80, Hidden([.. both, Tri(1, -90, -300, -119.1, 310, -300, 360.9, -90, 400, -119.1)], edge), 3);
+        // Half the line has the other part above it.
+        Assert.Equal(40, Hidden([.. near, Tri(0, 0, 50, 50, 20, 50, 50, 0, 150, 50), Tri(0, 20, 50, 50, 20, 150, 50, 0, 150, 50)], line), 3);
+    }
+
+    [Fact] public void AWallThatHardlyLeansHidesWhatIsBelowIt()
+    {
+        // 3 m high and 0.6 mm out of plumb, so a line half a metre below it is still within 0.25 mm of its plane.
+        Triangle[] wall = [Tri(0, 0, 0, 0, .6, 0, 3000, .6, 2000, 3000), Tri(0, 0, 0, 0, .6, 2000, 3000, 0, 2000, 0)];
+        Assert.Equal(1800, Hidden(wall, new IntervalLine([.12, 100, -500, .12, 1900, -500], OwnError: .25)), 3); // a free curve
+        Assert.Equal(1800, Hidden(wall, new IntervalLine([.06, 100, -200, .06, 1900, -200], 0, -1, .11)), 3);   // the other edge of a face folded under it
+    }
+
     [Fact] public void ASteepFaceHidesALineWellBehindItInALargeSite()
     {
         Triangle[] wall = [Tri(0, 0, 0, 0, 2, 0, 4000, 0, 1000, 0), Tri(0, 2, 0, 4000, 2, 1000, 4000, 0, 1000, 0)];
@@ -213,28 +246,36 @@ public sealed class IntervalRuleTests
         foreach (var (a, b) in near.Pieces.Zip(far.Pieces)) Assert.True(a.Line == b.Line && a.Visible == b.Visible && Math.Abs(a.From - b.From) < 1e-3 && Math.Abs(a.To - b.To) < 1e-3, $"{a} {b}");
     }
 
-    /// <summary>Lines and faces that often lie about the tolerance apart, some steep, some a line's own, with lines enough to split boxes.</summary>
-    private static (Triangle[] Triangles, IntervalLine[] Lines) Tangle(int seed, int faces)
+    /// <summary>Lines and faces that often lie about the tolerance apart, some steep, some a line's own, with lines enough to split boxes.
+    /// With outlines every line is one, often on the same face as half of the triangles.</summary>
+    private static (Triangle[] Triangles, IntervalLine[] Lines) Tangle(int seed, int faces, bool outlines = false)
     {
         var random = new Random(seed); double F(double lo, double hi) => lo + random.NextDouble() * (hi - lo);
         var triangles = Enumerable.Range(0, faces).Select(_ =>
         {
             double x = F(-20, 100), y = F(-20, 100), size = random.Next(faces / 20) == 0 ? 300 : F(2, 60) * Math.Sqrt(60d / faces), z = F(-.5, 2), steep = random.Next(8) == 0 ? F(5, 6000) : random.Next(3) == 0 ? 1 : .01, a = F(-1, 1) * steep, b = F(-1, 1) * steep;
             double[] p = [.. Enumerable.Range(0, 3).SelectMany(_ => { double u = x + F(-1, 1) * size, v = y + F(-1, 1) * size; return new[] { u, v, z + a * (u - x) + b * (v - y) }; })];
-            return Tri(random.Next(10), p);
+            return Tri(random.Next(outlines ? 2 : 10), p);
         }).ToArray();
         var lines = Enumerable.Range(0, 60).Select(_ =>
         {
             double x = F(0, 100), y = F(0, 100), size = random.Next(2) == 0 ? 8 : 100;
-            return new IntervalLine([x, y, F(-.5, 1), x + F(-1, 1) * size, y + F(-1, 1) * size, F(-.5, 1)], random.Next(12) - 1, random.Next(12) - 1, random.Next(2) * .1);
+            double[] p = [x, y, F(-.5, 1), x + F(-1, 1) * size, y + F(-1, 1) * size, F(-.5, 1)]; if (outlines && random.Next(2) == 0) p[3] = x; // its sides lie outside its box
+            return outlines ? new IntervalLine(p, random.Next(3) - 1, -1, F(.1, 2), true) : new IntervalLine(p, random.Next(12) - 1, random.Next(12) - 1, random.Next(2) * .1, random.Next(2) == 0);
         }).ToArray();
         return (triangles, lines);
     }
     /// <summary>The rule itself, for every line against every triangle: no boxes, no order, nothing left out.</summary>
     private static List<(double A, double B)> Plain(Triangle[] triangles, IntervalLine line)
     {
-        var p = line.Points; double length = Length(line); List<(double A, double B)> found = [];
-        foreach (var t in triangles)
+        double length = Length(line), step = line.OwnError / Math.Sqrt(Math.Pow(line.Points[3] - line.Points[0], 2) + Math.Pow(line.Points[4] - line.Points[1], 2));
+        var outline = line.Outline && line.OwnError > 0; List<(double A, double B)> found = [], over = [], left = [], right = [];
+        Each(line.Points, 0); if (outline) { Each(Beside(step), 1); Each(Beside(-step), 2); }
+        // Its own face hides an outline only where it is in front of the line and of both its sides.
+        found.AddRange(from a in over from b in left from c in right let lo = Math.Max(a.A, Math.Max(b.A, c.A)) let hi = Math.Min(a.B, Math.Min(b.B, c.B)) where lo < hi select (lo, hi));
+        return [.. Union(found).Where(s => (s.B - s.A) * length > .005)];
+        double[] Beside(double by) { var q = line.Points; double x = -(q[4] - q[1]) * by, y = (q[3] - q[0]) * by; return [q[0] + x, q[1] + y, q[2], q[3] + x, q[4] + y, q[5]]; }
+        void Each(double[] p, int place) { foreach (var t in triangles)
         {
             double[] xs = [t.A.X, t.B.X, t.C.X], ys = [t.A.Y, t.B.Y, t.C.Y], zs = [t.A.Z, t.B.Z, t.C.Z];
             double area = (xs[1] - xs[0]) * (ys[2] - ys[0]) - (ys[1] - ys[0]) * (xs[2] - xs[0]);
@@ -252,47 +293,52 @@ public sealed class IntervalRuleTests
             double least = Math.Max(Tolerance * 1e-3, Tolerance * 2e-4 * slope), sink = Math.Abs(gap1 - gap0) / length; var own = line.OwnError > 0 && (line.FaceA < 0 || t.Face == line.FaceA || t.Face == line.FaceB);
             var needed = Math.Max(least, own ? Tolerance : Tolerance - 4 * Tolerance * sink);
             if (!Where(gap0 - needed, gap1 - needed, ref lo, ref hi)) continue;
-            if (!own) { found.Add((lo, hi)); continue; }
-            // Own facet: only where the line is further from its plane than its error, or that much below its lowest corner.
-            double a = lo, b = hi, under = Math.Min(zs[0], Math.Min(zs[1], zs[2])) - line.OwnError;
+            if (place > 0) { if (own) (place == 1 ? left : right).Add((lo, hi)); continue; }
+            if (!own || outline) { (own ? over : found).Add((lo, hi)); continue; }
+            // An edge's own facet: only where the edge is further from its plane than its error, or that much below its lowest corner.
+            double a = lo, b = hi, under = zs.Min() - line.OwnError;
             if (Where(gap0 / slope - line.OwnError, gap1 / slope - line.OwnError, ref a, ref b)) found.Add((a, b));
             if (Where(under - p[2], under - p[5], ref lo, ref hi)) found.Add((lo, hi));
-        }
+        } }
         List<(double A, double B)> Union(IEnumerable<(double A, double B)> parts)
         {
             List<(double A, double B)> all = [];
             foreach (var (a, b) in parts.Order()) if (all.Count == 0 || a > all[^1].B + .005 / length) all.Add((a, b)); else all[^1] = (all[^1].A, Math.Max(all[^1].B, b));
             return all;
         }
-        return [.. Union(found).Where(s => (s.B - s.A) * length > .005)];
     }
     /// <summary>Length hidden in the first and not in the second.</summary>
     private static double Beyond(IEnumerable<(double A, double B)> first, IEnumerable<(double A, double B)> second)
     { var other = second.ToArray(); return first.Sum(f => f.B - f.A - other.Sum(s => Math.Max(0, Math.Min(f.B, s.B) - Math.Max(f.A, s.A)))); }
 
-    [Theory] [InlineData(1, 60, 60)] [InlineData(1000, 3000, 4)]
-    public void LeavingWorkOutNeverChangesTheAnswer(int seed, int faces, int scenes)
+    [Theory] [InlineData(1, 60, 60)] [InlineData(1000, 3000, 4)] [InlineData(2000, 60, 60, true)] [InlineData(3000, 600, 12, true)]
+    public void LeavingWorkOutNeverChangesTheAnswer(int seed, int faces, int scenes, bool outlines = false)
     {
         double hidden = 0; int split = 0;
         for (var s = 0; s < scenes; s++)
         {
-            var (triangles, lines) = Tangle(seed + s, faces); var result = IntervalEngine.Solve(triangles, lines, Tolerance, 4); var by = result.Pieces.Where(p => !p.Visible).ToLookup(p => p.Line, p => (p.From, p.To));
+            var (triangles, lines) = Tangle(seed + s, faces, outlines); var result = IntervalEngine.Solve(triangles, lines, Tolerance, 4); var by = result.Pieces.Where(p => !p.Visible).ToLookup(p => p.Line, p => (p.From, p.To));
             for (var i = 0; i < lines.Length; i++)
             {
                 var plain = Plain(triangles, lines[i]); double more = Beyond(by[i], plain) * Length(lines[i]), less = Beyond(plain, by[i]) * Length(lines[i]);
                 Assert.True(more < .02 && less < .02, $"scene {seed + s} line {i}: {more:F4} mm too much hidden, {less:F4} mm too little");
+                if (outlines) // alone, so that no other line widens its box
+                {
+                    var alone = Solve(triangles, lines[i]).Where(p => !p.Visible).Select(p => (p.From, p.To)).ToArray(); more = Beyond(alone, plain) * Length(lines[i]); less = Beyond(plain, alone) * Length(lines[i]);
+                    Assert.True(more < .02 && less < .02, $"scene {seed + s} line {i} alone: {more:F4} mm too much hidden, {less:F4} mm too little");
+                }
                 hidden += by[i].Sum(p => p.To - p.From); split += by[i].Count();
             }
         }
         Assert.InRange(hidden, .1 * scenes * 60, .98 * scenes * 60); Assert.True(split > scenes * 20);
     }
 
-    [Theory] [InlineData(1, 60, 150)] [InlineData(1000, 1500, 10)]
-    public void OneMoreSurfaceNeverBringsALineBack(int seed, int faces, int scenes)
+    [Theory] [InlineData(1, 60, 150)] [InlineData(1000, 1500, 10)] [InlineData(2000, 60, 60, true)]
+    public void OneMoreSurfaceNeverBringsALineBack(int seed, int faces, int scenes, bool outlines = false)
     {
         for (var s = 0; s < scenes; s++)
         {
-            var (triangles, lines) = Tangle(seed + s, faces); var random = new Random(s);
+            var (triangles, lines) = Tangle(seed + s, faces, outlines); var random = new Random(s);
             ILookup<int, (double, double)> Dark(Triangle[] t) => IntervalEngine.Solve(t, lines, Tolerance, 4).Pieces.Where(p => !p.Visible).ToLookup(p => p.Line, p => (p.From, p.To));
             var after = Dark(triangles);
             foreach (var fewer in new[] { triangles[..^1], triangles[1..], [.. triangles.Where(_ => random.Next(2) == 0)] })

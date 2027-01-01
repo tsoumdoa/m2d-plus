@@ -124,7 +124,9 @@ of an admitted view. Whole-view HLD fallback with a remark is required on refusa
 **M2D+ (experimental)** (owner, 2026-12-22), `visibility = m2d`, is our own engine: hidden stretches
 computed from triangles, in Core's and Rhino's `Experimental/IntervalVisibility`
 ([README](src/M2DPlus.Rhino/Experimental/IntervalVisibility/README.md)). It approximates curved
-faces, is never certified, and has Raster's boundary and whole-view fallback. The code both share
+faces, is never certified, and has Raster's boundary and whole-view fallback. It meshes Breps with our own code, Core's
+`Experimental/SurfaceMeshing`; `BrepReader` is the only part that asks Rhino. A body our mesher refuses goes to
+Rhino's mesher, whole. Raster keeps Rhino's mesher for everything. The code both share
 is in `src/M2DPlus.Rhino/Experimental/Shared`. The engine's name lives only in `IntervalPolicy`.
 All three stay opt-in and must never change default HLD output or cache identity.
 Don't extend an experiment beyond these folders (and the plain Core logic), or add
