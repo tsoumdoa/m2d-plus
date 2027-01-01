@@ -102,9 +102,11 @@ their Hidden class. Scope exclusion disables near/far clipping, not fade/style.
 
 `GenerateFarClipLines` requests independent unchanged-far-plane intersections
 only for `line` in a separated volume. `none` never far-trims; `noline` trims but
-suppresses only generated far-boundary candidates. The adapter owns physical
-near/far trimming, provenance, hidden far intervals, Cut/FarClip coincident-stroke
-precedence, and original features lying on either plane. Far clip never hatches.
+suppresses only generated far-boundary candidates. These lie in the far plane all
+along; a line in front of it that looks the same from the view is the object's own
+and stays. The adapter owns physical near/far trimming, provenance, hidden far
+intervals, Cut/FarClip coincident-stroke precedence, and original features lying on
+either plane. Far clip never hatches.
 
 `Intensity(DepthInterval, class)` uses `(minimum + maximum)/2` depth, safely
 computed, and a linear ramp from start% to end%, clamped to limit%. It does not

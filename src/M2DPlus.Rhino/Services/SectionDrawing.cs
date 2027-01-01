@@ -62,7 +62,8 @@ internal static class SectionDrawing
         var bodies = participating.Where(s => bodyRelations.GetValueOrDefault(s.Identity) == SectionProjectionRelation.Section &&
             s.Geometry is Brep or Mesh).ToArray();
         var owned = new List<GeometryBase>();
-        var suppression = new List<Curve>(); var cutLoci = new List<Curve>(); var farLoci = new List<Curve>();
+        var suppression = new List<Curve>(); var cutLoci = new List<Curve>();
+        // By object, seen from the view: the lines the cut makes, and those the back plane makes.
         var sourceTrim = new Dictionary<string, List<Curve>>(StringComparer.Ordinal);
         var sourceFar = new Dictionary<string, List<Curve>>(StringComparer.Ordinal);
         using var cutIndex = new RTree();
@@ -72,6 +73,8 @@ internal static class SectionDrawing
             var hits = new List<int>(); cutIndex.Search(bounds, (_, e) => hits.Add(e.Id)); hits.Sort();
             return hits.Select(i => cutLoci[i]); // Same reference order as the full scan.
         }
+        // All along, or without a depth to tell.
+        bool InBackPlane(DrawingPiece line) => far is not { } back || line.DepthGeometry is not Curve depth || depth.IsInPlane(back, tol);
         var registered = new List<(GeometryBase Geometry, Candidate Tag)>();
         string route = "native HLD (in process)";
         try
@@ -154,14 +157,9 @@ internal static class SectionDrawing
                         registered.Add((piece.Geometry, new(source)));
                         foreach (var edge in piece.Edges.Where(e => (e.Origin & EdgeOrigin.Original) == 0))
                         { var projected = edge.Curve.DuplicateCurve(); projected.Transform(Transform.PlanarProjection(cut.Plane)); suppression.Add(projected);
-                            if (!sourceTrim.TryGetValue(source.Identity, out var trims)) sourceTrim[source.Identity] = trims = new();
-                            trims.Add(projected);
-                            if ((edge.Origin & EdgeOrigin.FarTrim) != 0)
-                            {
-                                var farCurve = projected.DuplicateCurve(); farLoci.Add(farCurve);
-                                if (!sourceFar.TryGetValue(source.Identity, out var farCurves)) sourceFar[source.Identity] = farCurves = new();
-                                farCurves.Add(farCurve);
-                            } }
+                            var made = (edge.Origin & EdgeOrigin.FarTrim) != 0 ? sourceFar : sourceTrim;
+                            if (!made.TryGetValue(source.Identity, out var trims)) made[source.Identity] = trims = new();
+                            trims.Add(projected); }
                     }
                     foreach (var feature in clip.ContactFeatures) registered.Add((feature.Geometry, new(source)));
                     if (range.GenerateFarClipLines && far is { } farPlane && sourceFar.ContainsKey(source.Identity))
@@ -212,6 +210,9 @@ internal static class SectionDrawing
                 result.ProjectingSegments += routed.ProjectingSegments; invalid += routed.RoutingInvalid;
                 quarantine |= routed.RoutingQuarantine;
                 result._diagnostics.AddRange(routed.Diagnostics);
+                // For farclip = line: what an object shows in front of the back plane. The plane's line straight behind it is not drawn again.
+                var shown = routed.Items.Where(i => range.GenerateFarClipLines && i.Class == LineClass.Visible && sourceFar.ContainsKey(i.SourceIdentity) && !InBackPlane(i))
+                    .ToLookup(i => i.SourceIdentity, i => { var line = (Curve)i.CopyGeometry(); suppression.Add(line); return line; });
                 foreach (var item in routed.Items)
                 {
                     token.ThrowIfCancellationRequested();
@@ -225,7 +226,9 @@ internal static class SectionDrawing
                     }
                     if (geometry is not Curve curve) continue;
                     if (item.FarCandidate && item.Class != LineClass.Visible) continue;
-                    var farParts = EdgeProvenance.Split(curve, (sourceFar.GetValueOrDefault(source.Identity) ?? Enumerable.Empty<Curve>()).Select(c => (c, EdgeOrigin.FarTrim)), tol);
+                    // A line the back plane makes lies in it. One in front is the object's own, also where both look the same from here.
+                    var made = sourceFar.TryGetValue(source.Identity, out var trims) && InBackPlane(item) ? trims : [];
+                    var farParts = EdgeProvenance.Split(curve, made.Select(c => (c, EdgeOrigin.FarTrim)), tol);
                     foreach (var farPart in farParts)
                     {
                         using (farPart)
@@ -235,7 +238,7 @@ internal static class SectionDrawing
                             if (isFar && (!range.GenerateFarClipLines || item.Class != LineClass.Visible)) continue;
                             var kind = isFar ? LineClass.FarClip : item.Class;
                             var nearby = NearbyCuts(farPart.Curve);
-                            IEnumerable<Curve> references = isFar ? nearby : nearby.Concat(sourceTrim.GetValueOrDefault(source.Identity) ?? Enumerable.Empty<Curve>());
+                            var references = nearby.Concat(isFar ? shown[source.Identity] : (sourceTrim.GetValueOrDefault(source.Identity) ?? []).Concat(made));
                             foreach (var part in Subtract(farPart.Curve, references, tol))
                             {
                                 using (part)
@@ -285,7 +288,7 @@ internal static class SectionDrawing
             {
                 preparedSections?.Dispose();
                 foreach (var geometry in owned) geometry.Dispose();
-                foreach (var curve in suppression.Concat(cutLoci).Concat(farLoci)) curve.Dispose();
+                foreach (var curve in suppression.Concat(cutLoci)) curve.Dispose();
             }
         }
         return result;

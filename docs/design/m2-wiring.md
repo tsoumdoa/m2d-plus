@@ -111,7 +111,7 @@ The built-in range is depth Auto, farclip NoLine, hatch Styles, cuts Separate.
 `CutFrame.FarClip` is an internal friend-test seam. With Line, unchanged independent
 far-plane intersections are registered for classification against retained bodies;
 visible generated far-edge intervals are recovered even when native duplicate
-attribution belongs to a body edge. Cut wins coincident intervals. Far lines have
+attribution belongs to a body edge in that plane. Cut wins coincident intervals. Far lines have
 no hatch, hidden far candidates are suppressed, and NoLine suppresses generated
 far boundaries only. Exactly zero depth retains sections without participating
 background volume. Positive depth <= tolerance remains explicitly uncertain,
