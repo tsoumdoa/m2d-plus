@@ -380,17 +380,14 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         owner.RegisterDocument(1);
         owner.RegisterDocument(2);
         var store = owner.GeometryStore(1, owner.Epoch)!;
-        var cells = store.Cells;
-        Assert.NotNull(cells);
         Assert.True(owner.ForgetDocument(2));
-        Assert.Null(store.Cells);
+        Assert.True(store.Retired); Assert.Equal(0, store.Available); // it takes nothing any more
         Assert.Null(owner.GeometryStore(2, owner.Epoch));
         var live = owner.GeometryStore(1, owner.Epoch)!;
         Assert.NotSame(store, live);
-        Assert.NotSame(cells, live.Cells);
-        Assert.False(live.Retired);
+        Assert.False(live.Retired); Assert.True(live.Available > 0);
         owner.Clear();
-        Assert.Null(live.Cells);
+        Assert.True(live.Retired);
     });
 
     [RhinoFact] public void AutomaticDepthReleasesDrawingGeometry() => host.Run(() =>
@@ -509,17 +506,13 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
 
     [RhinoFact] public void WhenTheEngineItselfRefusesForMemoryTheWholeViewGoesToHld() => host.Run(() =>
     {
-        using var doc = Document(); using var body = Cube(); using var line = Zigzag(500_000);
+        using var doc = Document(); using var body = Cube();
         using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(body, [], "body")]);
-        var view = View(scene.Value, "Top", extra: "hidden=off"); var frame = view.Resolve(scene.Value.Bounds, .001);
-        VisibilityInput[] cube = [.. scene.Value.Prepare(default).Select(s => new VisibilityInput(s.Geometry, s))], input = [.. cube, new(line, new PreparedLeaf("line", [], line))];
-        long Run(long budget) { using var result = IntervalProjection.Solve(input, view, frame, .001, .01, 1, 8, true, budget, new(), default); return result.EstimatedBytes; }
-        // The largest budget that is still too small is the one where only the last step, the engine, does not fit.
-        long low = 64 * RasterPolicy.MiB, high = Run(long.MaxValue) * 2;
-        while (high - low > RasterPolicy.MiB / 2) { var middle = (low + high) / 2; try { Run(middle); high = middle; } catch (Exception e) when (MemoryRefusal.Is(e)) { low = middle; } }
-        var refusal = Record.Exception(() => Run(low))!; Assert.True(MemoryRefusal.Is(refusal)); Assert.Contains("hidden-line work exceeds", refusal.ToString());
-        // The same refusal inside the route. Only the cube is drawn there: HLD needs minutes for the line.
-        using var output = new ViewDrawing { Frame = frame, Tolerance = .001, Settings = view.Settings, Reuse = DrawingReuse.Reusable }; var report = output.Report;
+        var view = View(scene.Value, "Top"); VisibilityInput[] cube = [.. scene.Value.Prepare(default).Select(s => new VisibilityInput(s.Geometry, s))];
+        // One of the engine's threads refuses. In a drawing only very many pieces can bring that about: the mesh was allowed more before.
+        IntervalLine[] lines = [.. Enumerable.Range(0, 1000).Select(i => new IntervalLine([i, 0, 0, i, 1, 0]))];
+        var refusal = Assert.IsType<AggregateException>(Record.Exception(() => IntervalEngine.Solve([], lines, .001, 8, 10_000))); Assert.True(MemoryRefusal.Is(refusal));
+        using var output = new ViewDrawing { Frame = view.Resolve(scene.Value.Bounds, .001), Tolerance = .001, Settings = view.Settings, Reuse = DrawingReuse.Reusable }; var report = output.Report;
         ProjectionRoute.Solve(cube, output, view, new() { IsWorker = true, MeshEngineBudgetBytes = long.MaxValue, MeshEngineStarting = () => throw refusal }, scene.Value, default);
         Assert.Equal(1, output.NativeCalls); Assert.False(output.IntervalRan); Assert.Equal(report, output.Report); Assert.NotEmpty(output.Items); Assert.Equal(DrawingReuse.NonReusable, output.Reuse);
         Assert.Contains(output.Diagnostics, d => d.StartsWith(IntervalPolicy.Label + " engine:") && d.Contains("hidden-line work exceeds") && d.Contains("whole view"));

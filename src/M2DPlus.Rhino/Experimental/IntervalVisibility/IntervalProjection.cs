@@ -102,7 +102,7 @@ internal static class IntervalProjection
             var held = checked(batch.RetainedBytes + sampleBytes);
             Given?.Invoke(batch.Triangles, lines, tolerance);
             var solved = IntervalEngine.Solve(batch.Triangles, lines, tolerance, threads,
-                budgetBytes - held - batch.CandidateBytes, token, store?.Cells);
+                budgetBytes - held - batch.CandidateBytes, token);
             batch.RetainedBytes = checked(held + solved.EstimatedBytes);
 
             var pieces = solved.Pieces; var first = new int[lines.Count + 1];

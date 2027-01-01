@@ -32,4 +32,4 @@ foreach ($v in @(@('owner-1','Top'),@('japanese-house-v2','jh-iso'),@('japanese-
 dotnet $bench m2d-bench $env:M2D_RHINO_INSIDE japanese-house-v2 jh-iso "$out/product" --m2d-only --repeats=3
 ```
 
-See [ownership and memory limits](../../src/M2DPlus.Rhino/Experimental/IntervalVisibility/README.md#drawing-geometry-and-incremental-visibility).
+See [ownership and memory limits](../../src/M2DPlus.Rhino/Experimental/IntervalVisibility/README.md#drawing-geometry).
