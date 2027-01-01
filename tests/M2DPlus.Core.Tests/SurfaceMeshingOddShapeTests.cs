@@ -62,6 +62,7 @@ public sealed partial class SurfaceMeshingTests
             return Patch(new(1, 1, 5, 5, k, k, [.. Enumerable.Range(0, 25).SelectMany(i => new[] { 100 * k[i / 5], 100 * k[i % 5], i == 12 ? 10 : 0, 1 })]));
         }),
         ["narrow opening in a sheet of a kilometre"] = ("a face is too long for its narrow parts", () => Corrugated(512)),
+        ["narrow opening in a sheet of a kilometre with sides in pieces"] = ("a face is too long for its narrow parts", () => Corrugated(512, 11)),
         ["narrow opening in a narrower sheet of a kilometre"] = (null, () => Corrugated(32)),
         ["steep arch"] = (null, () => Patch(Extruded(3, Ends(0, 3), (0, 0), (5, 20), (10, 20), (15, 0)))),
         ["steep arch that leans"] = (null, () => Patch(Extruded(3, Ends(0, 3), (0, 0), (4, 38), (6, 29), (10, 0)))),
@@ -191,14 +192,21 @@ public sealed partial class SurfaceMeshingTests
         return WithTrim(body, new(2, 2, [0, 0, 1, 1], [0, 0, 1, .5, bow, 1, 1, 0, 1]));
     }
 
-    /// <summary>A sheet of a kilometre with an opening of 0.8 by 6 mm.</summary>
-    private static BodyData Corrugated(int waves)
+    /// <summary>A sheet of a kilometre with an opening of 0.8 by 6 mm. Its long sides may come in pieces.</summary>
+    private static BodyData Corrugated(int waves, int pieces = 1)
     {
         var s = new SurfaceData(1, 1, 2, waves + 1, [0, 1], [.. Enumerable.Range(0, waves + 1).Select(i => (double)i)],
             [.. Enumerable.Range(0, 2 * (waves + 1)).SelectMany(i => new[] { i / (waves + 1) * 1e6, 10d * (i % (waves + 1)), 2 * (i % (waves + 1) % 2), 1 })]);
-        var body = Patch(s); double a = .5 - 4e-7, b = .5 + 4e-7, c = 10.2, d = 10.8; Vector3 P(double u, double v) => At(s, u, v);
-        return new([.. body.Edges, Edge(Line(P(a, c), P(b, c))), Edge(Line(P(b, c), P(b, d))), Edge(Line(P(b, d), P(a, d))), Edge(Line(P(a, d), P(a, c)))],
-            [body.Faces[0] with { Loops = [body.Faces[0].Loops[0], [Trim(a, c, b, c, 4), Trim(b, c, b, d, 5), Trim(b, d, a, d, 6), Trim(a, d, a, c, 7)]] }]);
+        var body = Patch(s); var face = body.Faces[0]; List<EdgeData> edges = [body.Edges[1], body.Edges[3]];
+        TrimData Straight(double u, double v, double u1, double v1) { edges.Add(Edge(Line(At(s, u, v), At(s, u1, v1)))); return Trim(u, v, u1, v1, edges.Count - 1); }
+        IEnumerable<TrimData> Side(double v, int from, double step) => Enumerable.Range(0, pieces).Select(i => Straight(from + step * i / pieces, v, from + step * (i + 1) / pieces, v));
+        const double a = .5 - 4e-7, b = .5 + 4e-7, c = 10.2, d = 10.8;
+        TrimData[][] loops =
+        [
+            [.. Side(0, 0, 1), face.Loops[0][1] with { Edge = 0 }, .. Side(waves, 1, -1), face.Loops[0][3] with { Edge = 1 }],
+            [Straight(a, c, b, c), Straight(b, c, b, d), Straight(b, d, a, d), Straight(a, d, a, c)],
+        ];
+        return new([.. edges], [face with { Loops = loops }]);
     }
 
     private static BodyData WithTrim(BodyData body, CurveData trim)

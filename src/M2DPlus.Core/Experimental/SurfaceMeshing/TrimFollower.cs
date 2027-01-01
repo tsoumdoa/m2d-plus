@@ -64,7 +64,7 @@ internal sealed class TrimFollower(double tolerance, Effort effort)
         {
             Evaluate(b, 0); double x1 = X, y1 = Y, mid = (a + b) / 2;
             if (halve <= 0 && Math.Abs(x1 - x) <= 1 && Math.Abs(y1 - y) <= 1 || !(Math.Abs(mid - a) > 0) || !(Math.Abs(b - mid) > 0)) { Add(b); return; }
-            Between(a, x, y, mid, halve - 1); Evaluate(mid, 0);
+            Between(a, x, y, mid, halve - 1); // ends at mid
             Between(mid, X, Y, b, halve - 1);
         }
     }

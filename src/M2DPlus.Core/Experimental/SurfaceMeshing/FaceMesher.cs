@@ -72,7 +72,7 @@ internal sealed class FaceMesher(double tolerance, Effort effort)
         for (var i = 1; i < _points.Count; i++)
         {
             double dx = _corners[2 * i] - _corners[2 * i - 2], dy = _corners[2 * i + 1] - _corners[2 * i - 1], square = dx * dx + dy * dy;
-            if (square > .01) longest = Math.Max(longest, Math.Sqrt(Square(_points[i] - _points[i - 1]) / square));
+            if (square > 0) longest = Math.Max(longest, Math.Sqrt(Square(_points[i] - _points[i - 1]) / square));
         }
         return longest;
     }

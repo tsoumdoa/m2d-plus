@@ -5,14 +5,16 @@ namespace M2DPlus.Core.Experimental.SurfaceMeshing;
 
 /// <summary>
 /// Triangles that lie within a tolerance of every face. Neighbouring faces use the same points along their common edge, so no gap
-/// opens between them. The result does not depend on the number of threads.
+/// opens between them. A sliver of a face less than two tolerances wide may be left out, and its neighbours close over it.
+/// The result does not depend on the number of threads.
 ///
 /// Four rounds, each spread over the threads: which edge ends meet in each body, the grid of each face, the points of each
 /// edge (fine enough for both its faces), and the triangles of each face.
 /// </summary>
 public static class BodyMesher
 {
-    /// <param name="tolerance">The furthest a triangle may lie from the surface it stands for.</param>
+    /// <param name="tolerance">The furthest a triangle may lie from the surface it stands for. Looked at in a few places of each
+    /// triangle and side, so an odd shape may exceed it by about a tenth.</param>
     /// <param name="options">Threads and cancellation.</param>
     /// <param name="counted">Told the index and triangle count of each finished body, from any thread. What it throws stops the work.</param>
     /// <returns>One result per body, in order. Bad geometry is a <see cref="BodyMesh.Failure"/>, never an exception.</returns>
