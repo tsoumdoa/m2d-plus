@@ -70,8 +70,10 @@ house, 848 mm were the rims and outlines of round parts, hidden by their own fac
   gets the drawing tolerance instead of an edge tolerance, because Rhino computes it to that.
   A full turn of a face, such as the near side of a pipe, still hides lines on its far side.
 - **Steep facets:** near an outline, 0.1 mm sideways can be many millimetres in depth. The allowance therefore
-  applies only as deep as the facet itself goes. A line below the facet's lowest corner is hidden. With long facets that
-  corner can be far down: under a face at 100:1, a free curve 0.15 mm from the face shows although it is 15 mm behind it in the view.
+  applies only to half the facet's height below its lowest corner: the face goes on there in a facet about as tall. Without that
+  half, an outline just below a row of the mesh was hidden: a ring (major radius 330, minor 110) tilted by 1 degree lost 7 % of its outline, and owner-2 Top 1.9 m that
+  HLD draws. With long facets the corner can be far down: under a face at 100:1, a free curve 0.15 mm from the face shows
+  although it is 15 mm behind it in the view.
 - **Own faces keep the whole flush tolerance**, at any angle, because a facet's angle is not that of the true face.
 - **Free curves:** a curve object, or a line left by clear glass, names no face, but is often drawn on one. Any face may
   be the one, so all of them get the own-face allowance: 2.5 times the finest mesh (0.25 mm) square to the face, or mesh and

@@ -587,15 +587,16 @@ public sealed partial class IntervalEngine
             return false;
         }
         /// <summary>
-        /// An own facet hides the line only where the line is further from the facet's plane than its error, or deeper than its lowest corner.
-        /// Without the corner, a facet near an outline, which is steep, would let lines far below it show.
+        /// An own facet hides the line only where the line is further from the facet's plane than its error, or well below its lowest corner.
+        /// Without the corner, a facet near an outline, which is steep, would let lines far below it show. Well below is half the facet's
+        /// height: the face goes on under it in a facet about as tall, and an outline can run anywhere in the upper half of that one.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool HideOwn(in Triangle t, in Segment g, double gap, double d, double own, double a, double b, ref double lo, ref double hi)
         {
-            double u = a, v = b;
+            double u = a, v = b, low = Math.Min(t.A.Z, Math.Min(t.B.Z, t.C.Z)), high = Math.Max(t.A.Z, Math.Max(t.B.Z, t.C.Z));
             return Cut(gap - own, d, ref u, ref v) && Hide(u, v, ref lo, ref hi)
-                || Cut(Math.Min(t.A.Z, Math.Min(t.B.Z, t.C.Z)) - g.OwnError - g.Z, -g.Dz, ref a, ref b) && Hide(a, b, ref lo, ref hi);
+                || Cut(low - (high - low) / 2 - g.OwnError - g.Z, -g.Dz, ref a, ref b) && Hide(a, b, ref lo, ref hi);
         }
         /// <summary>Keeps the part of a..b where value + t * slope is not negative.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
