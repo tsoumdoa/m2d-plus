@@ -23,6 +23,10 @@ public sealed record NativeSettings
     /// <summary>In-process-only hosts (macOS): re-admits with live memory once the native slot is held, before any
     /// preparation, because a queued job may start long after its first check. Null on Windows.</summary>
     internal Func<string?>? AdmitInSlot { get; init; }
+    /// <summary>M2D+ in Rhino's process (<see cref="DrawingExecution"/>): what the engine may count, asked once the native slot is held and
+    /// again for each further view, because the drawings that are done stay in memory.
+    /// A failure is then not dealt with here, by HLD or a coarser mesh: it leaves, and the caller hands the whole job on.</summary>
+    internal Func<long>? InsideRhino { get; init; }
     // Internal research controls only; production always uses threaded HLD and scene bounds.
     internal bool MultipleThreads { get; init; } = true;
     internal BoundingBox? CameraBounds { get; init; }
@@ -253,24 +257,29 @@ public static class NativeDrawing
     internal static async Task<DrawingBatch> SolveBorrowedAsync(PreparedScene scene, RequestIdentity identity,
         IReadOnlyList<ViewRequest> views, NativeSettings settings, CancellationToken token, IProgress<JobProgress>? progress)
     {
-            views = views.ToArray();
-            var admissionCount = Math.Max(views.Count, settings.AdmissionViewCount);
-            if (settings.IsWorker ? scene.Cost.Estimate(admissionCount) > settings.Scheduler.BudgetBytes : !HostPlatform.Admitted(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes))
-                throw new InvalidOperationException($"{SceneCost.Refusal} (estimate {scene.Cost.Estimate(admissionCount):N0} bytes; {scene.Cost.BrepFaces} Brep faces; {scene.Cost.MeshTriangles} triangles; {views.Count} views).");
-            var meshBytes = settings.AdmissionMeshEngine || views.Any(v => v.Settings is { CutOnly: false } s && s.Visibility.UsesMeshes())
-                ? RasterPolicy.ProjectionReservation(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes) : 0;
-            settings = settings with { MeshEngineBudgetBytes = meshBytes };
-            return await settings.Scheduler.RunAsync(checked(scene.Cost.Estimate(admissionCount) + RasterPolicy.AdditionalReservation(scene.Cost, meshBytes)), ct =>
+            views = views.ToArray(); long reserved = 0;
+            if (settings.InsideRhino is null)
+            {
+                var admissionCount = Math.Max(views.Count, settings.AdmissionViewCount);
+                if (settings.IsWorker ? scene.Cost.Estimate(admissionCount) > settings.Scheduler.BudgetBytes : !HostPlatform.Admitted(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes))
+                    throw new InvalidOperationException($"{SceneCost.Refusal} (estimate {scene.Cost.Estimate(admissionCount):N0} bytes; {scene.Cost.BrepFaces} Brep faces; {scene.Cost.MeshTriangles} triangles; {views.Count} views).");
+                var meshBytes = settings.AdmissionMeshEngine || views.Any(v => v.Settings is { CutOnly: false } s && s.Visibility.UsesMeshes())
+                    ? RasterPolicy.ProjectionReservation(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes) : 0;
+                settings = settings with { MeshEngineBudgetBytes = meshBytes };
+                reserved = checked(scene.Cost.Estimate(admissionCount) + RasterPolicy.AdditionalReservation(scene.Cost, meshBytes));
+            }
+            return await settings.Scheduler.RunAsync(reserved, ct =>
             {
                 var results = new List<ViewDrawing>();
                 try
                 {
                     if (settings.AdmitInSlot?.Invoke() is { } refusal) throw new InvalidOperationException(refusal);
+                    void AskMemory() { if (settings.InsideRhino is { } budget) settings = settings with { MeshEngineBudgetBytes = budget() }; }
+                    AskMemory();
                     bool CanRetain(ViewRequest v) => v.Settings is { CutOnly: false, Visibility: VisibilityMode.Interval } effective &&
                         ViewSourceCull.ResolveView(v, scene.Bounds, effective.Tolerance).Cut is null;
                     // Depth can introduce a cut even for a view with no authored section.
-                    if (meshBytes < RasterPolicy.ProjectionEstimate(scene.Cost) || views.Any(v => !CanRetain(v)))
-                        scene.SectionVerdicts.ReleaseGeometry();
+                    if (views.Any(v => !CanRetain(v))) scene.SectionVerdicts.ReleaseGeometry();
                     progress?.Report(new(JobPhase.Preparing, 0, scene.SourceCount));
                     var prepareTimer = Stopwatch.StartNew();
                     var prepared = scene.Prepare(ct, (done, total) => progress?.Report(new(JobPhase.Preparing, done, total)));
@@ -280,6 +289,7 @@ public static class NativeDrawing
                     for (var index = 0; index < views.Count; index++)
                     {
                         ct.ThrowIfCancellationRequested();
+                        if (index > 0) AskMemory();
                         if (index > 0 && !CanRetain(views[index]))
                             scene.SectionVerdicts.ReleaseGeometry();
                         var name = views[index].Name; var at = index;
@@ -393,7 +403,7 @@ public static class NativeDrawing
             HldProjection.ApplyFailure(result, quarantine, [], tolerance, token);
         }
         catch (OperationCanceledException) { result.Reuse = DrawingReuse.NonReusable; result.Dispose(); throw; }
-        catch (Exception ex) when (view.Settings?.Visibility.UsesMeshes() != true || ProjectionRoute.CanFallback(ex))
+        catch (Exception ex) when (view.Settings?.Visibility.UsesMeshes() != true || ProjectionRoute.Handles(ex, settings))
         { result.Reuse = DrawingReuse.NonReusable; result.Dispose(); result.Error = ex.Message; }
         catch { result.Dispose(); throw; }
         finally

@@ -60,6 +60,7 @@ public sealed partial class DrawingComponent
     private bool _reused;
     private string? _historyKey;
     private readonly Dictionary<string, StageTimes> _history = new(StringComparer.Ordinal);
+    private int _debounce = StageTimes.LongestDebounce;
     private string _timing = "";
     private GeometryInputKind _inputKind = GeometryInputKind.Document;
     private sealed record TreeSources(GeometryInputKind Kind, IReadOnlyDictionary<string, SourceGroupInfo> Groups, IReadOnlyDictionary<string, uint> Colours);
@@ -224,7 +225,7 @@ public sealed partial class DrawingComponent
         if (engines.Contains(VisibilityMode.Interval)) AddIdentity(M2DPlus.Rhino.Experimental.IntervalVisibility.IntervalEngineIdentity.Value);
         _started = true; _uiSeconds = 0; _jobClock.Restart(); Array.Clear(_stageSeen); _reused = false; _loadingEnd = 0;
         _model = null; _state = default; _status = new("Starting…"); Message = _status.Full;
-        _timer ??= CreateTimer(); _timer.Interval = _parked is null ? 250 : 1; _timer.Start();
+        _timer ??= CreateTimer(); _timer.Interval = _parked is null ? Math.Max(1, _debounce) : 1; _timer.Start();
     }
     private System.Windows.Forms.Timer CreateTimer()
     {
@@ -330,7 +331,7 @@ public sealed partial class DrawingComponent
         var epoch = _epoch; var documentGeneration = _watch!.Generation;
         lock (_progressSync) _progress = new(JobPhase.Preparing, 0, 0);
         Status(new(JobPhase.Preparing, 0, 0));
-        _timer!.Interval = 15; // a finished drawing waits for the next tick
+        _timer!.Interval = 100;
         _running = RunDrawing(scene, request.Identity, request.Token, epoch, documentGeneration, _views, _settings, _sceneSources!, _runKey);
     }
 
@@ -375,6 +376,8 @@ public sealed partial class DrawingComponent
             if (_history.Count > 16) _history.Clear();
             _history[_historyKey] = times;
         }
+        // Presenting kept views again is quick, which says nothing about the next drawing.
+        if (_drawing!.Views.Any(v => !v.Reused)) _debounce = times.Debounce;
         var wait = Math.Max(0, preparing - waiting);
         _timing = $"Timing: loading {(_reused ? "skipped (objects reused)" : $"{loading:F2} s")} · " +
             (wait >= .01 ? $"waiting {wait:F2} s · " : "") +
@@ -429,13 +432,16 @@ public sealed partial class DrawingComponent
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { error = ex.Message; batch?.Dispose(); batch = null; }
-        // A host timer drains this mailbox; the task never calls Rhino/GH/UI dispatch APIs.
+        // The UI thread empties this mailbox.
         lock (_completionSync)
         {
             if (epoch != Interlocked.Read(ref _epoch)) { batch?.Dispose(); return; }
             _completion?.Batch?.Dispose();
             _completion = new(identity, epoch, documentGeneration, batch, trees, error, sources, runKey);
         }
+        // It is woken for it: the timer, there for the progress, looks only ten times a second. Through Eto, because
+        // RhinoApp.InvokeOnUiThread stays on this thread when Rhino has no window.
+        Eto.Forms.Application.Instance?.AsyncInvoke(() => { if (_completion is not null) CaptureTick(null, EventArgs.Empty); });
     }
     /// <summary>A drawing as Grasshopper gets it: copies of its lines, regions and hatches in their trees. The job makes them,
     /// so the UI thread only hands them over. They hold no document data, so any thread may make them.</summary>

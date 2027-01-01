@@ -89,7 +89,7 @@ internal static class ComponentBench
             while (PeekMessage(out var message, 0, 0, 0, 1)) Hold(() => { TranslateMessage(ref message); DispatchMessage(ref message); });
             if (gh.ScheduleDelay >= 0) Hold(() => gh.NewSolution(false, GH_SolutionMode.Silent));
             if (clock.Elapsed.TotalMinutes > 10) throw new TimeoutException(component.Message);
-            Thread.Sleep(1);
+            Hold(() => Thread.Sleep(1)); // a garbage collection often starts here, and holds this thread too
         }
         return Field(component, "_error") is string error ? throw new InvalidOperationException(error) : longest;
     }
@@ -106,32 +106,22 @@ internal static class ComponentBench
         var drawn = View(doc, view, archived);
         ((Param_GenericObject)component.Params.Input[1]).PersistentData.Append(drawn);
         ((Param_String)component.Params.Input[3]).PersistentData.Append(new GH_String(settings));
-        var bodies = doc.Objects.GetObjectList(ObjectType.Brep | ObjectType.Extrusion).Where(o => SceneCapture.IsDrawable(doc, o)).Select(o => o.Id).Order().ToArray();
-        var extent = BoundingBox.Empty;
-        foreach (var id in bodies) extent.Union(doc.Objects.FindId(id).Geometry.GetBoundingBox(false));
-        // In a section, move something that is cut. Another object may leave the drawing as it is.
-        if (drawn is GH_Box { Value: var box })
-            bodies = [.. bodies.Where(id =>
-            {
-                var at = doc.Objects.FindId(id).Geometry.GetBoundingBox(box.Plane);
-                return at.Min.Z < box.Z.Max - 1 && at.Max.Z > box.Z.Max + 1 && box.X.IncludesParameter(at.Center.X) && box.Y.IncludesParameter(at.Center.Y);
-            })];
-        var moved = bodies[bodies.Length / 2]; var runs = new List<object>();
+        var (moved, step) = Edit(doc, drawn is GH_Box { Value: var box } ? box : null); var runs = new List<object>();
         using var process = Process.GetCurrentProcess();
         long Private() { process.Refresh(); return process.PrivateMemorySize64; }
         void Wait(string what, Action change)
         {
             GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
             var before = Private(); using var memory = new RasterBench.MemorySample();
-            var clock = Stopwatch.StartNew(); var longest = Publish(gh, component, change);
-            var seconds = clock.Elapsed.TotalSeconds; memory.Stop();
+            var clock = Stopwatch.StartNew(); var pauses = GC.GetTotalPauseDuration(); var longest = Publish(gh, component, change);
+            var seconds = clock.Elapsed.TotalSeconds; var collecting = (GC.GetTotalPauseDuration() - pauses).TotalSeconds; memory.Stop();
             var drawing = Drawing(component)!.Views.Single();
             if (drawing.Error is not null) throw new InvalidOperationException(drawing.Error);
             var outputs = component.Params.Output.Sum(o => o.VolatileDataCount); var timing = (string)Field(component, "_timing")!;
             GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); var after = Private();
-            runs.Add(new { what, seconds, longestFreeze = longest, drawing.Realization, drawing.EngineSummary, pieces = drawing.Items.Count, regions = drawing.Regions.Count, outputs, timing,
+            runs.Add(new { what, seconds, longestFreeze = longest, collecting, drawing.Realization, drawing.EngineSummary, pieces = drawing.Items.Count, regions = drawing.Regions.Count, outputs, timing,
                 phases = drawing.Phases.Seconds, privateBefore = before, privatePeak = memory.PeakPrivate, privateAfter = after, drawing.Diagnostics });
-            Console.WriteLine(FormattableString.Invariant($"{label}/{view} {what}: {seconds:F2} s; longest freeze {longest:F2} s; {drawing.Realization}; {drawing.Items.Count} pieces; private MB {before >> 20} -> peak {memory.PeakPrivate >> 20} -> {after >> 20}"));
+            Console.WriteLine(FormattableString.Invariant($"{label}/{view} {what}: {seconds:F2} s; longest freeze {longest:F2} s, collecting {collecting:F2} s; {drawing.Realization}; {drawing.Items.Count} pieces; private MB {before >> 20} -> peak {memory.PeakPrivate >> 20} -> {after >> 20}"));
             Console.WriteLine("   " + timing);
             Console.WriteLine("   " + string.Join(", ", drawing.Phases.Seconds.Where(p => p.Value >= .01).Select(p => FormattableString.Invariant($"{p.Key} {p.Value:F2}"))));
             if (digest.Length != 0) OutputDigest.Append(digest, $"{label}/{view} {what}", component);
@@ -142,13 +132,28 @@ internal static class ComponentBench
             for (var i = 0; i < edits; i++)
                 Wait("edit", () =>
                 {
-                    if (doc.Objects.Transform(moved, Transform.Translation(Vector3d.XAxis * (extent.Diagonal.Length * .01)), true) == Guid.Empty) throw new InvalidOperationException("edit failed");
+                    if (doc.Objects.Transform(moved, step, true) == Guid.Empty) throw new InvalidOperationException("edit failed");
                     Watch(component)!.VerifyHostState(); // headless documents raise no events
                 });
             File.WriteAllText(output, JsonSerializer.Serialize(new { label, view, settings, Fingerprint = WorkerCodec.Fingerprint(), Processors = Environment.ProcessorCount, Utc = DateTime.UtcNow, runs },
                 new JsonSerializerOptions { WriteIndented = true }));
         }
         finally { component.RemovedFromDocument(gh); SceneCache.Shared.Clear(); }
+    }
+
+    /// <summary>The object to move and how far, always the same. In a section one that is cut: another may leave the drawing as it is.</summary>
+    internal static (Guid Moved, Transform Step) Edit(RhinoDoc doc, Box? section)
+    {
+        var bodies = doc.Objects.GetObjectList(ObjectType.Brep | ObjectType.Extrusion).Where(o => SceneCapture.IsDrawable(doc, o)).Select(o => o.Id).Order().ToArray();
+        var extent = BoundingBox.Empty;
+        foreach (var id in bodies) extent.Union(doc.Objects.FindId(id).Geometry.GetBoundingBox(false));
+        if (section is { } box)
+            bodies = [.. bodies.Where(id =>
+            {
+                var at = doc.Objects.FindId(id).Geometry.GetBoundingBox(box.Plane);
+                return at.Min.Z < box.Z.Max - 1 && at.Max.Z > box.Z.Max + 1 && box.X.IncludesParameter(at.Center.X) && box.Y.IncludesParameter(at.Center.Y);
+            })];
+        return (bodies[bodies.Length / 2], Transform.Translation(Vector3d.XAxis * (extent.Diagonal.Length * .01)));
     }
 
     private static IGH_Goo View(RhinoDoc doc, string name, string archived)

@@ -873,8 +873,9 @@ share the Z = 0 line" working.
 
 - `SolveInstance` never blocks. It snapshots the request (scene references, views, effective settings), compares it
   with the cached result, and either publishes the cached result or starts or restarts a job.
-- **Changing an input, a menu setting, or a view object in Rhino cancels a stale job at once.** The new job starts after 250 ms
-  without further changes, so slider drags don't queue work.
+- **Changing an input, a menu setting, or a view object in Rhino cancels a stale job at once.** The new job starts at once
+  when the last drawing took up to half a second. After a slower one it waits until nothing has changed for a tenth of the time beyond
+  that, at most 250 ms, so slider drags don't queue work (`StageTimes.Debounce`).
 - **The captured scene is kept (beta.1 feedback: "changing settings should not reload objects").** The component keeps
   the scene it read, keyed by what it read: the document, its tolerance, every Geometry item (an id, a layer name, or the
   content fingerprint of Grasshopper geometry) and the view objects. A Settings, Depth, Target, Source or menu change, or a view
@@ -970,7 +971,7 @@ While a job runs the footer (§1) shows two rows saying **what is being processe
 | Loading objects (host capture) | `Loading objects 2,400 / 6,000` | · estimate | determinate (objects read / known); skipped when the scene is reused |
 | Waiting | `Waiting for another drawing (1 ahead)` | | shimmer: only shown when the global scheduler is busy |
 | Preparing geometry | `Preparing geometry 3,100 / 6,000` | · `~20 s left` | determinate |
-| Drawing, in process | `Drawing 3 / 8 · Section A` | `native 45 %` · `~40 s left` (steps: sections, native, output) | determinate within native HLD progress |
+| Drawing, in process | `Drawing 3 / 8 · Section A` | `native 45 %` · `~40 s left` (steps: sections, native, output; M2D+ has meshing, outlines and hidden lines instead of native) | determinate within native HLD progress |
 | Drawing, on workers | `Drawing 5 / 8 · 3 workers · Section A` | `starting workers`, `sending scene`, then a worker's own step, e.g. `native 37 %` · estimate | per finished view, with a shimmer over the views in flight; one view's step is shown at a time (it keeps the row until it finishes or goes quiet); with one worker, determinate within the view as in process |
 | Building output | `Building output` | | shimmer over the last share |
 
@@ -985,7 +986,8 @@ While a job runs the footer (§1) shows two rows saying **what is being processe
   status, the fraction, the time so far and when each stage started; Info's timing line has the finished job. Renders:
   `artifacts/ui/after/footer-*-200.png` and `component-{done,running}-{100,200}.png` (`ComponentLookTests`).
 - **Never blocks, never storms.** Reports from the job are only stored; a 100 ms timer folds the latest into the model
-  and the canvas repaints the footer at most 10 times a second (for the shimmer). Nothing during a job redraws Rhino's
+  and the canvas repaints the footer at most 10 times a second (for the shimmer). Only the end of the job wakes the UI thread, so a
+  finished drawing shows at once. Nothing during a job redraws Rhino's
   viewports. Object loading runs in 16 ms slices on the UI thread; fingerprinting, normalisation and the scene build run
   on background threads (§5.4 timing).
 
@@ -1221,7 +1223,7 @@ next worker batch without restarting Rhino or expiring a solution; an active bat
 
 The tooltip explains: more views run at once **if memory allows**, and the memory check may start fewer. Each view
 uses its own background Rhino with a full copy of the scene. Each view gets somewhat slower, but the whole set
-finishes sooner. It helps only drawing sets of **2+ views**. Measured on 32 threads, four plans took **217 s with
+finishes sooner. It helps only drawing sets of **2+ views** (with the M2D+ engine, of 2+ sections). Measured on 32 threads, four plans took **217 s with
 2 workers** and **131 s with 4** (one measured run; see [worker design](drawing-workers.md)). CPU and memory
 ceilings, per-worker caps and Job Objects still apply.
 

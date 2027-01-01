@@ -26,12 +26,19 @@ internal static class IntervalProjection
     internal const string Meshing = IntervalPolicy.Label + " meshing", Edges = IntervalPolicy.Label + " edges",
         Outlines = IntervalPolicy.Label + " silhouettes", Lines = IntervalPolicy.Label + " classification";
 
+    /// <summary>Sees what the engine is given. Only the bench sets it.</summary>
+    internal static Action<RasterBuffer.Triangle[], IReadOnlyList<IntervalLine>, double>? Given;
+
     internal static Result Solve(IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame, double tolerance, double angle,
-        double millimetresPerUnit, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token, DrawingGeometry? store = null)
+        double millimetresPerUnit, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token, DrawingGeometry? store = null, bool finestOnly = false)
     {
         var finest = IntervalPolicy.MeshTolerance(tolerance, millimetresPerUnit);
         if (budgetBytes <= DrawingGeometry.Reservation || view.Cut is not null || store is { Retired: true }) store = null;
-        var (result, coarser) = IntervalPolicy.WithinMemory(finest, millimetresPerUnit, mesh =>
+        if (finestOnly) return With(finest);
+        var (result, coarser) = IntervalPolicy.WithinMemory(finest, millimetresPerUnit, With);
+        return result with { Coarser = coarser };
+
+        Result With(double mesh)
         {
             Result Attempt(DrawingGeometry? cache) =>
                 Draw(inputs, view, frame, tolerance, angle, mesh, IntervalPolicy.FreeCurveError(finest, mesh),
@@ -48,8 +55,7 @@ internal static class IntervalProjection
             }
             store!.Clear();
             return Attempt(null);
-        });
-        return result with { Coarser = coarser };
+        }
     }
     private static Result Draw(IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame, double tolerance, double angle,
         double meshTolerance, double freeCurveError, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token, DrawingGeometry? store, DrawingGeometry? counts)
@@ -97,8 +103,9 @@ internal static class IntervalProjection
                 { var p = batch.Local(point.Location); pointLine[i] = lines.Count; lines.Add(new([p.X, p.Y, p.Z])); }
 
             var held = checked(batch.RetainedBytes + sampleBytes);
+            Given?.Invoke(batch.Triangles, lines, tolerance);
             var solved = IntervalEngine.Solve(batch.Triangles, lines, tolerance, threads,
-                budgetBytes - held - batch.CandidateBytes, token, store?.Cells);
+                budgetBytes - held - batch.CandidateBytes, token);
             batch.RetainedBytes = checked(held + solved.EstimatedBytes);
 
             var pieces = solved.Pieces; var first = new int[lines.Count + 1];

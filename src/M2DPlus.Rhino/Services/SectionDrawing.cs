@@ -252,7 +252,7 @@ internal static class SectionDrawing
 
         }
         catch (OperationCanceledException) { result.Reuse = DrawingReuse.NonReusable; result.Dispose(); throw; }
-        catch (Exception ex) when (view.Settings?.Visibility.UsesMeshes() != true || ProjectionRoute.CanFallback(ex))
+        catch (Exception ex) when (view.Settings?.Visibility.UsesMeshes() != true || ProjectionRoute.Handles(ex, settings))
         { result.Reuse = DrawingReuse.NonReusable; result.Dispose(); result.Error = ex.Message; }
         catch { result.Dispose(); throw; }
         finally

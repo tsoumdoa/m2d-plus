@@ -1,4 +1,3 @@
-using M2DPlus.Core.Experimental.IntervalVisibility;
 using M2DPlus.Rhino.Services;
 using Rhino.Geometry;
 
@@ -7,7 +6,7 @@ namespace M2DPlus.Rhino.Experimental.IntervalVisibility;
 /// <summary>Per scene-cache or worker, shared across revisions. Only managed, immutable world coordinates.</summary>
 internal sealed class DrawingGeometry
 {
-    internal const long Reservation = 192L << 20; // 152 MiB geometry, 8 MiB counts plus two 16 MiB cell generations
+    internal const long Reservation = 160L << 20; // 152 MiB geometry plus 8 MiB counts
     internal readonly record struct Key(string Source, string Definition, Transform Placement, double Tolerance, double Mesh)
     {
         // Without the placement, whose hash is a call into Rhino: our own threads use keys too.
@@ -48,8 +47,6 @@ internal sealed class DrawingGeometry
     internal long Available { get { lock (_bodies) return _retired ? 0 : (152L << 20) - _bytes; } }
     private volatile bool _retired;
     internal bool Retired => _retired;
-    private IntervalEngine.CellCache _cells = new();
-    internal IntervalEngine.CellCache? Cells { get { lock (_bodies) return _retired ? null : _cells; } }
     internal long Hits => Interlocked.Read(ref _hits);
     private long _hits;
 
@@ -99,8 +96,6 @@ internal sealed class DrawingGeometry
         {
             _bodies.Clear();
             _bytes = 0;
-            _cells.Clear();
-            _cells = new();
         }
     }
 

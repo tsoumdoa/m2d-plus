@@ -14,16 +14,17 @@ the default, and its output, settings text and keys are unchanged.
    [the mesher](#the-mesher).
 3. `IntervalEngine` (Core) computes where triangles hide each line. A triangle hides a straight
    segment where four linear conditions hold, so each hidden stretch is solved directly. There
-   are no pixels and no samples. The work is divided over boxes of the drawing plane, and stops
-   at the first solid layer in each box. Two cuts in a row that leave most of the pairs of a line and a triangle end it
-   too: lines stacked at one height, such as a floor seen edge-on, never come apart.
+   are no pixels and no samples. Every line is solved on its own. It goes down a tree of boxes to the triangles near it, large ones
+   first, and stops when nothing of it is left. Up to 16 segments in a row go together, and one instruction tests a segment
+   against four triangles on most processors. Threads share only the finished tree.
 4. The pieces are cut from the true curves and go through the ordinary crop, Cut precedence,
    min visible, tree/Key, placement, preview and Bake.
 
-The result does not depend on the number of threads: ties are broken on index. Whether a triangle hides
-a line is decided from those two alone (for an outline and its own face, from that whole face), and boxes only leave out what a kept triangle hides as well.
-One more surface in front therefore never brings a line back. A test checks this on random scenes,
-and another compares the engine with the plain rule, every line against every triangle.
+The hidden part of a line is the union of what each triangle hides, so neither the number of threads nor the order of the triangles
+changes a single bit of it. Whether a triangle hides a line is decided from those two alone (for an outline and its own face, from that
+whole face), and the tree only leaves out triangles that do not reach the line. One more surface in front therefore never brings a line
+back. A test checks this on random scenes, another compares the engine with the plain rule, every line against every triangle, and a
+third keeps every bit as it is.
 
 ## The mesher
 
@@ -121,17 +122,39 @@ Known limits:
 - A free curve that passes behind a face at a flat angle shows until it is 0.25 mm deep, so it can leave a short stub at a joint.
   That is with the usual 0.1 mm mesh. A finer drawing tolerance makes it less, a coarser one or a coarser mesh more.
 
+## Where it draws
+
+M2D+ draws in Rhino's own process when the job fits in memory (owner, 2027-01-01). Starting a worker, sending it the scene and taking the
+drawing back is more than half of [what a user waits for](#tests-and-bench). The price: a crash in Rhino's own code closes Rhino, and Rhino itself
+grows while it draws, by about 2.5 GB for a large building.
+
+- All views of the request must be M2D+, and at most one of them a section. Uncut views share the kept meshes, so they are quick one after
+  another. Sections share nothing and are cut on one thread, so workers finish two of them sooner, side by side.
+- [`IntervalMemory`](#memory) decides, with the memory that is free: before the job waits for Rhino's native slot, when it has it, and before each
+  further view, because the drawings that are done stay in memory.
+- Only the finest mesh is tried. If memory refuses it, or anything ordinary fails, the whole job is handed on to
+  [the route of the other engines](../../../../docs/design/drawing-workers.md#which-drawings-come-here), and Info says why. Coarser meshes and HLD exist
+  only there. Of uncut views the number of triangles stays known, so the next try can end before it meshes anything.
+
 ## When HLD takes over
 
 The engine draws the whole view or none of it. Unknown geometry, bounds that are not finite, a face
-that cannot be meshed, or any ordinary failure sends the complete batch to HLD with a grey remark.
-Cancellation and critical failures (out of memory, access violation) propagate and never start HLD.
+that cannot be meshed, or any ordinary failure sends the complete batch to HLD with a grey remark. A job in Rhino's process is
+[handed on](#where-it-draws) first. Cancellation and critical failures (out of memory, access violation) propagate: they are not handed on and never start HLD.
 Cut-only and zero-depth views keep their path without projection.
 
 ## Memory
 
-The reservation, worker sizing and macOS check are Raster's (`RasterPolicy`). The view gets the finest mesh that fits: 0.1, 0.2, 0.4 or
-0.8 mm, after the drawing tolerance itself (at least 0.01 mm) where that is finer, with a grey remark when it is not the first. If none fits, HLD draws the view.
+**In Rhino's process** nothing enforces a limit, so a job starts only when it fits. It may take 35 % of the RAM, but no more than 60 % of what is
+free (`InProcessPolicy`). The estimate for preparing the scene comes off first, and the engine may count a third of the rest, at least
+64 MiB. A third, because its tables are not all: Rhino's own memory, the capture and the finished drawing come on top. In a first drawing the process
+grew by 2.3 (jh-iso), 2.6 (jh-plan), 3.1 (owner-2 Plan A) and 3.0 times (owner-2 Top) what the engine counted. Each further view of a set
+adds its finished drawing, about 0.5 GB for owner-2. So owner-2 Top is drawn here with 4.2 GiB free and jh-iso with 1.0. A worker for owner-2 Top,
+sized for HLD and with room for its reply, asks for about 12 GiB: what memory refuses here seldom fits there.
+
+**In a worker**, and wherever else a job is handed on to, the reservation, worker sizing and macOS check are Raster's (`RasterPolicy`). The view
+gets the finest mesh that fits: 0.1, 0.2, 0.4 or 0.8 mm, after the drawing tolerance itself (at least 0.01 mm) where that is finer, with a
+grey remark when it is not the first. If none fits, HLD draws the view.
 Triangles are charged as each body is finished, and a mesh that goes over the budget stops there.
 
 A coarser drawing can be reused after an edit when it had the full reservation: that follows from the scene's cost, which
@@ -146,13 +169,13 @@ of owner-2 Top grows the process by 2.0 GiB, of which the engine counts 0.7. Bef
 own mesher holds while it works, about 15 KB for a plain box: 0.45 GiB for 32,000 of them.
 These are estimates, not hard limits; the worker's Job Object is the hard limit.
 
-## Drawing geometry and incremental visibility
+## Drawing geometry
 
-For uncut views with the full projection reservation, each scene cache or worker retains managed world-space Brep mesh vertices, indices and local face IDs across solves. The source identity, definition fingerprint, exact placement and tolerances must match. Face IDs are rebased to the current batch and vertices are projected from world coordinates on each solve. Bounds can be reused for the same transform. Changed bodies, cuts and temporary geometry without a matching prepared source take the normal path. Mesh inputs still need native topology for their edges.
+For uncut views with more than its 160 MiB to spend, each scene cache or worker retains managed world-space Brep mesh vertices, indices and local face IDs across solves. The source identity, definition fingerprint, exact placement and tolerances must match. Face IDs are rebased to the current batch and vertices are projected from world coordinates on each solve. Bounds can be reused for the same transform. Changed bodies, cuts and temporary geometry without a matching prepared source take the normal path. Mesh inputs still need native topology for their edges.
 
-The engine always rebuilds the grid, covers, clipped stroke segments and triangle membership. It compares each occupied cell against the previous completed grid using SHA-256 over its ordered triangle IDs and coordinates, segment indices, clipped ranges, segment coordinates, face IDs, error allowances, origin and tolerances. Only matching cells reuse hidden intervals. The engine recomputes the remaining cells and merges intervals into new pieces from current curves. A different grid or ordering can reduce reuse. The cached intervals never hold Rhino objects or published output.
+Hidden lines are computed anew on every solve. For owner-2 Top, with 978,000 triangles and 2.75 million segments, that takes 0.2 s on 16 threads.
 
-The 192 MiB allowance includes 152 MiB of geometry, 8 MiB of triangle counts and two 16 MiB grids. Old geometry is trimmed under pressure. Recorded per-body counts can skip a fine attempt when their total exceeds the full budget. Every decision uses the current budget. A refusal due to cache pressure retries the same tolerance without the cache before considering coarser meshes. Clearing the scene cache or closing a tracked document retires the store. A view without a full cache reservation releases retained geometry before drawing. A worker restart loses it. There is no disk cache or cross-process sharing.
+The 160 MiB allowance is 152 MiB of geometry and 8 MiB of triangle counts. Old geometry is trimmed under pressure. Recorded per-body counts can skip a fine attempt when their total exceeds the full budget. Every decision uses the current budget. A refusal due to cache pressure retries the same tolerance without the cache before considering coarser meshes. Clearing the scene cache or closing a tracked document retires the store. A view with less to spend, or a set with a section in it, releases retained geometry before drawing. A worker restart loses it. There is no disk cache or cross-process sharing.
 
 See [the real-model measurements](../../../../docs/research/incremental-drawing.md).
 
@@ -168,15 +191,17 @@ The name shown to users is defined once, in `IntervalPolicy`.
 ## Native calls
 
 Reading Breps, Rhino's mesher, topology and silhouettes run one after another in Rhino's process and in parallel only in
-our own workers. Sampling and cutting lines runs in parallel everywhere, on owned curve copies. This
+our own workers. All components share one native slot, so only one drawing at a time calls Rhino there. Cancel waits for the call that is running,
+at most 0.1 s in owner-2. Sampling and cutting lines runs in parallel everywhere, on owned curve copies. This
 is Raster's documented exception (owner, 2026-11-30), used here in the same way.
 
 ## Tests and bench
 
-- `IntervalVisibilityTests`, `IntervalRuleTests`, `IntervalSettingTests`, `EngineKeyTextTests` (Core): no Rhino needed.
+- `IntervalVisibilityTests`, `IntervalRuleTests`, `IntervalMemoryTests`, `IntervalSettingTests`, `EngineKeyTextTests` (Core): no Rhino needed.
   `SurfaceMeshingOutlineTests` compares outlines of random bent sheets, level and sloping, and of rings with what is truly in front of them.
-- `IntervalVisibilityRhinoTests` and `SurfaceMeshingRhinoTests` (licensed): see the [test instructions](../../../../tests/M2DPlus.Rhino.Tests/README.md).
+- `IntervalVisibilityRhinoTests`, `IntervalVisibilityRouteTests` and `SurfaceMeshingRhinoTests` (licensed): see the [test instructions](../../../../tests/M2DPlus.Rhino.Tests/README.md).
 - `tools/worker-bench/Run-M2DBench.ps1`: see the [bench instructions](../../../../tools/worker-bench/README.md).
+  `tools/interval-lab` times `IntervalEngine` alone, without Rhino, on what it was given for a view.
 
 Drawing times on .NET 10, 16 threads, in seconds. M2D+ on 2027-01-01, in brackets before long facets and our own mesher: the
 first drawing in a fresh process, median of three. Raster (median of three) and HLD (once) on 2026-12-23:
@@ -208,17 +233,33 @@ Peak memory of the process in the first drawing, in GiB, of which Rhino and the 
 In Rhino's process the largest part is now Rhino's silhouettes, one body after another: 4.1 of 9.7 s for owner-2 Top. Meshing takes 1.7 s, before 26.3.
 In a section it is the cutting, which all engines share.
 
-**What a user waits for** is longer than the drawing. On Windows all but small scenes go to a worker, because the estimate that decides it
-(`RasterPolicy`, `SceneCost`) still expects the triangles of Rhino's usual mesh and the memory HLD would need. Starting the worker, sending the scene
-and taking the drawing back then weigh more than the engine. From reading the document to the finished drawing, in seconds, in brackets before:
+**What a user waits for** is longer than the drawing. In a worker, starting it, sending the scene and taking the drawing back weigh more than
+the engine, which is why M2D+ [draws in Rhino's process](#where-it-draws) when it can. From a change in the document to the component's new
+output, in Rhino's process and in brackets through a worker:
 
-| View | First, worker | First, Rhino | One object moved, worker | One object moved, Rhino |
+| View | First drawing, s | One object moved, s | Longest hold of the UI, s | Rhino's peak memory, GiB |
 | --- | --- | --- | --- | --- |
-| jh-iso | 7.5 (10.6) | 2.4 (3.5) | 3.5 (3.5) | 1.1 (1.1) |
-| owner-2 Top | 16.9 (19.4) | 10.3 (29.8) | 8.9 (11.4) | 7.1 (16.4) |
+| jh-iso | 4.8 (10.7) | 2.5 (5.1) | 0.16 (0.20) | 0.8 (1.6) |
+| jh-plan (section) | 4.6 (8.5) | 4.5 (5.1) | 0.13 (0.14) | 0.4 (0.6) |
+| owner-2 Plan A (section) | 25.2 (28.3) | 17.2 (18.5) | 0.12 (0.14) | 1.6 (1.8) |
+| owner-2 Top | 11.6 (19.0) | 10.2 (11.7) | 0.22 (0.22) | 2.9 (3.5) |
 
-One round on a quiet PC. Two more through the worker, on a busy one, gave the same order. Drawing in Rhino's process was forced here. Through the worker, long facets
-with Rhino's mesher are as good as our mesher. Before, owner-2 Top came close to the worker's memory limit and sometimes had to start over in a larger one.
+Medians of three rounds on a busy PC with 32 threads, two for Plan A, one route right after the other. With only 8 threads the UI was not held
+longer either. After an edit the worker is already running, so less is won, and Rhino's silhouettes take some of it back: they run on one thread
+here and on all of them in a worker, 4.1 against 0.5 s for owner-2 Top.
+
+Sets of views in seconds, one after another in Rhino's process and in brackets side by side in workers, one run each:
+
+| Set | First drawing | One object moved |
+| --- | --- | --- |
+| jh, four uncut views | 9.0 (12.2) | 7.8 (10.3) |
+| jh, eight uncut views | 15.1 (21.3) | 13.9 (21.5) |
+| owner-2, four uncut views | 25.2 (27.9) | 24.5 (21.2) |
+| jh, two sections | 7.4 (8.2) | 6.2 (6.1) |
+| owner-2, two sections | 40.1 (29.5) | 32.7 (21.5) |
+
+That was with up to four workers at once, each with 2.5 GB for owner-2. With fewer than 32 threads there are
+[one or two](../../../../docs/design/drawing-workers.md#pool-and-admission).
 
 The drawings of 2027-01-01 against HLD, in metres of line, in brackets before long facets, the rule for free curves and our own
 mesher. HLD makes mistakes too, and its own result moves by a metre or two from run to run, so this is a difference and not an error:

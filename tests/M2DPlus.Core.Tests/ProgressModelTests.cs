@@ -44,6 +44,15 @@ public sealed class ProgressModelTests
         Assert.Equal(last, model.Update(new(JobPhase.Drawing, 1, 8), time).Fraction);
     }
 
+    [Theory]
+    [InlineData(.2, 0)]
+    [InlineData(.5, 0)]
+    [InlineData(1.5, 100)]
+    [InlineData(3, 250)]
+    [InlineData(40, 250)]
+    public void AChangeWaitsForTheNextOneOnlyAfterASlowDrawing(double seconds, int milliseconds) =>
+        Assert.Equal(milliseconds, new StageTimes(seconds / 4, seconds / 4, seconds / 4, seconds / 4).Debounce);
+
     [Fact]
     public void DefaultWeightsGiveEachStageItsShare()
     {
@@ -146,6 +155,10 @@ public sealed class ProgressModelTests
         Assert.Null(ViewSteps.Of("native ray verification"));
         Assert.Null(ViewSteps.Of("exact curved"));
         Assert.Equal(ViewSteps.Output, ViewSteps.Of("output construction"));
+        Assert.Equal(ViewSteps.Meshing, ViewSteps.Of("M2D+ meshing"));
+        Assert.Equal(ViewSteps.Outlines, ViewSteps.Of("M2D+ edges"));
+        Assert.Equal(ViewSteps.Outlines, ViewSteps.Of("M2D+ silhouettes"));
+        Assert.Equal(ViewSteps.Lines, ViewSteps.Of("M2D+ classification"));
         Assert.Null(ViewSteps.Of("normalisation"));
     }
 
