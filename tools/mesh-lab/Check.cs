@@ -82,7 +82,7 @@ internal static class Check
                 }
         var open = sides.Where(s => s.Value % 2 == 1).Select(s => s.Key).ToArray();
         var gap = 0d;
-        if (open.Length > 4000) return (open.Length, double.PositiveInfinity);
+        if (open.Length > 12000) return (open.Length, double.PositiveInfinity);
         for (var i = 0; i < open.Length; i++)
             for (var k = 1; k < 4; k++)
             {

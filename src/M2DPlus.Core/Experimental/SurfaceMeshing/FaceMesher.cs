@@ -245,6 +245,8 @@ internal sealed class FaceMesher(double tolerance)
             var allowed = Math.Max(_allowed, 1.01 * off + .1 * tolerance);
 
             var (ax, ay) = _plane.Point(a); var (bx, by) = _plane.Point(b); var (cx, cy) = _plane.Point(c);
+            if (_points.Count > most) throw new BadGeometry("a face needs too many points");
+            if (Fold(_grid.FoldU, ax, ay, bx, by, cx, cy, false) || Fold(_grid.FoldV, ay, ax, by, bx, cy, cx, true)) continue;
             double worst = allowed, x = 0, y = 0; var found = false;
             void Look(double atX, double atY, Vec flat)
             {
@@ -262,8 +264,7 @@ internal sealed class FaceMesher(double tolerance)
                 (x, y) = ab == longest ? ((ax + bx) / 2, (ay + by) / 2) : bc == longest ? ((bx + cx) / 2, (by + cy) / 2) : ((cx + ax) / 2, (cy + ay) / 2);
             }
             if (!found) continue;
-            if (_points.Count > most) throw new BadGeometry("a face needs too many points");
-            if (Fold(_grid.FoldU, ax, ay, bx, by, cx, cy, false) || Fold(_grid.FoldV, ay, ax, by, bx, cy, cx, true) || Insert(x, y)) continue;
+            if (Insert(x, y)) continue;
             // That was the middle of a boundary side, which stays. A point inside may still help the rest of the triangle.
             double midX = (ax + bx + cx) / 3, midY = (ay + by + cy) / 3;
             if ((Distance(midX, midY, (pa + pb + pc) * (1 / 3d), longest) > allowed || Turned(pa, pb, pc, longest, midX, midY)) && !Insert(midX, midY))
@@ -281,7 +282,7 @@ internal sealed class FaceMesher(double tolerance)
         return Vec.Dot(n, Vec.Cross(_surface.Du, _surface.Dv)) < 0;
     }
 
-    /// <summary>A triangle that lies across a fold is best cut there. False when it does not, or has corners there already.</summary>
+    /// <summary>Cuts a triangle that lies across a fold. False when it does not, or has corners there already.</summary>
     private bool Fold(bool[] folds, double a, double a1, double b, double b1, double c, double c1, bool swapped)
     {
         double low = Math.Min(a, Math.Min(b, c)), high = Math.Max(a, Math.Max(b, c)), margin = .01 * (high - low);
