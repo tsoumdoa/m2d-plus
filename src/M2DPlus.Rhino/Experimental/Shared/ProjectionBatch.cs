@@ -194,7 +194,7 @@ internal sealed class ProjectionBatch
             // These retained indices are covered by the per-triangle mesh envelope.
             var minimumCount = batch.Sum(p => (long)p.Mesh.Faces.Count);
             var identity = store is null ? null : DrawingGeometry.Identify(_inputs[i], _tolerance, meshTolerance);
-            if (identity is { } partialKey) store!.RecordCount(partialKey, minimumCount);
+            if (identity is { } partialKey) store!.RecordCount(partialKey, minimumCount, complete: false);
             if (_meshBytes(Interlocked.Add(ref meshTriangles, minimumCount)) > _budget)
                 throw new MemoryRefusal(_engine + " memory admission: tessellation exceeds projection budget");
             var faces = meshFaces[i] = new int[batch.Count][];

@@ -309,6 +309,49 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         Assert.Null(live.Cells);
     });
 
+    [RhinoFact] public void AutomaticDepthReleasesDrawingGeometry() => host.Run(() =>
+    {
+        using var doc = Document(.1);
+        using var cache = new SceneCache();
+        using var box = Cube();
+        using var scene = BaselineTests.Capture(doc, cache, [new(box, [], "box")]);
+        var view = View(scene.Value, "Top");
+        view = view with { Settings = Settings.Resolve([new("depth", view.Name, view.Kind, false, 20, .1, null)],
+            [["visibility=m2d\ndepth=5\nfarclip=noline"]], DocumentUnits.Millimetres).Views[0] };
+        Assert.Null(view.Cut);
+        Assert.NotNull(ViewSourceCull.ResolveView(view, scene.Value.Bounds, .1).Cut);
+        var retained = scene.Value.GeometryStore!;
+        using var drawing = Solve(scene.Value, view);
+        Assert.True(retained.Retired);
+    });
+
+    [RhinoFact] public void RetryProbesPartialQuadCountsAndRechecksTheSample() => host.Run(() =>
+    {
+        using var box = Cube();
+        var inputs = Enumerable.Range(0, 32).Select(i => new VisibilityInput(box, new PreparedLeaf("b" + i, [], box)
+            { DefinitionKey = "box", Placement = Transform.Identity })).ToArray();
+        DrawingGeometry.Key Key(int i) => DrawingGeometry.Identify(inputs[i], .1, .1)!.Value;
+        var cache = new DrawingGeometry();
+        cache.Remember(Key(0) with { Mesh = .2 }, new([], 0, 1000, true, Transform.Identity, box.GetBoundingBox(true)));
+        for (var i = 0; i < 31; i++) cache.RecordCount(Key(i), 10);
+        cache.RecordCount(Key(31), 100, complete: false);
+        var probes = 0;
+        long Count(VisibilityInput input)
+        {
+            Assert.Same(inputs[31], input);
+            probes++;
+            cache.RecordCount(Key(31), 200);
+            return 200;
+        }
+        // The last body has 100 quads. The raw total fits, but the sampled count does not.
+        var budget = RasterPolicy.MeshBytes(2000);
+        Assert.False(cache.Exceeds(inputs, .1, .1, budget, 16));
+        Assert.True(cache.CanProveRefusal(inputs, .1, .1, budget, 16, Count));
+        Assert.Equal(1, probes);
+        Assert.False(cache.Exceeds(inputs, .1, .1, budget));
+        Assert.True(cache.Exceeds(inputs, .1, .1, RasterPolicy.MeshBytes(500)));
+    });
+
     [RhinoFact] public void FullBudgetRetryRecordsTheUnsampledBodiesThatForceACoarserMesh() => host.Run(() =>
     {
         using var ball = new Sphere(Point3d.Origin, 3000).ToBrep();

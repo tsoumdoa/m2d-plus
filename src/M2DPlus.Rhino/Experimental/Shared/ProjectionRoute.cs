@@ -35,7 +35,7 @@ internal static class ProjectionRoute
             var budget = settings.MeshEngineBudgetBytes;
             if (!HostPlatform.IsolatedWorkers) budget = Math.Min(budget,
                 InProcessPolicy.Budget(HostPlatform.SafeMemory()) - scene.Cost.Estimate(1) + scene.Cost.NativeHldWorkingBytes);
-            if (budget < RasterPolicy.ProjectionEstimate(scene.Cost)) scene.SectionVerdicts.ReleaseGeometry();
+            if (view.Cut is not null || budget < RasterPolicy.ProjectionEstimate(scene.Cost)) scene.SectionVerdicts.ReleaseGeometry();
             if (budget < RasterPolicy.MinimumProjection(scene.Cost))
                 throw new NotSupportedException(engine + " memory admission: insufficient reserved projection budget");
             settings.MeshEngineStarting?.Invoke();

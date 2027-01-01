@@ -14,18 +14,18 @@ internal sealed class DrawingGeometry
     private readonly Dictionary<Key, Body> _bodies = [];
     // A refused fine mesh can dominate every subsequent edit. Only retain proven
     // lower bounds, never an extrapolated sample or a transient memory failure.
-    private readonly Dictionary<Key, long> _minimum = [];
+    private readonly Dictionary<Key, (long Value, bool Complete)> _minimum = [];
     private long _countBytes;
-    internal void RecordCount(Key key, long count)
+    internal void RecordCount(Key key, long count, bool complete = true)
     {
         lock (_bodies)
         {
             if (_retired) return;
-            if (_minimum.TryGetValue(key, out var known)) { _minimum[key] = Math.Max(known, count); return; }
+            if (_minimum.TryGetValue(key, out var known)) { _minimum[key] = (Math.Max(known.Value, count), known.Complete || complete); return; }
             var size = 768L + 2L * (key.Source.Length + key.Definition.Length);
             if (_countBytes + size > 8L << 20) return;
             _countBytes += size;
-            _minimum.Add(key, count);
+            _minimum.Add(key, (count, complete));
         }
     }
 
@@ -37,7 +37,7 @@ internal sealed class DrawingGeometry
             for (int i = 0; i < inputs.Count; i++)
             {
                 if (Identify(inputs[i], tolerance, mesh) is not { } key) continue;
-                var minimum = _minimum.GetValueOrDefault(key);
+                var minimum = _minimum.GetValueOrDefault(key).Value;
                 count += minimum;
                 if (sampleCount > 0 && (i + 1) % sampleStep == 0) sample += minimum;
             }
@@ -50,7 +50,7 @@ internal sealed class DrawingGeometry
     // An edit can remove the last count that proved a fine mesh too large. Probe
     // only missing bodies, one at a time, before sacrificing the coarse cache.
     internal bool CanProveRefusal(IReadOnlyList<VisibilityInput> inputs, double tolerance, double mesh,
-        long budget, Func<VisibilityInput, long> census)
+        long budget, int step, Func<VisibilityInput, long> census)
     {
         long total = 0;
         var missing = new List<VisibilityInput>();
@@ -60,7 +60,7 @@ internal sealed class DrawingGeometry
             foreach (var input in inputs)
             {
                 if (Identify(input, tolerance, mesh) is not { } key) continue;
-                if (_minimum.TryGetValue(key, out var count)) total += count;
+                if (_minimum.TryGetValue(key, out var count) && count.Complete) total += count.Value;
                 else missing.Add(input);
             }
         }
@@ -69,7 +69,7 @@ internal sealed class DrawingGeometry
             total += census(input);
             if (Core.Experimental.RasterVisibility.RasterPolicy.MeshBytes(total) > budget) return true;
         }
-        return false;
+        return Exceeds(inputs, tolerance, mesh, budget, step);
     }
 
     private long _bytes;

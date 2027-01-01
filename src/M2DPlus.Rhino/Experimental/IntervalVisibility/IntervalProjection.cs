@@ -50,7 +50,7 @@ internal static class IntervalProjection
             Result Retry(DrawingGeometry retained)
             {
                 bool refused;
-                try { refused = retained.CanProveRefusal(inputs, tolerance, mesh, budgetBytes, Census); }
+                try { refused = retained.CanProveRefusal(inputs, tolerance, mesh, budgetBytes, step, Census); }
                 catch (MemoryRefusal)
                 {
                     // A probe can hit the reduced limit without proving full-budget refusal.

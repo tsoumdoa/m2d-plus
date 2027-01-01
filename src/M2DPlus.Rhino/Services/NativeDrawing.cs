@@ -236,9 +236,10 @@ public static class NativeDrawing
                 try
                 {
                     if (settings.AdmitInSlot?.Invoke() is { } refusal) throw new InvalidOperationException(refusal);
-                    // Release retained data before preparing a batch that cannot reserve it.
-                    if (meshBytes < RasterPolicy.ProjectionEstimate(scene.Cost) ||
-                        views.Any(v => v.Cut != null || v.Settings is not { CutOnly: false, Visibility: VisibilityMode.Interval }))
+                    bool CanRetain(ViewRequest v) => v.Settings is { CutOnly: false, Visibility: VisibilityMode.Interval } effective &&
+                        ViewSourceCull.ResolveView(v, scene.Bounds, effective.Tolerance).Cut is null;
+                    // Depth can introduce a cut even for a view with no authored section.
+                    if (meshBytes < RasterPolicy.ProjectionEstimate(scene.Cost) || views.Any(v => !CanRetain(v)))
                         scene.SectionVerdicts.ReleaseGeometry();
                     progress?.Report(new(JobPhase.Preparing, 0, scene.SourceCount));
                     var prepareTimer = Stopwatch.StartNew();
@@ -249,7 +250,7 @@ public static class NativeDrawing
                     for (var index = 0; index < views.Count; index++)
                     {
                         ct.ThrowIfCancellationRequested();
-                        if (index > 0 && (views[index].Cut != null || views[index].Settings is not { CutOnly: false, Visibility: VisibilityMode.Interval }))
+                        if (index > 0 && !CanRetain(views[index]))
                             scene.SectionVerdicts.ReleaseGeometry();
                         var name = views[index].Name; var at = index;
                         progress?.Report(new(JobPhase.Drawing, index, views.Count) { View = name });
