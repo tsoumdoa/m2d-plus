@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using M2DPlus.Core.Experimental;
 using M2DPlus.Core.Experimental.IntervalVisibility;
 using Xunit;
@@ -22,22 +24,13 @@ public sealed class IntervalRuleTests
         Assert.Equal(500, Hidden([sliver], new IntervalLine([500, width / 4, 0, 1500, width / 4, 0])), 3);
     }
 
-    [Fact] public void ALineOnAGridLineIsNotLost()
+    [Fact] public void NoLineShowsThroughWhereTwoTrianglesMeet()
     {
-        // 12,544 triangles make a seven by seven grid. Lines on every value that rounding can put on either side of a grid line.
+        // A plate of two triangles in front of thousands in one spot, which no box can tell apart.
         List<Triangle> triangles = [Tri(0, -550, -550, 100, 550, -550, 100, 550, 550, 100), Tri(0, -550, -550, 100, 550, 550, 100, -550, 550, 100)];
         while (triangles.Count < 12544) triangles.Add(Tri(1, 0, 0, -500, 1, 0, -500, 0, 1, -500));
-        List<IntervalLine> lines = [];
-        for (var i = 0; i < 20000; i++) { var y = -500 + i / 19999d * 1000; lines.Add(new([-400, y, 0, 400, y, 0])); }
-        for (var k = 1; k < 7; k++)
-        {
-            var y = -500 + k * (1000 / 7d); for (var i = 0; i < 3; i++) y = Math.BitDecrement(y);
-            for (var i = 0; i < 6; i++, y = Math.BitIncrement(y)) { lines.Add(new([-400, y, 0, 400, y, 0])); lines.Add(new([y, -400, 0, y, 400, 0])); }
-        }
+        var lines = Enumerable.Range(0, 20000).Select(i => -500 + i / 19999d * 1000).Select(y => new IntervalLine([-400, y, 0, 400, y, 0]));
         Assert.DoesNotContain(Solve([.. triangles], [.. lines]), p => p.Visible);
-        // The same with two lines for the extent only, which puts the grid lines at the sampled lines themselves.
-        IntervalLine[] few = [new([-500, -500, 0, 500, -500, 0]), new([-500, 500, 0, 500, 500, 0]), .. lines.Skip(20000)];
-        Assert.DoesNotContain(Solve([.. triangles], few), p => p.Visible);
     }
 
     [Fact] public void ACoverReplacesOnlyWhatItHidesItself()
@@ -230,7 +223,7 @@ public sealed class IntervalRuleTests
         Assert.Equal(.08, Hidden([Tri(0, -10, -10, 100, 100, -10, 100, -10, 100, 100)], new([10, 10, 0, 10.08, 10, 0]), new([0, 0, 0, 1e10, 0, 0])), 6);
     }
 
-    [Fact] public void FarAwayLinesDoNotPutTheWholeDrawingIntoOneCell()
+    [Fact] public void FarAwayLinesDoNotMakeTheOthersSearchLonger()
     {
         // A block of 100 by 100 small plates, then the same with a boundary 10,000 times wider.
         List<Triangle> triangles = []; List<IntervalLine> lines = [];
@@ -241,12 +234,15 @@ public sealed class IntervalRuleTests
         }
         const double r = 5e5; IntervalLine[] boundary = [new([-r, -r, -9, r, -r, -9]), new([r, -r, -9, r, r, -9]), new([r, r, -9, -r, r, -9]), new([-r, r, -9, -r, -r, -9])];
         var near = IntervalEngine.Solve([.. triangles], lines, Tolerance, 1); var far = IntervalEngine.Solve([.. triangles], [.. lines, .. boundary], Tolerance, 1);
-        Assert.True(near.Cells > 40 && far.Cells * 2 > near.Cells, $"{near.Cells} cells with work, {far.Cells} with the boundary");
+        Assert.True(near.Visits < lines.Count * 60 && far.Visits < near.Visits * 1.5, $"{near.Visits} visits, {far.Visits} with the boundary");
         Assert.Equal(near.Pieces.Length + 4, far.Pieces.Length);
         foreach (var (a, b) in near.Pieces.Zip(far.Pieces)) Assert.True(a.Line == b.Line && a.Visible == b.Visible && Math.Abs(a.From - b.From) < 1e-3 && Math.Abs(a.To - b.To) < 1e-3, $"{a} {b}");
+        // The box of a line across the block holds every plate, but the line goes only to those along its way.
+        var across = IntervalEngine.Solve([.. triangles], [new([0, 1, 0, 99, 100, 0])], Tolerance, 1);
+        Assert.True(across.Pieces.Length > 150 && across.Visits < 1200, $"{across.Pieces.Length} pieces, {across.Visits} visits");
     }
 
-    /// <summary>Lines and faces that often lie about the tolerance apart, some steep, some a line's own, with lines enough to split boxes.
+    /// <summary>Lines and faces that often lie about the tolerance apart, some steep, some a line's own, with more lines than a thread takes at a time.
     /// With outlines every line is one, often on the same face as half of the triangles.</summary>
     private static (Triangle[] Triangles, IntervalLine[] Lines) Tangle(int seed, int faces, bool outlines = false)
     {
@@ -331,6 +327,22 @@ public sealed class IntervalRuleTests
             }
         }
         Assert.InRange(hidden, .1 * scenes * 60, .98 * scenes * 60); Assert.True(split > scenes * 20);
+    }
+
+    /// <summary>Drawings that are kept are compared by IntervalPolicy.Identity, which must change when a single bit of a piece does.</summary>
+    [Theory] [InlineData(5000, 60, 40, false, "420867DE51E7BDD0")] [InlineData(5100, 2000, 8, false, "58D9F258C2D5D62B")] [InlineData(5200, 300, 24, true, "26A15006645FFA06")]
+    public void NoBitChangesWithoutANewIdentity(int seed, int faces, int scenes, bool outlines, string digest)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        for (var s = 0; s < scenes; s++)
+        {
+            var (triangles, lines) = Tangle(seed + s, faces, outlines); var through = lines[s] with { Points = [.. lines.SelectMany(l => l.Points)] }; // one long line through the ends of all
+            var pieces = IntervalEngine.Solve(triangles, [.. lines, through], Tolerance, 1 + s % 4).Pieces;
+            new Random(s).Shuffle(triangles); Assert.Equal(pieces, IntervalEngine.Solve(triangles, [.. lines, through], Tolerance, 4).Pieces); // in any order
+            foreach (var p in pieces)
+                hash.AppendData(MemoryMarshal.AsBytes<long>([p.Line, p.Visible ? 1 : 0, BitConverter.DoubleToInt64Bits(p.From), BitConverter.DoubleToInt64Bits(p.To)]));
+        }
+        Assert.Equal(digest, Convert.ToHexString(hash.GetHashAndReset())[..16]);
     }
 
     [Theory] [InlineData(1, 60, 150)] [InlineData(1000, 1500, 10)] [InlineData(2000, 60, 60, true)]

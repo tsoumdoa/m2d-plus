@@ -61,17 +61,7 @@ internal static class ComponentBench
         var drawn = View(doc, view, archived);
         ((Param_GenericObject)component.Params.Input[1]).PersistentData.Append(drawn);
         ((Param_String)component.Params.Input[3]).PersistentData.Append(new GH_String(settings));
-        var bodies = doc.Objects.GetObjectList(ObjectType.Brep | ObjectType.Extrusion).Where(o => SceneCapture.IsDrawable(doc, o)).Select(o => o.Id).Order().ToArray();
-        var extent = BoundingBox.Empty;
-        foreach (var id in bodies) extent.Union(doc.Objects.FindId(id).Geometry.GetBoundingBox(false));
-        // In a section, move something that is cut. Another object may leave the drawing as it is.
-        if (drawn is GH_Box { Value: var box })
-            bodies = [.. bodies.Where(id =>
-            {
-                var at = doc.Objects.FindId(id).Geometry.GetBoundingBox(box.Plane);
-                return at.Min.Z < box.Z.Max - 1 && at.Max.Z > box.Z.Max + 1 && box.X.IncludesParameter(at.Center.X) && box.Y.IncludesParameter(at.Center.Y);
-            })];
-        var moved = bodies[bodies.Length / 2]; var runs = new List<object>();
+        var (moved, step) = Edit(doc, drawn is GH_Box { Value: var box } ? box : null); var runs = new List<object>();
         using var process = Process.GetCurrentProcess();
         long Private() { process.Refresh(); return process.PrivateMemorySize64; }
         void Wait(string what, Action change)
@@ -108,13 +98,28 @@ internal static class ComponentBench
             for (var i = 0; i < edits; i++)
                 Wait("edit", () =>
                 {
-                    if (doc.Objects.Transform(moved, Transform.Translation(Vector3d.XAxis * (extent.Diagonal.Length * .01)), true) == Guid.Empty) throw new InvalidOperationException("edit failed");
+                    if (doc.Objects.Transform(moved, step, true) == Guid.Empty) throw new InvalidOperationException("edit failed");
                     ((DocumentWatch)Field("_watch")!).VerifyHostState(); // headless documents raise no events
                 });
             File.WriteAllText(output, JsonSerializer.Serialize(new { label, view, settings, Fingerprint = WorkerCodec.Fingerprint(), Processors = Environment.ProcessorCount, Utc = DateTime.UtcNow, runs },
                 new JsonSerializerOptions { WriteIndented = true }));
         }
         finally { component.RemovedFromDocument(gh); SceneCache.Shared.Clear(); }
+    }
+
+    /// <summary>The object to move and how far, always the same. In a section one that is cut: another may leave the drawing as it is.</summary>
+    internal static (Guid Moved, Transform Step) Edit(RhinoDoc doc, Box? section)
+    {
+        var bodies = doc.Objects.GetObjectList(ObjectType.Brep | ObjectType.Extrusion).Where(o => SceneCapture.IsDrawable(doc, o)).Select(o => o.Id).Order().ToArray();
+        var extent = BoundingBox.Empty;
+        foreach (var id in bodies) extent.Union(doc.Objects.FindId(id).Geometry.GetBoundingBox(false));
+        if (section is { } box)
+            bodies = [.. bodies.Where(id =>
+            {
+                var at = doc.Objects.FindId(id).Geometry.GetBoundingBox(box.Plane);
+                return at.Min.Z < box.Z.Max - 1 && at.Max.Z > box.Z.Max + 1 && box.X.IncludesParameter(at.Center.X) && box.Y.IncludesParameter(at.Center.Y);
+            })];
+        return (bodies[bodies.Length / 2], Transform.Translation(Vector3d.XAxis * (extent.Diagonal.Length * .01)));
     }
 
     private static IGH_Goo View(RhinoDoc doc, string name, string archived)

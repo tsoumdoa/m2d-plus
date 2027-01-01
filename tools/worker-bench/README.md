@@ -26,6 +26,8 @@ Current commands (see Program.cs for the complete replay/transport arguments):
   of the ordered class, source and geometry keys to compare between builds. The digest excludes metadata and hatches.
   Use `--edits --repeats=3` on uncut views to compare fresh and incremental projections after moving one Brep.
   This writes `edits.json` only after ordered class, source and geometry keys match for every pair.
+  Use `--export` to write what the engine is given for the view, and again after moving the object that `component-bench` moves, as
+  `first.bin` and `edit.bin` for `tools/interval-lab`. The files hold model geometry: keep them outside git.
   For the separate uncut mesh experiment, use `--proxy --repeats=4` with `japanese-house-v2 jh-iso`.
   This runs the Top, Front and SW frames and writes `proxy.json`.
 - `component-bench <resolver> <label> <view> <worker-directory> <new-file.json> [--edits=3] [--settings=visibility=m2d] [--view-request=<external-json>]`
