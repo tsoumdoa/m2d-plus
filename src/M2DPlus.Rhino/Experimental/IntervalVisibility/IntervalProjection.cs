@@ -14,7 +14,7 @@ namespace M2DPlus.Rhino.Experimental.IntervalVisibility;
 internal static class IntervalProjection
 {
     internal sealed record Result(ViewDrawing Drawing, double MeshTolerance, bool Coarser, int Triangles, int Candidates, int Silhouettes,
-        int InvalidInputs, long EstimatedBytes) : IDisposable
+        int InvalidInputs, int Bodies, int BodiesMeshedByRhino, long EstimatedBytes) : IDisposable
     {
         public void Dispose() => Drawing.Dispose();
     }
@@ -33,62 +33,37 @@ internal static class IntervalProjection
         if (budgetBytes <= DrawingGeometry.Reservation || view.Cut is not null || store is { Retired: true }) store = null;
         var (result, coarser) = IntervalPolicy.WithinMemory(finest, millimetresPerUnit, mesh =>
         {
-            var step = IntervalPolicy.IsCoarsest(mesh, millimetresPerUnit) ? 0 : IntervalPolicy.SampleStep;
             Result Attempt(DrawingGeometry? cache) =>
                 Draw(inputs, view, frame, tolerance, angle, mesh, IntervalPolicy.FreeCurveError(finest, mesh),
-                    step,
                     threads, parallelNative, budgetBytes - (cache is null ? 0 : DrawingGeometry.Reservation), phases, token, cache, store);
-            long Census(VisibilityInput input)
-            {
-                token.ThrowIfCancellationRequested();
-                using var phase = phases.Start(Meshing);
-                var probe = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, [input], view, frame,
-                    tolerance, angle, 1, false, budgetBytes - DrawingGeometry.Reservation, token);
-                try { return probe.Tessellate(mesh, store: store, censusOnly: true); }
-                finally { probe.DisposeMeshes(); }
-            }
-            Result Retry(DrawingGeometry retained)
-            {
-                bool refused;
-                try { refused = retained.CanProveRefusal(inputs, tolerance, mesh, budgetBytes, step, Census); }
-                catch (MemoryRefusal)
-                {
-                    // A probe can hit the reduced limit without proving full-budget refusal.
-                    refused = retained.Exceeds(inputs, tolerance, mesh, budgetBytes, step);
-                }
-                if (refused) throw new MemoryRefusal(IntervalPolicy.Label + " memory admission: census exceeds projection budget");
-                retained.Clear();
-                return Attempt(null);
-            }
             token.ThrowIfCancellationRequested();
-            if (store?.Exceeds(inputs, tolerance, mesh, budgetBytes, step) == true)
+            if (store?.Exceeds(inputs, tolerance, mesh, budgetBytes) == true)
                 throw new MemoryRefusal(IntervalPolicy.Label + " memory admission: tessellation exceeds projection budget");
-            if (store?.Exceeds(inputs, tolerance, mesh, budgetBytes - DrawingGeometry.Reservation, step) == true)
-                return Retry(store);
-            store?.Trim(inputs, tolerance, mesh);
-            try { return Attempt(store); }
-            catch (Exception error) when (store != null && MemoryRefusal.Is(error))
+            if (store?.Exceeds(inputs, tolerance, mesh, budgetBytes - DrawingGeometry.Reservation) != true)
             {
+                store?.Trim(inputs, tolerance, mesh);
+                try { return Attempt(store); }
                 // Cache pressure must never choose a coarser mesh or trigger HLD.
-                if (store.Exceeds(inputs, tolerance, mesh, budgetBytes, step)) throw;
-                return Retry(store);
+                catch (Exception error) when (store != null && MemoryRefusal.Is(error) && !store.Exceeds(inputs, tolerance, mesh, budgetBytes)) { }
             }
+            store!.Clear();
+            return Attempt(null);
         });
         return result with { Coarser = coarser };
     }
     private static Result Draw(IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame, double tolerance, double angle,
-        double meshTolerance, double freeCurveError, int sampleStep, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token, DrawingGeometry? store, DrawingGeometry? counts)
+        double meshTolerance, double freeCurveError, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token, DrawingGeometry? store, DrawingGeometry? counts)
     {
         token.ThrowIfCancellationRequested();
         using var phase = phases.Start(Meshing);
-        var batch = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, inputs, view, frame, tolerance, angle, threads, parallelNative, budgetBytes, token, store, meshTolerance);
+        var batch = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, inputs, view, frame, tolerance, angle, threads, parallelNative, budgetBytes, token, store, meshTolerance, ownMesher: true);
         var drawing = new ViewDrawing { Name = view.Name, Frame = frame, Settings = view.Settings, Tolerance = tolerance };
         var sampled = Array.Empty<Sampled?>(); var output = Array.Empty<List<DrawingPiece>?>();
         try
         {
             // A full-budget retry has no body cache, but its census can still prove that
             // this mesh cannot fit on the next solve. Never memoize transient failures.
-            batch.Tessellate(meshTolerance, sampleStep, counts);
+            batch.Tessellate(meshTolerance, counts);
             batch.RetainedBytes = RasterPolicy.MeshBytes(batch.Triangles.Length);
             phase.Next(Edges); batch.AddEdges(); batch.DisposeMeshes(); // The triangles are copied; only mesh edges needed the meshes.
             batch.RetainedBytes = batch.Triangles.LongLength * Unsafe.SizeOf<RasterBuffer.Triangle>(); // The engine's own table takes less than the meshes did.
@@ -139,7 +114,7 @@ internal static class IntervalProjection
             });
             foreach (var made in output) { drawing.Pieces.AddRange(made!); made!.Clear(); }
             batch.AddPoints(drawing, (i, _) => pieces[first[pointLine[i]]].Visible);
-            return new(drawing, meshTolerance, false, batch.Triangles.Length, candidates.Count, silhouettes, batch.InvalidInputs,
+            return new(drawing, meshTolerance, false, batch.Triangles.Length, candidates.Count, silhouettes, batch.InvalidInputs, batch.Bodies, batch.BodiesMeshedByRhino,
                 checked(batch.RetainedBytes + batch.CandidateBytes + batch.OutputBytes));
         }
         catch
