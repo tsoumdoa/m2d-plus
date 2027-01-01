@@ -16,6 +16,12 @@ Current commands (see Program.cs for the complete replay/transport arguments):
   from HLD, and the drawings side by side as pictures. `Run-M2DBench.ps1 -Resolver <resolver> -Output <new-folder>
   -PlanARequest <request.json>` runs jh-iso, jh-top, jh-plan, owner-2 Plan A and owner-2 Top, one process each.
   Set `DOTNET_ROLL_FORWARD=LatestMajor` for .NET 10. Plan A comes from an archived request, as in Raster's bench.
+  Use `--m2d-only` to skip both comparison engines. The two M2D+ modes each write a SHA-256 digest
+  of the ordered class, source and geometry keys to compare between builds. The digest excludes metadata and hatches.
+  Use `--edits --repeats=3` on uncut views to compare fresh and incremental projections after moving one Brep.
+  This writes `edits.json` only after ordered class, source and geometry keys match for every pair.
+  For the separate uncut mesh experiment, use `--proxy --repeats=4` with `japanese-house-v2 jh-iso`.
+  This runs the Top, Front and SW frames and writes `proxy.json`.
 - `engine <resolver> <model> <new-output-folder>` profiles threaded HLD, hidden on/off.
 - `hld <resolver> <model> <new-output-folder> <variant>` retains raw native controls;
   native audit is removed and native compute remains threaded.

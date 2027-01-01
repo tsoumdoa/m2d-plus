@@ -127,11 +127,13 @@ public sealed class PreparedScene : IDisposable
     public int PreparationCount { get; private set; }
     public string VisibilityRevision { get; }
     internal IReadOnlyDictionary<string, SourceSection> SourceMetadata { get; }
+    internal Experimental.IntervalVisibility.DrawingGeometry? GeometryStore { get; }
     internal PreparedScene(string revision, List<SceneLeaf> leaves, Dictionary<string, int> unsupported, double tolerance, bool millimetres = true, double angleTolerance = Math.PI / 180, double millimetresPerUnit = 1,
         Sections.CompletedSectionVerdicts? completedVerdicts = null, uint documentSerial = 0)
     {
         Millimetres = millimetres; AngleTolerance = angleTolerance; MillimetresPerUnit = millimetresPerUnit;
         DocumentSerial = documentSerial;
+        GeometryStore = completedVerdicts?.GeometryStore;
         using (var policy = new SceneHash())
         {
             policy.Add("completed-canonical-section-v1"); policy.Add("normalise-v2");

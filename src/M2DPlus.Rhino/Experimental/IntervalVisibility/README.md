@@ -102,8 +102,10 @@ The reservation, worker sizing and macOS check are Raster's (`RasterPolicy`). Th
 0.1, 0.2, 0.4 or 0.8 mm, with a grey remark when it is not the first. If none fits, HLD draws the view. Rhino refines
 in steps that double a grid, so sizes in between would gain little.
 
-A mesh that is refused half way is wasted time, so every sixteenth input is meshed first. When that part, times sixteen,
-does not fit, the size is skipped. This costs about 0.1 s on jh-iso and saves about 5 s on owner-2 Top. The guess was within a quarter on the views tried. If it is too high the mesh is coarser
+A mesh that is refused half way is wasted time, so every sixteenth input is meshed first.
+Each sampled mesh stays in its original input slot until extraction or refusal, avoiding a second native mesh call.
+If the projected triangle count exceeds the budget, the engine skips that mesh size.
+The guess was within a quarter on the views tried. If it is too high the mesh is coarser
 than it had to be, but the coarsest size is always tried for real, so a guess never sends a view to HLD.
 
 A coarser drawing can be reused after an edit when it had the full reservation: that follows from the scene's cost, which
@@ -114,6 +116,16 @@ working lists count too.
 The engine counts its own tables against the same budget, in 64 bits. Rhino's meshes are released before its triangle table
 is made, so the two are not added up. Between a 0.1 and a 0.2 mm mesh the measured peak grew by about 300 bytes per triangle; 320 are charged.
 These are estimates, not hard limits; the worker's Job Object is the hard limit.
+
+## Drawing geometry and incremental visibility
+
+For uncut views with the full projection reservation, each scene cache or worker retains managed world-space Brep mesh vertices, indices and local face IDs across solves. The source identity, definition fingerprint, exact placement and tolerances must match. Face IDs are rebased to the current batch and vertices are projected from world coordinates on each solve. Bounds can be reused for the same transform. Changed bodies, cuts and temporary geometry without a matching prepared source take the normal path. Mesh inputs still need native topology for their edges.
+
+The engine always rebuilds the grid, covers, clipped stroke segments and triangle membership. It compares each occupied cell against the previous completed grid using SHA-256 over its ordered triangle IDs and coordinates, segment indices, clipped ranges, segment coordinates, face IDs, error allowances, origin and tolerances. Only matching cells reuse hidden intervals. The engine recomputes the remaining cells and merges intervals into new pieces from current curves. A different grid or ordering can reduce reuse. The cached intervals never hold Rhino objects or published output.
+
+The 192 MiB allowance includes 152 MiB of geometry, 8 MiB of triangle counts and two 16 MiB grids. Old geometry is trimmed under pressure. Proven lower bounds on mesh size can skip an impossible fine attempt. Every decision uses the current budget. A refusal due to cache pressure retries the same tolerance without the cache before considering coarser meshes. Clearing the scene cache or closing a tracked document retires the store. A worker restart loses it. There is no disk cache or cross-process sharing.
+
+See [the real-model measurements](../../../../docs/research/incremental-drawing.md).
 
 ## Keys and transport
 

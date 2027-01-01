@@ -9,6 +9,13 @@ namespace M2DPlus.Rhino.Sections;
 /// </summary>
 internal sealed class CompletedSectionVerdicts
 {
+    // The same owner and retirement boundary as cross-revision section results.
+    private Experimental.IntervalVisibility.DrawingGeometry? _geometry;
+    internal Experimental.IntervalVisibility.DrawingGeometry GeometryStore
+    {
+        get { lock (_sync) return _geometry ??= new(); }
+    }
+    private void ResetGeometry() { _geometry?.Retire(); _geometry = null; }
     internal const long DefaultMaximumBytes = 8L * 1024 * 1024;
     internal const int DefaultMaximumEntries = 8192;
     // Closed serials must not be resurrected by a late scene/reply. At capacity, new documents simply do not cache.
@@ -51,6 +58,7 @@ internal sealed class CompletedSectionVerdicts
         {
             if (serial == 0 || !_documents.TryGetValue(serial, out var closed) || closed) return false;
             _documents[serial] = true;
+            ResetGeometry();
             for (var node = _age.First; node is not null;)
             {
                 var next = node.Next;
@@ -96,6 +104,6 @@ internal sealed class CompletedSectionVerdicts
     internal void Clear()
     {
         // Keep bounded document retirement markers: a still-leased closed document cannot refill after Clear.
-        lock (_sync) { _epoch++; _entries.Clear(); _age.Clear(); _bytes = 0; }
+        lock (_sync) { ResetGeometry(); _epoch++; _entries.Clear(); _age.Clear(); _bytes = 0; }
     }
 }
