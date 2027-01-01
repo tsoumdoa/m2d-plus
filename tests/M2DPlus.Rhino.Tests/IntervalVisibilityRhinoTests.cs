@@ -255,20 +255,22 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
 
     /// <summary>One face: a sheet 1 m high and 2 mm out of plumb that folds back at its foot and comes forward again below. In plan that second
     /// bend lies just inside the sheet above it.</summary>
-    [RhinoFact] public void ATallSheetHidesTheOutlineOfItsOwnFoldBelow() => host.Run(() =>
+    [RhinoTheory] [InlineData(0, 0)] [InlineData(100, 0)] [InlineData(0, 3)] [InlineData(0, 6)]
+    public void ATallSheetHidesTheOutlineOfItsOwnFoldBelow(double rise, double tilt) => host.Run(() =>
     {
         double[] x = [2, 4 / 3d, 2 / 3d, 0, -.01, -5, -5, -5, .12, .12, .12, -1, -3], z = [1000, 2000 / 3d, 1000 / 3d, 0, -5, -10, -15, -20, -25, -30, -35, -40, -45];
         using var profile = new NurbsCurve(3, x.Length);
         for (var i = 0; i < x.Length; i++) profile.Points.SetPoint(i, x[i], 0, z[i]);
         for (var i = 0; i < profile.Knots.Count; i++) profile.Knots[i] = i < 3 ? 0 : 985 + 15 * (i / 3);
         Assert.True(profile.IsValid);
-        using var surface = Surface.CreateExtrusion(profile, new Vector3d(0, 2000, 0)); using var sheet = surface.ToBrep(); Assert.Single(sheet.Faces);
+        using var surface = Surface.CreateExtrusion(profile, new Vector3d(0, 2000, rise)); using var sheet = surface.ToBrep(); Assert.Single(sheet.Faces); sheet.Rotate(tilt * Math.PI / 180, Vector3d.XAxis, Point3d.Origin);
         using var result = IntervalProjection.Solve([new(sheet, new PreparedLeaf("sheet", [], sheet))], ViewRequest.Parse("Top"),
-            new Rectangle3d(Plane.WorldXY, new Interval(-50, 50), new Interval(-50, 2050)), .1, .01, 1, 4, false, long.MaxValue, new(), default);
+            new Rectangle3d(Plane.WorldXY, new Interval(-50, 50), new Interval(-150, 2050)), .1, .01, 1, 4, false, long.MaxValue, new(), default);
         Assert.Equal(0, result.BodiesMeshedByRhino);
-        var outlines = result.Drawing.Items.Where(p => p.Profile).Select(p => (p.Class, Box: p.DepthGeometry!.GetBoundingBox(true))).ToArray();
-        var below = outlines.Where(p => p.Box.Min.X > .1 && p.Box.Max.X < .14).ToArray();
-        Assert.NotEmpty(below); Assert.All(below, p => Assert.Equal(LineClass.Hidden, p.Class));
+        var below = result.Drawing.Items.Where(p => p.Profile).Select(p => (p.Class, Box: p.DepthGeometry!.GetBoundingBox(true))).Where(p => p.Box.Min.X > .1 && p.Box.Max.X < .14).ToArray();
+        double Long(LineClass c) => below.Where(p => p.Class == c).Sum(p => p.Box.Diagonal.Y);
+        // Tilted, the sheet above starts 90 mm further along its slope there, and on paper its end runs almost along the line.
+        var bare = Math.Sin(tilt * Math.PI / 180); Assert.InRange(Long(LineClass.Visible), 89 * bare, 200 * bare); Assert.InRange(Long(LineClass.Hidden) + Long(LineClass.Visible), 1988, 2001);
     });
 
     /// <summary>Seen exactly from the side, both halves of a pipe's end are outlines: one right under the other, and its face on one side of both.</summary>

@@ -9,8 +9,8 @@ namespace M2DPlus.Core.Experimental.IntervalVisibility;
 /// <param name="FaceA">A face this line lies on, or -1 when that is not known: it may then lie on any of them.</param>
 /// <param name="OwnError">How far the line and its own faces' facets may disagree, square to the facet. Its own faces
 /// hide it only when they are further in front than this.</param>
-/// <param name="Outline">Its own face turns away from the viewer here, so next to the line that face lies on one side only. Not for an outline
-/// along a sharp edge, where the face ends.</param>
+/// <param name="Outline">Its own face turns away from the viewer here, so next to the line that face lies on one side only. It hides the line
+/// where it is in front on both sides too, OwnError away, however near. Not for an outline along a sharp edge, where the face ends.</param>
 public readonly record struct IntervalLine(double[] Points, int FaceA = -1, int FaceB = -1, double OwnError = 0, bool Outline = false);
 
 /// <summary>From and To are fractions of the line's own 3D length.</summary>
@@ -580,6 +580,7 @@ public sealed partial class IntervalEngine
                 // The angle of a facet is not the angle of the curved face it stands for, so an own face keeps the whole tolerance.
                 var own = Own(f, g); var least = Math.Max(f.Least, own ? e._tolerance : e._tolerance - Math.Abs(d) * reach);
                 if (!Over(f, g, gap, d, least, ref a, ref b)) continue;
+                if (own && g.Aside > 0) { Note(0, a, b); continue; }
                 if (own ? HideOwn(e._source[_tris[i]], g, gap, d, Math.Max(least, g.OwnError * f.Slope), a, b, ref lo, ref hi) : Hide(a, b, ref lo, ref hi)) { Hide(part.Segment, part.T0, part.T1); return; }
             }
             if (lo > part.T0) Hide(part.Segment, part.T0, lo);
@@ -608,20 +609,21 @@ public sealed partial class IntervalEngine
             return false;
         }
         /// <summary>
-        /// An own facet hides the line only where the line is further from the facet's plane than its error, or deeper than its lowest corner.
-        /// Without the corner, a facet near an outline, which is steep, would let lines far below it show. For an outline that is not enough.
+        /// An own facet hides an edge only where the edge is further from the facet's plane than its error, or deeper than its lowest corner.
+        /// Without the corner, a facet near an outline, which is steep, would let lines far below it show. The outline itself: see HideOutline.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool HideOwn(in Triangle t, in Segment g, double gap, double d, double least, double a, double b, ref double lo, ref double hi)
         {
-            double u = a, v = b; bool far = Cut(gap - least, d, ref u, ref v), below = Cut(Math.Min(t.A.Z, Math.Min(t.B.Z, t.C.Z)) - g.OwnError - g.Z, -g.Dz, ref a, ref b);
-            if (g.Aside > 0) { if (far) Note(0, u, v); if (below) Note(0, a, b); return false; }
-            return far && Hide(u, v, ref lo, ref hi) || below && Hide(a, b, ref lo, ref hi);
+            double u = a, v = b;
+            return Cut(gap - least, d, ref u, ref v) && Hide(u, v, ref lo, ref hi)
+                || Cut(Math.Min(t.A.Z, Math.Min(t.B.Z, t.C.Z)) - g.OwnError - g.Z, -g.Dz, ref a, ref b) && Hide(a, b, ref lo, ref hi);
         }
         private void Note(int place, double a, double b) { if (a < b) { _own.Add((a, place, 1)); _own.Add((b, place, -1)); } }
         /// <summary>
         /// Next to an outline its own face lies on one side only, but a facet there can reach over the line and end well above it. So its own
-        /// face hides it only where it is in front on both sides as well, just further out than its facets can reach.
+        /// face hides it only where it is in front of the line and of both its sides, just further out than such a facet can reach.
+        /// Nothing about the facet itself tells the two apart: on a slope, one that is far in front can have its plane and its lowest corner near the line.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void HideOutline(in Part part, int t0, int t1)

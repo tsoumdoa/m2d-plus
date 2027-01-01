@@ -72,12 +72,14 @@ house, 848 mm were the rims and outlines of round parts, hidden by their own fac
 - **Steep facets:** near an outline, 0.1 mm sideways can be many millimetres in depth. The allowance therefore
   ends below the facet's lowest corner, the same errors further down: what lies deeper is hidden. With long facets that corner can be
   far down: under a face at 100:1, a free curve 0.15 mm from the face shows although it is 15 mm behind it in the view.
-- **Outlines** need more: their own face hides them only where it is also in front on both sides of them, those errors away (0.21 mm at a
-  drawing tolerance of 0.1). Next to an outline its face lies on one side only, but a facet there can reach 0.1 mm over the line and end
-  well above it. By the corner alone a ring (major radius 330, minor 110) tilted by 1 degree lost 7 % of its outline, and owner-2 Top 1.8 m
-  that HLD draws. On 8,426 random bent sheets the corner alone lost 2,367 of 27,904 m of visible outline, both sides 0.03 m. Of 13,796 m
-  that are hidden 25 m showed, only where another part of the face passes or ends within 0.21 mm in front. An allowance that grows with the
-  height of the facet was tried and is wrong: under a sheet 1 m high and 2 mm out of plumb a fold 30 mm below it showed.
+- **Outlines** have a rule of their own. Their face hides them where it is in front, like any other face, but only if it is in front on
+  both sides of them too, those errors away (0.21 mm at a drawing tolerance of 0.1). Next to an outline its face lies on one side only, but a
+  facet there can reach 0.1 mm over the line and end well above it. By the rule for edges a ring (major radius 330, minor 110) tilted by
+  1 degree lost 7 % of its outline, and owner-2 Top 1.8 m that HLD draws. On 7,952 random bent sheets that rule lost 2,152 of 26,160 m of
+  visible outline, this one 1.9 m. Of 12,963 m that are hidden 2.3 m showed. Either needs another part of the same face that ends, turns or
+  passes within about 0.4 mm of the line.
+  No test of a single facet does the same. Its height, its lowest corner and the distance to its plane were tried, and each let a fold show
+  30 mm below a sheet 1 m high and 2 mm out of plumb, or below the same sheet sloping along its length.
   An outline along a sharp edge is judged like that edge, which is drawn as well. Seen exactly from the side, both halves of a pipe's end
   are outlines, and with its face on one side only the far half would show under the near one.
 - **Own faces keep the whole flush tolerance**, at any angle, because a facet's angle is not that of the true face.
@@ -129,7 +131,7 @@ Cut-only and zero-depth views keep their path without projection.
 ## Memory
 
 The reservation, worker sizing and macOS check are Raster's (`RasterPolicy`). The view gets the finest mesh that fits: 0.1, 0.2, 0.4 or
-0.8 mm, after the drawing tolerance itself where that is finer, with a grey remark when it is not the first. If none fits, HLD draws the view.
+0.8 mm, after the drawing tolerance itself (at least 0.01 mm) where that is finer, with a grey remark when it is not the first. If none fits, HLD draws the view.
 Triangles are charged as each body is finished, and a mesh that goes over the budget stops there.
 
 A coarser drawing can be reused after an edit when it had the full reservation: that follows from the scene's cost, which
@@ -172,7 +174,7 @@ is Raster's documented exception (owner, 2026-11-30), used here in the same way.
 ## Tests and bench
 
 - `IntervalVisibilityTests`, `IntervalRuleTests`, `IntervalSettingTests`, `EngineKeyTextTests` (Core): no Rhino needed.
-  `SurfaceMeshingOutlineTests` compares outlines of random bent sheets and of rings with what is truly in front of them.
+  `SurfaceMeshingOutlineTests` compares outlines of random bent sheets, level and sloping, and of rings with what is truly in front of them.
 - `IntervalVisibilityRhinoTests` and `SurfaceMeshingRhinoTests` (licensed): see the [test instructions](../../../../tests/M2DPlus.Rhino.Tests/README.md).
 - `tools/worker-bench/Run-M2DBench.ps1`: see the [bench instructions](../../../../tools/worker-bench/README.md).
 

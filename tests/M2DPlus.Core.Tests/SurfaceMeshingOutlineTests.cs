@@ -48,9 +48,11 @@ public sealed partial class SurfaceMeshingTests
         knots = [.. at.SelectMany(k => new[] { k, k, k })]; return [.. line];
     }
 
-    [Fact] public void OutlinesOfBentSheetsAgreeWithTheTrueSheet()
+    /// <summary>Level, and rising along its length. That moves no outline and nothing in front of it, but each facet then reaches far above and below the line.</summary>
+    [Theory] [InlineData(1, 0)] [InlineData(6, -60)] [InlineData(7, 300)]
+    public void OutlinesOfBentSheetsAgreeWithTheTrueSheet(int seed, double rise)
     {
-        var random = new Random(1); int shown = 0, hidden = 0;
+        var random = new Random(seed); int shown = 0, hidden = 0;
         for (var i = 0; i < 400; i++)
         {
             var line = Bent(random, out var knots); var body = Patch(Extruded(3, knots, line)); Triangle[]? mesh = null;
@@ -74,7 +76,7 @@ public sealed partial class SurfaceMeshingTests
                 }
                 double[] steps = [.01, .1, .2, .3, .45], left = [.. steps.Select(s => Front(x - s))], right = [.. steps.Select(s => Front(x + s))];
                 bool free = left.All(f => f <= 0) || right.All(f => f <= 0), covered = left.Concat(right).All(f => f > .5); if (!free && !covered) continue;
-                var piece = Assert.Single(IntervalEngine.Solve(mesh ??= Seen(body, p => p), [new([x, 10, z, x, 90, z], 0, -1, OutlineError, true)], Tolerance, 1).Pieces);
+                var piece = Assert.Single(IntervalEngine.Solve(mesh ??= Seen(body, p => new(p.X, p.Y, p.Z + p.Y / 100 * rise)), [new([x, 10, z + .1 * rise, x, 90, z + .9 * rise], 0, -1, OutlineError, true)], Tolerance, 1).Pieces);
                 Assert.True(piece.Visible == free, $"sheet {i}, outline at {x:F3}, {z:F3}: {(free ? "nothing is in front" : "covered on both sides")}"); if (free) shown++; else hidden++;
             }
         }

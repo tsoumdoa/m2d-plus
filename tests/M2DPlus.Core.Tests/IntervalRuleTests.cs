@@ -96,6 +96,9 @@ public sealed class IntervalRuleTests
         // A sheet 1 m high and 2 mm out of plumb, folded back at its foot. An outline behind it, 30 below its foot, is hidden however tall the sheet is.
         Triangle[] tall = [.. Sheet(0, 0, 2, 1000), .. Sheet(-5, -15, 0, 0)];
         foreach (var turned in new double[][] { [.12, 90, -30, .12, 10, -30], [.12, 10, -30, .12, 90, -30] }) Assert.Equal(80, Hidden(tall, new IntervalLine(turned, 0, -1, .21, true)), 3);
+        // So is one that lies on a slope, where each facet of the tall sheet reaches from far below the line to far above it.
+        static Triangle Up(Triangle t) { static Vertex Rise(Vertex v) => v with { Z = v.Z + v.Y }; return t with { A = Rise(t.A), B = Rise(t.B), C = Rise(t.C) }; }
+        Assert.Equal(80, Hidden([.. tall.Select(Up)], new IntervalLine([.12, 10, -20, .12, 90, 60], 0, -1, .21, true)) / Math.Sqrt(2), 3);
         // A cover that hides what one side needs must not take it away: face 1 is in front of that part of the face everywhere, but not enough in front of the line.
         Triangle[] both = [.. Sheet(0, 50, 9.9, 50), .. Sheet(10, .2, 30, 24.2)]; IntervalLine edge = new([9.5, 10, 0, 9.5, 90, 0], 0, -1, 1, true);
         Assert.Equal(80, Hidden(both, edge), 3); Assert.Equal(80, Hidden([.. both, Tri(1, -90, -300, -119.1, 310, -300, 360.9, -90, 400, -119.1)], edge), 3);
@@ -268,7 +271,7 @@ public sealed class IntervalRuleTests
         double length = Length(line), step = line.OwnError / Math.Sqrt(Math.Pow(line.Points[3] - line.Points[0], 2) + Math.Pow(line.Points[4] - line.Points[1], 2));
         var outline = line.Outline && line.OwnError > 0; List<(double A, double B)> found = [], over = [], left = [], right = [];
         Each(line.Points, 0); if (outline) { Each(Beside(step), 1); Each(Beside(-step), 2); }
-        // Its own face hides an outline only where it is in front of both sides as well.
+        // Its own face hides an outline only where it is in front of the line and of both its sides.
         found.AddRange(from a in over from b in left from c in right let lo = Math.Max(a.A, Math.Max(b.A, c.A)) let hi = Math.Min(a.B, Math.Min(b.B, c.B)) where lo < hi select (lo, hi));
         return [.. Union(found).Where(s => (s.B - s.A) * length > .005)];
         double[] Beside(double by) { var q = line.Points; double x = -(q[4] - q[1]) * by, y = (q[3] - q[0]) * by; return [q[0] + x, q[1] + y, q[2], q[3] + x, q[4] + y, q[5]]; }
@@ -291,11 +294,11 @@ public sealed class IntervalRuleTests
             var needed = Math.Max(least, own ? Tolerance : Tolerance - 4 * Tolerance * sink);
             if (!Where(gap0 - needed, gap1 - needed, ref lo, ref hi)) continue;
             if (place > 0) { if (own) (place == 1 ? left : right).Add((lo, hi)); continue; }
-            if (!own) { found.Add((lo, hi)); continue; }
-            // Own facet: only where the line is further from its plane than its error, or that much below its lowest corner.
-            double a = lo, b = hi, under = zs.Min() - line.OwnError; var hides = outline ? over : found;
-            if (Where(gap0 / slope - line.OwnError, gap1 / slope - line.OwnError, ref a, ref b)) hides.Add((a, b));
-            if (Where(under - p[2], under - p[5], ref lo, ref hi)) hides.Add((lo, hi));
+            if (!own || outline) { (own ? over : found).Add((lo, hi)); continue; }
+            // An edge's own facet: only where the edge is further from its plane than its error, or that much below its lowest corner.
+            double a = lo, b = hi, under = zs.Min() - line.OwnError;
+            if (Where(gap0 / slope - line.OwnError, gap1 / slope - line.OwnError, ref a, ref b)) found.Add((a, b));
+            if (Where(under - p[2], under - p[5], ref lo, ref hi)) found.Add((lo, hi));
         } }
         List<(double A, double B)> Union(IEnumerable<(double A, double B)> parts)
         {
