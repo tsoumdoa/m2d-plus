@@ -19,7 +19,7 @@ internal static class Spline
     /// <summary>Higher ones could bend between the places that are looked at.</summary>
     internal const int MaxDegree = 3;
 
-    /// <summary>A span shorter than this part of the whole only separates two knots that should be equal.</summary>
+    /// <summary>A span shorter than this part of the whole only separates two knots that should be equal. No model has one.</summary>
     internal const double Least = 1e-9;
 
     /// <summary>Throws unless the numbers can describe a spline.</summary>
@@ -28,7 +28,10 @@ internal static class Spline
         if (degree > MaxDegree) throw new BadGeometry("a curve or surface has a degree above 3");
         if (degree < 1 || count <= degree || knots.Length != count + degree - 1) throw new BadGeometry("a curve or surface has the wrong number of knots");
         for (var i = 1; i < knots.Length; i++) if (!(knots[i] >= knots[i - 1])) throw new BadGeometry("knots are out of order");
+        for (var i = degree; i < knots.Length; i++) if (knots[i] == knots[i - degree]) throw new BadGeometry("a knot occurs too often");
         if (!(knots[count - 1] > knots[degree - 1]) || !double.IsFinite(knots[^1] - knots[0])) throw new BadGeometry("a curve or surface has no length in its parameters");
+        for (var i = degree; i < count; i++)
+            if (knots[i] > knots[i - 1] && knots[i] - knots[i - 1] < Least * (knots[count - 1] - knots[degree - 1])) throw new BadGeometry("knots are too close together");
     }
 
     /// <summary>The span i, from knot i to i + 1, that holds t. Looks at the last one first.</summary>

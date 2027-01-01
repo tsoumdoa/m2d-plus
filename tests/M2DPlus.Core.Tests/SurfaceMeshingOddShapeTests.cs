@@ -4,45 +4,68 @@ using Xunit;
 
 namespace M2DPlus.Core.Tests;
 
-/// <summary>Shapes that no real model has. Each must come out right or be refused.</summary>
+/// <summary>Shapes that models hardly have. Each must come out right or be refused.</summary>
 public sealed partial class SurfaceMeshingTests
 {
-    private static readonly Dictionary<string, Func<BodyData>> Odd = new()
+    /// <summary>Why each is refused, or nothing when it must come out right. So no rule can hide that another one is gone.</summary>
+    private static readonly Dictionary<string, (string? Refused, Func<BodyData> Make)> Odd = new()
     {
-        ["degree 10 that is flat in every sample"] = () => { double[] line = Bezier(1, 0), hill = Square(Roots(0, .25, .5, .75, 1)); return Patch(Product(10, line, hill, 2e10)); },
-        ["degree 5 along one side"] = () => Patch(Extruded(5, Ends(0, 5), [.. Enumerable.Range(0, 6).Select(i => (20d * i, i is 1 or 4 ? 12 * (2.5 - i) : 0))])),
-        ["cubic along one side"] = () => Patch(Extruded(3, Ends(0, 3), (0, 0), (100d / 3, 50), (200d / 3, 0), (100, 0))),
-        ["rough cubic of many spans"] = () => Patch(Rough(17, 5, 4)),
-        ["weights that pull everything to one end"] = () => { var s = Extruded(3, Ends(0, 3), (0, 0), (30, 40), (60, -40), (100, 0)); for (var i = 0; i < 4; i++) s.Points[7 + 8 * i] = s.Points[3 + 8 * i] = Math.Pow(100, i); return Patch(s); },
-        ["ridge inside a knot"] = () => Patch(Extruded(1, [0, .2, .2000000001, .2000000002, .8], (0, 0), (20, 0), (30, 10), (40, 0), (100, 0))),
-        ["ridge without a width inside a knot"] = () => Patch(Extruded(1, [0, .2, .2000000001, .2000000002, .8], (0, 0), (20, 0), (20, 10), (20, 0), (100, 0))),
-        ["surface torn at a knot"] = () => Patch(Extruded(1, [0, 1, 1, 2], (0, 0), (50, 0), (50, 5), (100, 5))),
-        ["edge that jumps inside a knot"] = () => WithEdge([0, .2, .2000000001, .2000000002, .8], (0, 0), (20, 0), (30, -10), (40, 0), (100, 0)),
-        ["edge that jumps inside its first knot"] = () => WithEdge([0, 1e-10, 2e-10, 1], (0, 0), (0, -10), (0, 0), (100, 0)),
-        ["flat face in almost no part of its surface"] = () => Part(Flat(default, new(1e15, 0, 0), new(0, 100, 0)), 1e-13),
-        ["round face in almost no part of its surface"] = () => Part(Extruded(2, [0, 0, 1, 1], (0, 0), (5e14, 1e3), (1e15, 0)), 1e-13),
-        ["flat face with a side that swings to both sides"] = () =>
+        ["degree 10 that is flat in every sample"] = ("a curve or surface has a degree above 3", () => { double[] line = Bezier(1, 0), hill = Square(Roots(0, .25, .5, .75, 1)); return Patch(Product(10, line, hill, 2e10)); }),
+        ["degree 5 along one side"] = ("a curve or surface has a degree above 3", () => Patch(Extruded(5, Ends(0, 5), [.. Enumerable.Range(0, 6).Select(i => (20d * i, i is 1 or 4 ? 12 * (2.5 - i) : 0))]))),
+        ["cubic along one side"] = (null, () => Patch(Extruded(3, Ends(0, 3), (0, 0), (100d / 3, 50), (200d / 3, 0), (100, 0)))),
+        ["rough cubic of many spans"] = (null, () => Patch(Rough(17, 5, 4))),
+        ["weights that pull everything to one end"] = ("weights are too different", () => { var s = Extruded(3, Ends(0, 3), (0, 0), (30, 40), (60, -40), (100, 0)); for (var i = 0; i < 4; i++) s.Points[7 + 8 * i] = s.Points[3 + 8 * i] = Math.Pow(100, i); return Patch(s); }),
+        ["ridge inside a knot"] = ("knots are too close together", () => Patch(Extruded(1, [0, .2, .2000000001, .2000000002, .8], (0, 0), (20, 0), (30, 10), (40, 0), (100, 0)))),
+        ["ridge without a width inside a knot"] = ("knots are too close together", () => Patch(Extruded(1, [0, .2, .2000000001, .2000000002, .8], (0, 0), (20, 0), (20, 10), (20, 0), (100, 0)))),
+        ["surface torn at a knot"] = ("a knot occurs too often", () => Patch(Extruded(1, [0, 1, 1, 2], (0, 0), (50, 0), (50, 5), (100, 5)))),
+        ["edge that jumps inside a knot"] = ("knots are too close together", () => WithEdge([0, .2, .2000000001, .2000000002, .8], false, (0, 0), (20, 0), (30, -10), (40, 0), (100, 0))),
+        ["edge that jumps inside its first knot"] = ("knots are too close together", () => WithEdge([0, 1e-10, 2e-10, 1], false, (0, 0), (0, -10), (0, 0), (100, 0))),
+        ["flat face in almost no part of its surface"] = (null, () => Part(Flat(default, new(1e15, 0, 0), new(0, 100, 0)), 1e-13)),
+        ["round face in almost no part of its surface"] = ("a face uses too little of its surface", () => Part(Extruded(2, [0, 0, 1, 1], (0, 0), (5e14, 1e3), (1e15, 0)), 1e-13)),
+        ["flat face with a side that swings to both sides"] = (null, () =>
         {
             double[] x = [0, 100d / 3, 200d / 3, 100], y = [0, 50, 0, 0];
             var body = Patch(Flat(default, new(100, 0, 0), new(0, 100, 0))); var face = body.Faces[0];
             var trim = new CurveData(2, 3, Ends(0, 3), [.. Enumerable.Range(0, 4).SelectMany(i => new[] { x[i] / 100, y[i] / 100, 1 })]);
             return new([Edge(new(3, 3, Ends(0, 3), [.. Enumerable.Range(0, 4).SelectMany(i => new[] { x[i], y[i], 0, 1 })])), .. body.Edges[1..]], [face with { Loops = [[new(trim, 0, false), .. face.Loops[0][1..]]] }]);
-        },
-        ["cylinder with a trim that runs very unevenly"] = () => WithTrim(Cylinder(17, 50).Body, new(2, 1, [0, .403, .404, 1], [0, 0, 1, .001, 0, 1, 3.999, 0, 1, 4, 0, 1])),
-        ["strip that folds back over itself"] = () => Patch(Extruded(1, [0, 1, 2], (0, 0), (100, 0), (20, 0))),
-        ["patch with a corner that turns inwards"] = () => Patch(new(1, 1, 2, 2, [0, 1], [0, 1], [0, 0, 0, 1, 0, 100, 0, 1, 100, 0, 0, 1, 20, 20, 0, 1])),
-        ["patch whose sides cross"] = () => Patch(new(1, 1, 2, 2, [0, 1], [0, 1], [0, 0, 0, 1, 100, 100, 0, 1, 100, 0, 0, 1, 0, 100, 0, 1])),
-        ["star that crosses itself all over, and a square"] = () => Outlines([.. Enumerable.Range(0, 801).Select(i => OnCircle(i * 400, 801, 50))], [(100, 0), (105, 0), (105, 5), (100, 5)]),
-        ["edge that is not where its face ends"] = () =>
+        }),
+        ["cylinder with a trim that runs very unevenly"] = (null, () => WithTrim(Cylinder(17, 50).Body, new(2, 1, [0, .403, .404, 1], [0, 0, 1, .001, 0, 1, 3.999, 0, 1, 4, 0, 1]))),
+        ["strip that folds back over itself"] = (null, () => Patch(Extruded(1, [0, 1, 2], (0, 0), (100, 0), (20, 0)))),
+        ["patch with a corner that turns inwards"] = ("a surface turns back between two knots", () => Patch(new(1, 1, 2, 2, [0, 1], [0, 1], [0, 0, 0, 1, 0, 100, 0, 1, 100, 0, 0, 1, 20, 20, 0, 1]))),
+        ["patch whose sides cross"] = ("a surface turns back between two knots", () => Patch(new(1, 1, 2, 2, [0, 1], [0, 1], [0, 0, 0, 1, 100, 100, 0, 1, 100, 0, 0, 1, 0, 100, 0, 1]))),
+        ["star that crosses itself all over, and a square"] = ("the loops cross too often", () => Outlines([.. Enumerable.Range(0, 801).Select(i => OnCircle(i * 400, 801, 50))], [(100, 0), (105, 0), (105, 5), (100, 5)])),
+        ["edge that is not on its flat cap"] = ("an edge is not on its flat face", () => Tilted(.02)),
+        ["cylinder as far away as numbers go"] = ("a control point is not a number, too far away or has no weight", () => Moved(Cylinder(50, 200).Body, 1, new(1e200, 0, 0))),
+        ["loop with a trim missing"] = ("a loop does not close", () => { var body = Patch(Flat(default, new(100, 0, 0), new(0, 100, 0))); return body with { Faces = [body.Faces[0] with { Loops = [body.Faces[0].Loops[0][1..]] }] }; }),
+        ["trim without an edge where there is no pole"] = ("a trim without an edge is not at a pole", () => { var body = Cylinder(50, 200).Body; var face = body.Faces[0]; return body with { Faces = [face with { Loops = [[face.Loops[0][0] with { Edge = -1 }, .. face.Loops[0][1..]]] }] }; }),
+        ["pole far outside its surface"] = (null, () => { var body = Cone(50, 120).Body; var face = body.Faces[0]; var loop = face.Loops[0]; return body with { Faces = [face with { Loops = [[loop[0], loop[1], new(new(2, 1, [0, 1, 2], [4, 1, 1, 4e12, 1, 1, 0, 1, 1]), -1, false), loop[3]]] }] }; }),
+        ["edge that leaves the plane of a flat face"] = ("an edge is not on its flat face", () => { var body = Patch(Flat(default, new(100, 0, 0), new(0, 100, 0))); return body with { Edges = [Edge(new(3, 1, [0, 1, 2], [0, 0, 0, 1, 50, 0, 5, 1, 100, 0, 0, 1])), .. body.Edges[1..]] }; }),
+        ["edge away from a round face"] = (null, () => { var body = Tilted(.02); return body with { Faces = [body.Faces[0]] }; }),
+        ["cylinder with three quarters in a thousandth, edges that may be loose"] = (null, () => Uneven(2, 2)),
+        ["thin cylinder with three quarters in a thousandth, edges that may be loose"] = (null, () => Uneven(.5, .5)),
+        ["cylinder thinner than the tolerance with three quarters in a thousandth"] = ("an edge cannot be followed", () => Uneven(.05, 0)),
+        ["polyline with a short high part"] = (null, () => WithEdge([0, .05, .1, .15, .2, 1], true, (0, 0), (10, .6), (10.1, .606), (20.1, .006), (20.2, 0), (100, 0))),
+        ["polyline with a short high part in a millionth"] = (null, () => WithEdge([0, 1e-6, 2e-6, 3e-6, 4e-6, 1], true, (0, 0), (10, .6), (10.1, .606), (20.1, .006), (20.2, 0), (100, 0))),
+        ["curved edge that runs unevenly"] = (null, () =>
         {
-            var body = Cylinder(50, 200).Body; var points = (double[])body.Edges[0].Curve.Points.Clone();
-            for (var i = 2; i < points.Length; i += 4) points[i] -= .02 * points[i - 1]; // tilted, its ends stay
-            return body with { Edges = [body.Edges[0] with { Curve = body.Edges[0].Curve with { Points = points } }, .. body.Edges[1..]] };
-        },
-        ["cylinder as far away as numbers go"] = () => Moved(Cylinder(50, 200).Body, 1, new(1e200, 0, 0)),
-        ["loop with a trim missing"] = () => { var body = Patch(Flat(default, new(100, 0, 0), new(0, 100, 0))); return body with { Faces = [body.Faces[0] with { Loops = [body.Faces[0].Loops[0][1..]] }] }; },
-        ["trim without an edge where there is no pole"] = () => { var body = Cylinder(50, 200).Body; var face = body.Faces[0]; return body with { Faces = [face with { Loops = [[face.Loops[0][0] with { Edge = -1 }, .. face.Loops[0][1..]]] }] }; },
-        ["pole far outside its surface"] = () => { var body = Cone(50, 120).Body; var face = body.Faces[0]; var loop = face.Loops[0]; return body with { Faces = [face with { Loops = [[loop[0], loop[1], new(new(2, 1, [0, 1, 2], [4, 1, 1, 4e12, 1, 1, 0, 1, 1]), -1, false), loop[3]]] }] }; },
+            double[] x = [0, 84, 32, 100], y = [0, 20, 28, 0], w = [1, 3.77, .64, 1];
+            var body = Patch(Flat(default, new(100, 0, 0), new(0, 100, 0)));
+            body = body with { Edges = [Edge(new(3, 3, Ends(0, 3), [.. Enumerable.Range(0, 4).SelectMany(i => new[] { w[i] * x[i], w[i] * y[i], 0, w[i] })])), .. body.Edges[1..]] };
+            return WithTrim(body, new(2, 3, Ends(0, 3), [.. Enumerable.Range(0, 4).SelectMany(i => new[] { w[i] * x[i] / 100, w[i] * y[i] / 100, w[i] })]));
+        }),
+        ["trim that starts before its loose edge"] = (null, () => WithPoints(WithPoints(AlmostFlat(), 0, 2, p => p[0] = 1.5), 3, 2, p => p[0] = 1.5)),
+        ["loose edge beside its trim"] = (null, () => Loose(.036, 2)),
+        ["loose edge a little beside its trim"] = (null, () => Loose(.008, .5)),
+        ["peak between two pairs of knots"] = ("knots are too close together", () =>
+        {
+            double[] k = [0, .2, .2000000001, .2000000002, 1];
+            return Patch(new(1, 1, 5, 5, k, k, [.. Enumerable.Range(0, 25).SelectMany(i => new[] { 100 * k[i / 5], 100 * k[i % 5], i == 12 ? 10 : 0, 1 })]));
+        }),
+        ["narrow opening in a sheet of a kilometre"] = ("a face is too long for its narrow parts", () => Corrugated(512)),
+        ["narrow opening in a narrower sheet of a kilometre"] = (null, () => Corrugated(32)),
+        ["steep arch"] = (null, () => Patch(Extruded(3, Ends(0, 3), (0, 0), (5, 20), (10, 20), (15, 0)))),
+        ["steep arch that leans"] = (null, () => Patch(Extruded(3, Ends(0, 3), (0, 0), (4, 38), (6, 29), (10, 0)))),
+        ["very steep arch"] = (null, () => Patch(Extruded(3, Ends(0, 3), (0, 0), (5, 60), (10, 60), (15, 0)))),
     };
 
     public static TheoryData<string> OddNames() => [.. Odd.Keys];
@@ -50,9 +73,10 @@ public sealed partial class SurfaceMeshingTests
     [Theory, MemberData(nameof(OddNames))]
     public void OddShapesAreRightOrRefused(string name)
     {
-        var body = Odd[name](); var mesh = BodyMesher.Mesh([body], Tolerance, new())[0];
-        if (mesh.Failure is null) { Assert.NotEmpty(mesh.Faces.SelectMany(f => f.Triangles)); IsRight(body, mesh, Tolerance); KeepsTheTrims(body, mesh, Tolerance); }
-        else { Assert.DoesNotContain("unexpected", mesh.Failure); Assert.Empty(mesh.Faces); }
+        var body = Odd[name].Make(); var mesh = BodyMesher.Mesh([body], Tolerance, new())[0];
+        Assert.Equal(Odd[name].Refused, mesh.Failure);
+        if (mesh.Failure is not null) { Assert.Empty(mesh.Faces); return; }
+        Assert.NotEmpty(mesh.Faces.SelectMany(f => f.Triangles)); IsRight(body, mesh, Tolerance); KeepsTheTrims(body, mesh, Tolerance);
     }
 
     /// <summary>Work is counted, so these end everywhere alike, and well within a second on one thread.</summary>
@@ -74,6 +98,17 @@ public sealed partial class SurfaceMeshingTests
             using var source = new CancellationTokenSource(30);
             Assert.ThrowsAny<OperationCanceledException>(() => BodyMesher.Mesh([body], Tolerance, new() { MaxDegreeOfParallelism = 1, CancellationToken = source.Token }));
         }
+    }
+
+    /// <summary>Nothing may look back over all pieces for each of them, which would take minutes here.</summary>
+    [Fact]
+    public void APoleOfVeryManyPiecesIsQuick()
+    {
+        const int pieces = 400_000; var body = Cone(50, 120).Body; var loop = body.Faces[0].Loops[0];
+        body = body with { Faces = [body.Faces[0] with { Loops = [[loop[0], loop[1], .. Enumerable.Range(0, pieces).Select(i => new TrimData(Line2(4 - 4d * i / pieces, 1, 4 - 4d * (i + 1) / pieces, 1), -1, false)), loop[3]]] }] };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Null(BodyMesher.Mesh([body], Tolerance, new() { MaxDegreeOfParallelism = 1 })[0].Failure);
+        Assert.InRange(clock.Elapsed.TotalSeconds, 0, 10);
     }
 
     /// <summary>Looked at with code that shares nothing with the mesher.</summary>
@@ -121,11 +156,49 @@ public sealed partial class SurfaceMeshingTests
             [new(s, [[Trim(0, 0, width, 0, 0), Trim(width, 0, width, 1, 1), Trim(width, 1, 0, 1, 2), Trim(0, 1, 0, 0, 3)]])]);
     }
 
-    /// <summary>A flat square with another line (x, y) along its lower side.</summary>
-    private static BodyData WithEdge(double[] knots, params (double X, double Y)[] line)
+    /// <summary>A flat square with another line (x, y) along its lower side. The trim may follow it.</summary>
+    private static BodyData WithEdge(double[] knots, bool follow, params (double X, double Y)[] line)
     {
         var body = Patch(Flat(default, new(100, 0, 0), new(0, 100, 0)));
-        return body with { Edges = [Edge(new(3, 1, knots, [.. line.SelectMany(p => new[] { p.X, p.Y, 0, 1 })])), .. body.Edges[1..]] };
+        body = body with { Edges = [Edge(new(3, 1, knots, [.. line.SelectMany(p => new[] { p.X, p.Y, 0, 1 })])), .. body.Edges[1..]] };
+        return follow ? WithTrim(body, new(2, 1, knots, [.. line.SelectMany(p => new[] { p.X / 100, p.Y / 100, 1 })])) : body;
+    }
+
+    private static BodyData WithPoints(BodyData body, int edge, double stated, Action<double[]> change)
+    {
+        var points = (double[])body.Edges[edge].Curve.Points.Clone(); change(points); var edges = (EdgeData[])body.Edges.Clone();
+        edges[edge] = new(edges[edge].Curve with { Points = points }, stated); return body with { Edges = edges };
+    }
+
+    /// <summary>A cylinder whose lower edge is tilted. Its ends stay.</summary>
+    private static BodyData Tilted(double slope) => WithPoints(Cylinder(50, 200).Body, 0, 0, p => { for (var i = 2; i < p.Length; i += 4) p[i] -= slope * p[i - 1]; });
+
+    /// <summary>A cylinder with three quarters of its side in less than a thousandth of the parameters.</summary>
+    private static BodyData Uneven(double r, double stated)
+    {
+        var body = Cylinder(r, 50).Body; var side = body.Faces[0];
+        return new([body.Edges[0] with { Tolerance = stated }, body.Edges[1], body.Edges[2] with { Tolerance = stated }],
+            [side with { Surface = side.Surface with { KnotsU = [0, 0, .001, .001, .002, .002, .003, .003, 4, 4] } }, .. body.Faces[1..]]);
+    }
+
+    private static BodyData AlmostFlat() => Patch(new(1, 1, 2, 2, [0, 1], [0, 1], [0, 0, 0, 1, 0, 100, 0, 1, 100, 0, 0, 1, 100, 100, .1, 1]));
+
+    /// <summary>A twisted face whose lower trim is a bow, with a straight edge below it.</summary>
+    private static BodyData Loose(double bow, double stated)
+    {
+        var body = WithPoints(AlmostFlat(), 0, stated, p => { p[2] = -.2; p[6] = -.2; });
+        body = WithPoints(WithPoints(body, 1, .2, p => p[2] = -.2), 3, .2, p => p[2] = -.2);
+        return WithTrim(body, new(2, 2, [0, 0, 1, 1], [0, 0, 1, .5, bow, 1, 1, 0, 1]));
+    }
+
+    /// <summary>A sheet of a kilometre with an opening of 0.8 by 6 mm.</summary>
+    private static BodyData Corrugated(int waves)
+    {
+        var s = new SurfaceData(1, 1, 2, waves + 1, [0, 1], [.. Enumerable.Range(0, waves + 1).Select(i => (double)i)],
+            [.. Enumerable.Range(0, 2 * (waves + 1)).SelectMany(i => new[] { i / (waves + 1) * 1e6, 10d * (i % (waves + 1)), 2 * (i % (waves + 1) % 2), 1 })]);
+        var body = Patch(s); double a = .5 - 4e-7, b = .5 + 4e-7, c = 10.2, d = 10.8; Vector3 P(double u, double v) => At(s, u, v);
+        return new([.. body.Edges, Edge(Line(P(a, c), P(b, c))), Edge(Line(P(b, c), P(b, d))), Edge(Line(P(b, d), P(a, d))), Edge(Line(P(a, d), P(a, c)))],
+            [body.Faces[0] with { Loops = [body.Faces[0].Loops[0], [Trim(a, c, b, c, 4), Trim(b, c, b, d, 5), Trim(b, d, a, d, 6), Trim(a, d, a, c, 7)]] }]);
     }
 
     private static BodyData WithTrim(BodyData body, CurveData trim)

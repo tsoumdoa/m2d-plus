@@ -7,67 +7,66 @@ internal sealed class TrimFollower(double tolerance, Effort effort)
     private readonly SurfaceEvaluator _surface = new(effort);
     private readonly List<(double At, Vec Point)> _places = [];
     private TrimData _data = null!;
-    private double _from, _to, _at, _rate, _edgeStart, _edgeAt, _stated;
+    private FaceGrid _grid = null!;
+    private double _from, _to, _rate, _edgeStart, _edgeAt, _u, _v;
 
-    /// <summary>The place found last, the surface there, and how far that is from the edge.</summary>
-    internal double U, V, Off;
+    /// <summary>The place looked at last: on the trim, in steps of the face, the surface there, and how far that is from the edge.</summary>
+    internal double At, Off;
+    internal double X => FaceGrid.ToSteps(_grid.U, _u);
+    internal double Y => FaceGrid.ToSteps(_grid.V, _v);
     internal Vec Surface => _surface.P;
-    internal bool Loose;
 
-    internal Vec Normal { get { var n = Vec.Cross(_surface.Du, _surface.Dv); var area = n.Length; return area > 0 ? n * (1 / area) : default; } }
+    /// <summary>Where an edge is further from the surface than this, the face uses its own surface instead. The gap to the neighbour is then
+    /// the one that the model has.</summary>
+    internal bool IsLoose => Off > Loose * tolerance;
+    internal const double Loose = .75;
 
-    /// <summary>The position on the trim found last.</summary>
-    internal double At => _at;
-
-    /// <summary>Whether an edge is so far from the surface that the face uses its own surface instead. The gap to the neighbour is then
-    /// the one that the model has. The edge must say that it is about this far off, or the place found is the wrong one. (Rhino states what it
-    /// saw at a few places. That is up to half of the most.)</summary>
-    internal static bool IsLoose(double off, double stated, double tolerance)
+    internal void Begin(SurfaceData surface, TrimData trim, CurveData edge, FaceGrid grid)
     {
-        if (off <= .75 * tolerance) return false;
-        if (!(off <= 2 * stated + tolerance)) throw new BadGeometry("an edge is not where its face ends");
-        return true;
-    }
-
-    internal void Begin(SurfaceData surface, TrimData trim, EdgeData edge)
-    {
-        _surface.Bind(surface); _trim.Bind(trim.Curve); _data = trim; _places.Clear();
+        _surface.Bind(surface); _trim.Bind(trim.Curve); _data = trim; _grid = grid; _places.Clear();
         (_from, _to) = trim.Reversed ? (_trim.End, _trim.Start) : (_trim.Start, _trim.End);
-        var c = edge.Curve; _stated = edge.Tolerance;
-        _at = _from; _edgeAt = _edgeStart = c.Knots[c.Degree - 1]; _rate = (_to - _from) / (c.Knots[c.Count - 1] - _edgeStart);
+        At = _from; _edgeAt = _edgeStart = edge.Knots[edge.Degree - 1]; _rate = (_to - _from) / (edge.Knots[edge.Count - 1] - _edgeStart);
     }
+
+    /// <summary>The very start or end of the trim, as the edge runs. The loop must close there.</summary>
+    internal void End(bool first, Vec point) { At = first ? _from : _to; Off = (Point(At) - point).Length; }
 
     /// <summary>Points must come in the order of the edge.</summary>
     internal void Find(double edgeAt, Vec point)
     {
         // Trim and edge usually run in proportion, so that is the first guess.
-        var guess = _edgeAt == _edgeStart ? _from + (edgeAt - _edgeStart) * _rate : _at + (edgeAt - _edgeAt) * _rate;
+        var guess = _edgeAt == _edgeStart ? _from + (edgeAt - _edgeStart) * _rate : At + (edgeAt - _edgeAt) * _rate;
         var s = Newton(guess, point);
-        if (Off > .75 * tolerance) s = Newton(Nearest(s, point), point);
-        Loose = IsLoose(Off, _stated, tolerance);
-        _at = s; _edgeAt = edgeAt;
+        if (IsLoose) s = Newton(Nearest(point), point);
+        At = s; _edgeAt = edgeAt;
     }
 
     /// <summary>Looks along all of the trim that is left.</summary>
-    private double Nearest(double s, Vec point)
+    private double Nearest(Vec point)
     {
         var c = _data.Curve;
         if (_places.Count == 0)
         {
-            var parts = Math.Max(8, 64 / (c.Count - c.Degree));
             for (var span = c.Degree - 1; span < c.Count - 1; span++)
-                for (var k = 0; k <= parts && c.Knots[span + 1] > c.Knots[span]; k++)
-                {
-                    var at = c.Knots[span] + (c.Knots[span + 1] - c.Knots[span]) * k / parts;
-                    Evaluate(at, 0); _places.Add((at, _surface.P));
-                }
+                if (c.Knots[span + 1] > c.Knots[span]) { Add(c.Knots[span]); Between(c.Knots[span], X, Y, c.Knots[span + 1], 3); }
             if (_data.Reversed) _places.Reverse();
         }
         effort.Spend(_places.Count / 4);
-        double lo = Math.Min(_at, _to), hi = Math.Max(_at, _to), best = Off;
+        double lo = Math.Min(At, _to), hi = Math.Max(At, _to), best = double.MaxValue, s = At;
         foreach (var (at, place) in _places)
             if (at >= lo && at <= hi && (place - point).Length is var d && d < best) { best = d; s = at; }
         return s;
+
+        void Add(double at) => _places.Add((at, Point(at)));
+
+        // Halves three times, and on while two places are more than a step of the face apart.
+        void Between(double a, double x, double y, double b, int halve)
+        {
+            Evaluate(b, 0); double x1 = X, y1 = Y, mid = (a + b) / 2;
+            if (halve <= 0 && Math.Abs(x1 - x) <= 1 && Math.Abs(y1 - y) <= 1 || !(Math.Abs(mid - a) > 0) || !(Math.Abs(b - mid) > 0)) { Add(b); return; }
+            Between(a, x, y, mid, halve - 1); Evaluate(mid, 0);
+            Between(mid, X, Y, b, halve - 1);
+        }
     }
 
     internal (double U, double V) Trim(double at) { _trim.At(at, 0); return (_trim.P.X, _trim.P.Y); }
@@ -75,13 +74,13 @@ internal sealed class TrimFollower(double tolerance, Effort effort)
 
     private void Evaluate(double s, int order)
     {
-        _trim.At(s, order); U = _trim.P.X; V = _trim.P.Y;
-        _surface.At(Math.Clamp(U, _surface.U0, _surface.U1), Math.Clamp(V, _surface.V0, _surface.V1), order);
+        _trim.At(s, order); _u = _trim.P.X; _v = _trim.P.Y;
+        _surface.At(Math.Clamp(_u, _surface.U0, _surface.U1), Math.Clamp(_v, _surface.V0, _surface.V1), order);
     }
 
     private double Newton(double s, Vec point)
     {
-        double lo = Math.Min(_at, _to), hi = Math.Max(_at, _to), best = double.MaxValue, from = s, step = 0;
+        double lo = Math.Min(At, _to), hi = Math.Max(At, _to), best = double.MaxValue, from = s, step = 0;
         s = Math.Clamp(s, lo, hi);
         for (var round = 0; ; round++)
         {
