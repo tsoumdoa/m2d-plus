@@ -330,7 +330,7 @@ public sealed partial class DrawingComponent
         var epoch = _epoch; var documentGeneration = _watch!.Generation;
         lock (_progressSync) _progress = new(JobPhase.Preparing, 0, 0);
         Status(new(JobPhase.Preparing, 0, 0));
-        _timer!.Interval = 100;
+        _timer!.Interval = 15; // a finished drawing waits for the next tick
         _running = RunDrawing(scene, request.Identity, request.Token, epoch, documentGeneration, _views, _settings, _sceneSources!, _runKey);
     }
 
