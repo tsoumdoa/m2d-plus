@@ -187,6 +187,7 @@ public sealed class IntervalRuleTests
         Assert.True(MemoryRefusal.Is(Record.Exception(() => IntervalPolicy.WithinMemory(.1, 1, m => Draw(m, 1000)))!)); Assert.Equal([.1, .2, .4, .8], asked); asked.Clear();
         // A very fine document tolerance first gives way to 0.1 mm. Here the document is in metres.
         Assert.True(MemoryRefusal.Is(Record.Exception(() => IntervalPolicy.WithinMemory(1e-6, 1000, m => Draw(m * 1000, 1000)))!)); Assert.Equal([.001, .1, .2, .4, .8], asked.Select(m => Math.Round(m, 9))); asked.Clear();
+        Assert.True(MemoryRefusal.Is(Record.Exception(() => IntervalPolicy.WithinMemory(.075, 1, m => Draw(m, 1000)))!)); Assert.Equal([.075, .1, .2, .4, .8], asked); asked.Clear();
         Assert.False(MemoryRefusal.Is(new AggregateException(new MemoryRefusal("full"), new InvalidOperationException("other")))); Assert.False(MemoryRefusal.Is(new NotSupportedException()));
         Assert.Throws<InvalidOperationException>(() => IntervalPolicy.WithinMemory<int>(.1, 1, m => { asked.Add(m); throw new InvalidOperationException(); })); Assert.Single(asked);
     }
