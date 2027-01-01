@@ -37,7 +37,7 @@ internal static class IntervalProjection
             Result Attempt(DrawingGeometry? cache) =>
                 Draw(inputs, view, frame, tolerance, angle, mesh, IntervalPolicy.FreeCurveError(finest, mesh),
                     step,
-                    threads, parallelNative, budgetBytes - (cache is null ? 0 : DrawingGeometry.Reservation), phases, token, cache);
+                    threads, parallelNative, budgetBytes - (cache is null ? 0 : DrawingGeometry.Reservation), phases, token, cache, store);
             token.ThrowIfCancellationRequested();
             if (store?.Exceeds(inputs, tolerance, mesh, budgetBytes, step) == true)
                 throw new MemoryRefusal(IntervalPolicy.Label + " memory admission: tessellation exceeds projection budget");
@@ -59,7 +59,7 @@ internal static class IntervalProjection
         return result with { Coarser = coarser };
     }
     private static Result Draw(IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame, double tolerance, double angle,
-        double meshTolerance, double freeCurveError, int sampleStep, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token, DrawingGeometry? store = null)
+        double meshTolerance, double freeCurveError, int sampleStep, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token, DrawingGeometry? store, DrawingGeometry? counts)
     {
         token.ThrowIfCancellationRequested();
         using var phase = phases.Start(Meshing);
@@ -68,7 +68,9 @@ internal static class IntervalProjection
         var sampled = Array.Empty<Sampled?>(); var output = Array.Empty<List<DrawingPiece>?>();
         try
         {
-            batch.Tessellate(meshTolerance, sampleStep, store);
+            // A full-budget retry has no body cache, but its census can still prove that
+            // this mesh cannot fit on the next solve. Never memoize transient failures.
+            batch.Tessellate(meshTolerance, sampleStep, counts);
             batch.RetainedBytes = RasterPolicy.MeshBytes(batch.Triangles.Length);
             phase.Next(Edges); batch.AddEdges(); batch.DisposeMeshes(); // The triangles are copied; only mesh edges needed the meshes.
             batch.RetainedBytes = batch.Triangles.LongLength * Unsafe.SizeOf<RasterBuffer.Triangle>(); // The engine's own table takes less than the meshes did.

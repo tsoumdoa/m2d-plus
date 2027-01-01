@@ -222,7 +222,7 @@ internal sealed class ProjectionBatch
         {
             var triangleIndex = triangleOffsets[i];
             var hit = cached?[i];
-            var key = cached is null || hit is not null ? null : DrawingGeometry.Identify(_inputs[i], _tolerance, meshTolerance);
+            var key = cached is null || hit is not null || _inputs[i].Geometry is not Brep ? null : DrawingGeometry.Identify(_inputs[i], _tolerance, meshTolerance);
             DrawingGeometry.Face[]? faces = null;
             long size = 0;
             if (key is { } k)

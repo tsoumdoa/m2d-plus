@@ -27,7 +27,7 @@ internal static class EditBench
                 scene.MillimetresPerUnit, 16, false, budget, phases, default, cache);
             var ms = timer.Elapsed.TotalMilliseconds;
             var reused = (cache?.Hits ?? 0) - hits;
-            var cells = cache?.Cells.Hits ?? 0;
+            var cells = cache?.Cells?.Hits ?? 0;
             var keys = result.Drawing.Items.Select(p => p.SourceIdentity + "/" + p.Class + "/" + p.GeometricKey).ToArray();
             Console.WriteLine($"{mode} {ms:F1}ms bodies={reused}/{bodies.Length} cells={cells} pieces={keys.Length}");
             runs.Add(new { mode, ms, reused, cells, pieces = keys.Length, result.Triangles, result.MeshTolerance, phases.Seconds });

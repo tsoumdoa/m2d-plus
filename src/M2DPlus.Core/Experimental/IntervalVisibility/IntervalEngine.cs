@@ -88,7 +88,8 @@ public sealed partial class IntervalEngine
     {
         if (!(tolerance > 0) || threads < 1) throw new ArgumentOutOfRangeException(nameof(tolerance));
         token.ThrowIfCancellationRequested();
-        return lines.Count == 0 ? new([], 0, 0) : new IntervalEngine(triangles, lines, tolerance, threads, budgetBytes, token).Run(cache);
+        if (lines.Count == 0) { cache?.Clear(); return new([], 0, 0); }
+        return new IntervalEngine(triangles, lines, tolerance, threads, budgetBytes, token).Run(cache);
     }
 
     private IntervalEngine(Triangle[] triangles, IReadOnlyList<IntervalLine> lines, double tolerance, int threads, long budget, CancellationToken token)

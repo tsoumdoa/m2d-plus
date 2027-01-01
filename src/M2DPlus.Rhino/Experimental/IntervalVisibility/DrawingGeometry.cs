@@ -51,12 +51,13 @@ internal sealed class DrawingGeometry
     internal long Available { get { lock (_bodies) return _retired ? 0 : (152L << 20) - _bytes; } }
     private volatile bool _retired;
     internal bool Retired => _retired;
-    internal IntervalEngine.CellCache Cells { get; private set; } = new();
+    private IntervalEngine.CellCache _cells = new();
+    internal IntervalEngine.CellCache? Cells { get { lock (_bodies) return _retired ? null : _cells; } }
     internal long Hits => Interlocked.Read(ref _hits);
     private long _hits;
 
     internal static Key? Identify(VisibilityInput input, double tolerance, double mesh) =>
-        input.Geometry is Brep && ReferenceEquals(input.Geometry, input.Source.Geometry) &&
+        input.Geometry is (Brep or Mesh) && ReferenceEquals(input.Geometry, input.Source.Geometry) &&
         input.Source is { DefinitionKey: { Length: > 0 } content, Placement: { } placement }
             ? new(input.Source.Identity, content, placement, tolerance, mesh) : null;
 
@@ -101,7 +102,8 @@ internal sealed class DrawingGeometry
         {
             _bodies.Clear();
             _bytes = 0;
-            Cells = new();
+            _cells.Clear();
+            _cells = new();
         }
     }
 

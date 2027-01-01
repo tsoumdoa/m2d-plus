@@ -36,6 +36,8 @@ public sealed class IntervalCellTests
         Assert.Throws<OperationCanceledException>(() => IntervalEngine.Solve([.. triangles], lines, .02, 1,
             token: new CancellationToken(true), cache: cache));
         Check(.02); Assert.True(cache.Hits > 0);
-        cache.Clear(); Check(.02); Assert.Equal(0, cache.Hits);
+        IntervalEngine.Solve([], [], .02, 1, cache: cache);
+        Assert.Equal(0, cache.Hits);
+        Check(.02); Assert.Equal(0, cache.Hits);
     }
 }
