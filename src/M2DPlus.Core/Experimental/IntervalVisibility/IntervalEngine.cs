@@ -78,7 +78,8 @@ public sealed partial class IntervalEngine
 
     private IntervalResult Run()
     {
-        Measure();
+        // A few hundred triangles and points are done before another thread has started.
+        _options.MaxDegreeOfParallelism = (int)Math.Min(_options.MaxDegreeOfParallelism, 1 + (_source.Length + Measure()) / 256);
         var tree = BuildTree();
         var found = new IntervalPiece[(_lines.Count + Share - 1) / Share][]; var next = -1; long visits = 0;
         Parallel.For(0, Math.Min(_options.MaxDegreeOfParallelism, found.Length), _options, _ =>
@@ -94,10 +95,10 @@ public sealed partial class IntervalEngine
         return new(pieces, tree + count * Unsafe.SizeOf<IntervalPiece>(), visits);
     }
 
-    /// <summary>The extent of the drawing. Checks the lines on the way.</summary>
-    private void Measure()
+    /// <summary>The extent of the drawing. Checks the lines on the way, and returns how many points they have.</summary>
+    private long Measure()
     {
-        double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue, aside = 0; var i = 0;
+        double x0 = double.MaxValue, y0 = double.MaxValue, x1 = double.MinValue, y1 = double.MinValue, aside = 0; var i = 0; long points = 0;
         foreach (var line in _lines)
         {
             if (line.Points is not { Length: > 0 } p || p.Length % 3 != 0) throw new ArgumentException($"line {i} needs three coordinates for each vertex", "lines");
@@ -108,11 +109,12 @@ public sealed partial class IntervalEngine
                 x0 = Math.Min(x0, x); x1 = Math.Max(x1, x); y0 = Math.Min(y0, y); y1 = Math.Max(y1, y);
             }
             if (line.Outline) aside = Math.Max(aside, line.OwnError);
-            i++;
+            i++; points += p.Length / 3;
         }
         _eps = Math.Max(_tolerance * 1e-4, Math.Max(x1 - x0, y1 - y0) * 1e-12);
         _ox = (x0 + x1) / 2; _oy = (y0 + y1) / 2; var wide = aside + _eps * 4; // the sides of an outline count too
         _x0 = x0 - _ox - wide; _x1 = x1 - _ox + wide; _y0 = y0 - _oy - wide; _y1 = y1 - _oy + wide;
+        return points;
     }
 
     private void Charge(long bytes)
