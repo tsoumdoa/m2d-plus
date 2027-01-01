@@ -100,7 +100,8 @@ internal sealed class ProjectionBatch
     { p.Transform(WorldToLocal); return new(p.X, p.Y, p.Z); }
 
     /// <summary>Meshes every input and fills <see cref="Triangles"/>. May be repeated with another tolerance.</summary>
-    internal long Tessellate(double meshTolerance, int sampleStep = 0, DrawingGeometry? store = null, bool censusOnly = false)
+    /// <param name="longFacets">Facets may be as long and thin as their face. Only for an engine that keeps a face from hiding its own outline.</param>
+    internal long Tessellate(double meshTolerance, int sampleStep = 0, DrawingGeometry? store = null, bool censusOnly = false, bool longFacets = true)
     {
         DisposeMeshes(); _invalidInputs = 0;
         var meshFaces = new int[_inputs.Count][][];
@@ -146,6 +147,9 @@ internal sealed class ProjectionBatch
                 GridAngle = .2,
                 RefineAngle = .2
             };
+            // The default of 6 slices a long thin face into rings, about 15 times the triangles. Large values are
+            // no substitute for 0: with 1000 a facet came out 204 mm off its face.
+            if (longFacets) parameters.GridAspectRatio = 0;
             switch (_inputs[i].Geometry)
             {
                 case Brep b:

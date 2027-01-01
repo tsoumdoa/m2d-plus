@@ -39,7 +39,7 @@ internal static class RasterProjection
         var clock = Stopwatch.StartNew();
         try
         {
-            prepared.Tessellate(meshTolerance); var triangles = prepared.Triangles;
+            prepared.Tessellate(meshTolerance, longFacets: false); var triangles = prepared.Triangles;
             var tessellate = clock.Elapsed.TotalSeconds; clock.Restart();
             var grid = new RasterBuffer(bounds.Min.X, bounds.Min.Y, spanX, spanY, resolution, triangles, threads,
                 orderTriangles: false, allowPixelHints: true, budgetBytes: budgetBytes, token: token);
