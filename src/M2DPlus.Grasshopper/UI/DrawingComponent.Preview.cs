@@ -79,8 +79,11 @@ public sealed partial class DrawingComponent
         foreach (var view in _drawing.Views)
         {
             if (view.Error is not null) continue;
-            foreach (var piece in view.Items.OrderBy(p => p.Class is LineClass.Hidden or LineClass.Ignored ? 0 : 1))
+            // Hidden and ignored lines first, under the others.
+            foreach (var under in new[] { true, false })
+            foreach (var piece in view.Pieces)
             {
+                if ((piece.Class is LineClass.Hidden or LineClass.Ignored) != under) continue;
                 var toggle = piece.Class switch { LineClass.Hidden => PreviewLayers.Hidden, LineClass.Beyond => PreviewLayers.Beyond,
                     LineClass.FarClip => PreviewLayers.FarClip, LineClass.Ignored => PreviewLayers.Ignored, _ => null };
                 if (toggle is not null && !Ui.State.Preview.Contains(toggle)) continue;
@@ -93,9 +96,8 @@ public sealed partial class DrawingComponent
                 var colour = kind == LineClass.Unresolved ? PreviewColours.Unresolved :
                     DrawingBake.Blend(baseColour, background, piece.Intensity * style.InkIntensity);
                 var pixels = view.Weights.UseSourceLayers ? Math.Max(1, (int)Math.Round(piece.SourceWidth * 96 / 25.4)) : style.PreviewPixels;
-                using var geometry = piece.CopyGeometry();
-                if (geometry is Curve curve) DrawCurve(curve, colour, pixels, style.Dashed);
-                else if (geometry is global::Rhino.Geometry.Point point) args.Display.DrawPoint(point.Location, global::Rhino.Display.PointStyle.Simple, 3, colour);
+                if (piece.Geometry is Curve curve) DrawCurve(curve, colour, pixels, style.Dashed);
+                else if (piece.Geometry is global::Rhino.Geometry.Point point) args.Display.DrawPoint(point.Location, global::Rhino.Display.PointStyle.Simple, 3, colour);
             }
             foreach (var entry in view.Regions)
             {
