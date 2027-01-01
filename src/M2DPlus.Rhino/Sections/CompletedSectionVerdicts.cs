@@ -11,9 +11,13 @@ internal sealed class CompletedSectionVerdicts
 {
     // The same owner and retirement boundary as cross-revision section results.
     private Experimental.IntervalVisibility.DrawingGeometry? _geometry;
-    internal Experimental.IntervalVisibility.DrawingGeometry GeometryStore
+    internal Experimental.IntervalVisibility.DrawingGeometry? GeometryStore(uint document, long epoch)
     {
-        get { lock (_sync) return _geometry ??= new(); }
+        lock (_sync) return epoch == _epoch && Admits(document) ? _geometry ??= new() : null;
+    }
+    internal void ReleaseGeometry(long epoch)
+    {
+        lock (_sync) if (_epoch == epoch) ResetGeometry();
     }
     private void ResetGeometry() { _geometry?.Retire(); _geometry = null; }
     internal const long DefaultMaximumBytes = 8L * 1024 * 1024;

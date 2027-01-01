@@ -236,6 +236,10 @@ public static class NativeDrawing
                 try
                 {
                     if (settings.AdmitInSlot?.Invoke() is { } refusal) throw new InvalidOperationException(refusal);
+                    // Release retained data before preparing a batch that cannot reserve it.
+                    if (meshBytes < RasterPolicy.ProjectionEstimate(scene.Cost) ||
+                        views.Any(v => v.Cut != null || v.Settings is not { CutOnly: false, Visibility: VisibilityMode.Interval }))
+                        scene.SectionVerdicts.ReleaseGeometry();
                     progress?.Report(new(JobPhase.Preparing, 0, scene.SourceCount));
                     var prepareTimer = Stopwatch.StartNew();
                     var prepared = scene.Prepare(ct, (done, total) => progress?.Report(new(JobPhase.Preparing, done, total)));
@@ -245,6 +249,8 @@ public static class NativeDrawing
                     for (var index = 0; index < views.Count; index++)
                     {
                         ct.ThrowIfCancellationRequested();
+                        if (index > 0 && (views[index].Cut != null || views[index].Settings is not { CutOnly: false, Visibility: VisibilityMode.Interval }))
+                            scene.SectionVerdicts.ReleaseGeometry();
                         var name = views[index].Name; var at = index;
                         progress?.Report(new(JobPhase.Drawing, index, views.Count) { View = name });
                         Steps.Value = progress is null ? null : new StepStatus((step, fraction) => progress.Report(new(JobPhase.Drawing, at, views.Count) { View = name, Step = step, StepFraction = fraction }));

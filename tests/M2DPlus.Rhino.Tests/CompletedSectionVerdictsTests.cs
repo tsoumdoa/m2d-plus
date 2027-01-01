@@ -42,6 +42,19 @@ public sealed class CompletedSectionVerdictsTests
         Assert.True(store.TryGet("refusal", epoch, out var refusal)); Assert.Equal("deterministic refusal", refusal.Message);
         Assert.False(store.TryGet("failed", epoch, out _));
     }
+    [Fact] public void ClosedAndUntrackedDocumentsCannotBorrowDrawingGeometry()
+    {
+        var store = new CompletedSectionVerdicts();
+        Assert.Null(store.GeometryStore(7, store.Epoch));
+        store.RegisterDocument(7);
+        Assert.True(store.ForgetDocument(7));
+        store.RegisterDocument(7);
+        Assert.Null(store.GeometryStore(7, store.Epoch));
+        var epoch = store.Epoch;
+        store.Clear();
+        Assert.Null(store.GeometryStore(0, epoch));
+    }
+
     [Fact] public void ClearRejectsOldLookupsAndWorkCompletingAfterClear()
     {
         var store = new CompletedSectionVerdicts(); var epoch = store.Epoch;

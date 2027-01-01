@@ -75,7 +75,10 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         var plain = View(scene.Value, "SW", "hld"); var key = ViewReuseKey.Create(scene.Value, plain, Worker); var revision = scene.Value.Revision;
         using var first = Solve(scene.Value, plain);
         using var own = Solve(scene.Value, View(scene.Value, "SW")); Assert.True(own.Views[0].IntervalRan, own.Views[0].Info);
+        var retained = scene.Value.GeometryStore!;
         using var second = Solve(scene.Value, plain);
+        Assert.True(retained.Retired);
+        Assert.NotSame(retained, scene.Value.GeometryStore);
         Assert.Equal(1, second.Views[0].NativeCalls); Assert.False(second.Views[0].IntervalRan);
         Assert.Equal("Rhino HLD", second.Views[0].Report.Route); Assert.Equal("Rhino HLD; visibility not certified", second.Views[0].Report.ValidationDomain);
         HldFixtureComparison.Equal(first.Views[0], second.Views[0]);
@@ -245,6 +248,7 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         Assert.False(store.Exceeds([input], .1, .1, RasterPolicy.MeshBytes(100000)));
         cache.Clear();
         Assert.Null(store.Find(key));
+        Assert.Null(second.Value.GeometryStore);
         Assert.Equal(edited, Draw(second.Value, "Top", store));
         Assert.Null(store.Find(key));
     });
@@ -282,6 +286,35 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
                 }
                 finally { batch.DisposeCandidates(); batch.DisposeMeshes(); }
             }
+        }
+        finally { foreach (var input in inputs) input.Geometry.Dispose(); }
+    });
+
+    [RhinoFact] public void FineSampleRefusalKeepsCoarseBodiesForTheNextSolve() => host.Run(() =>
+    {
+        using var ball = new Sphere(Point3d.Origin, 5000).ToBrep();
+        using var box = Cube();
+        var inputs = Enumerable.Range(1, IntervalPolicy.SampleStep).Select(i =>
+        {
+            var g = (i == IntervalPolicy.SampleStep ? ball : box).DuplicateBrep();
+            return new VisibilityInput(g, new PreparedLeaf("s" + i, [], g)
+                { DefinitionKey = GeometryFingerprint.Compute(g), Placement = Transform.Identity });
+        }).ToArray();
+        try
+        {
+            var frame = new Rectangle3d(Plane.WorldXY, new Interval(-5000, 5000), new Interval(-5000, 5000));
+            var cache = new DrawingGeometry();
+            const long budget = 512L << 20;
+            IntervalProjection.Result Draw() => IntervalProjection.Solve(inputs, ViewRequest.Parse("Top"),
+                frame, .1, .01, 1, 4, true, budget, new(), default, cache);
+            using var first = Draw();
+            Assert.True(first.Coarser);
+            Assert.True(cache.Exceeds(inputs, .1, .1, budget, IntervalPolicy.SampleStep));
+            Assert.False(cache.Exceeds(inputs, .1, .1, budget));
+            using var second = Draw();
+            Assert.Equal(inputs.Length, cache.Hits);
+            Assert.Equal(first.MeshTolerance, second.MeshTolerance);
+            Assert.Equal(Lines(first.Drawing), Lines(second.Drawing));
         }
         finally { foreach (var input in inputs) input.Geometry.Dispose(); }
     });

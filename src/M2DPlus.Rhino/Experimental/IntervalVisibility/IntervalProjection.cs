@@ -33,19 +33,25 @@ internal static class IntervalProjection
         if (budgetBytes <= DrawingGeometry.Reservation || view.Cut is not null || store is { Retired: true }) store = null;
         var (result, coarser) = IntervalPolicy.WithinMemory(finest, millimetresPerUnit, mesh =>
         {
+            var step = IntervalPolicy.IsCoarsest(mesh, millimetresPerUnit) ? 0 : IntervalPolicy.SampleStep;
             Result Attempt(DrawingGeometry? cache) =>
                 Draw(inputs, view, frame, tolerance, angle, mesh, IntervalPolicy.FreeCurveError(finest, mesh),
-                    IntervalPolicy.IsCoarsest(mesh, millimetresPerUnit) ? 0 : IntervalPolicy.SampleStep,
+                    step,
                     threads, parallelNative, budgetBytes - (cache is null ? 0 : DrawingGeometry.Reservation), phases, token, cache);
             token.ThrowIfCancellationRequested();
-            if (store?.Exceeds(inputs, tolerance, mesh, budgetBytes) == true)
+            if (store?.Exceeds(inputs, tolerance, mesh, budgetBytes, step) == true)
                 throw new MemoryRefusal(IntervalPolicy.Label + " memory admission: tessellation exceeds projection budget");
+            if (store?.Exceeds(inputs, tolerance, mesh, budgetBytes - DrawingGeometry.Reservation, step) == true)
+            {
+                store.Clear();
+                return Attempt(null);
+            }
             store?.Trim(inputs, tolerance, mesh);
             try { return Attempt(store); }
             catch (Exception error) when (store != null && MemoryRefusal.Is(error))
             {
                 // Cache pressure must never choose a coarser mesh or trigger HLD.
-                if (store.Exceeds(inputs, tolerance, mesh, budgetBytes)) throw;
+                if (store.Exceeds(inputs, tolerance, mesh, budgetBytes, step)) throw;
                 store.Clear();
                 return Attempt(null);
             }

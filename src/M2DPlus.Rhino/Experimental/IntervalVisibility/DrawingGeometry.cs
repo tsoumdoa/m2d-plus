@@ -29,12 +29,21 @@ internal sealed class DrawingGeometry
         }
     }
 
-    internal bool Exceeds(IReadOnlyList<VisibilityInput> inputs, double tolerance, double mesh, long budget)
+    internal bool Exceeds(IReadOnlyList<VisibilityInput> inputs, double tolerance, double mesh, long budget, int sampleStep = 0)
     {
-        long count = 0;
+        long count = 0, sample = 0;
+        int sampleCount = sampleStep > 0 ? inputs.Count / sampleStep : 0;
         lock (_bodies)
-            foreach (var input in inputs)
-                if (Identify(input, tolerance, mesh) is { } key) count += _minimum.GetValueOrDefault(key);
+            for (int i = 0; i < inputs.Count; i++)
+            {
+                if (Identify(inputs[i], tolerance, mesh) is not { } key) continue;
+                var minimum = _minimum.GetValueOrDefault(key);
+                count += minimum;
+                if (sampleCount > 0 && (i + 1) % sampleStep == 0) sample += minimum;
+            }
+        // Apply the same sample rule as ProjectionBatch, including remainder inputs.
+        // Never persist this extrapolation as the true triangle count.
+        if (sampleCount > 0) count = Math.Max(count, checked(sample * inputs.Count) / sampleCount);
         return Core.Experimental.RasterVisibility.RasterPolicy.MeshBytes(count) > budget;
     }
 
