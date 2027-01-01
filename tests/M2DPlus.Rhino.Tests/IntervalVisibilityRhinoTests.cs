@@ -253,6 +253,35 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         Assert.NotEmpty(drawn); Assert.All(drawn, p => Assert.Equal(LineClass.Hidden, p.Class));
     });
 
+    /// <summary>One face: a sheet 1 m high and 2 mm out of plumb that folds back at its foot and comes forward again below. In plan that second
+    /// bend lies just inside the sheet above it.</summary>
+    [RhinoFact] public void ATallSheetHidesTheOutlineOfItsOwnFoldBelow() => host.Run(() =>
+    {
+        double[] x = [2, 4 / 3d, 2 / 3d, 0, -.01, -5, -5, -5, .12, .12, .12, -1, -3], z = [1000, 2000 / 3d, 1000 / 3d, 0, -5, -10, -15, -20, -25, -30, -35, -40, -45];
+        using var profile = new NurbsCurve(3, x.Length);
+        for (var i = 0; i < x.Length; i++) profile.Points.SetPoint(i, x[i], 0, z[i]);
+        for (var i = 0; i < profile.Knots.Count; i++) profile.Knots[i] = i < 3 ? 0 : 985 + 15 * (i / 3);
+        Assert.True(profile.IsValid);
+        using var surface = Surface.CreateExtrusion(profile, new Vector3d(0, 2000, 0)); using var sheet = surface.ToBrep(); Assert.Single(sheet.Faces);
+        using var result = IntervalProjection.Solve([new(sheet, new PreparedLeaf("sheet", [], sheet))], ViewRequest.Parse("Top"),
+            new Rectangle3d(Plane.WorldXY, new Interval(-50, 50), new Interval(-50, 2050)), .1, .01, 1, 4, false, long.MaxValue, new(), default);
+        Assert.Equal(0, result.BodiesMeshedByRhino);
+        var outlines = result.Drawing.Items.Where(p => p.Profile).Select(p => (p.Class, Box: p.DepthGeometry!.GetBoundingBox(true))).ToArray();
+        var below = outlines.Where(p => p.Box.Min.X > .1 && p.Box.Max.X < .14).ToArray();
+        Assert.NotEmpty(below); Assert.All(below, p => Assert.Equal(LineClass.Hidden, p.Class));
+    });
+
+    /// <summary>Seen exactly from the side, both halves of a pipe's end are outlines: one right under the other, and its face on one side of both.</summary>
+    [RhinoFact] public void TheFarHalfOfAPipesEndIsHiddenAsAnOutlineToo() => host.Run(() =>
+    {
+        using var doc = Document(.1); using var pipe = new Cylinder(new Circle(Plane.WorldZX, 48), 500).ToBrep(true, true);
+        using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(pipe, [], "pipe")]);
+        using var batch = Solve(scene.Value, View(scene.Value, "Top")); var drawing = batch.Views[0]; Assert.True(drawing.IntervalRan, drawing.Info);
+        var lines = drawing.Items.Select(p => (p.Class, p.Profile, p.DepthGeometry!.GetBoundingBox(true).Center.Z)).ToArray();
+        Assert.All(lines, p => Assert.Equal(p.Z < -5 ? LineClass.Hidden : LineClass.Visible, p.Class));
+        Assert.Contains(lines, p => p.Profile && p.Z < -5); Assert.Contains(lines, p => !p.Profile && p.Z < -5);
+    });
+
     /// <summary>A ring a little off level: its outline runs between the rows of the mesh, now just under one, now just over the next.</summary>
     [RhinoFact] public void ARoundBodyNeverHidesItsOwnOutline() => host.Run(() =>
     {

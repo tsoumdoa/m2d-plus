@@ -9,7 +9,8 @@ namespace M2DPlus.Core.Experimental.IntervalVisibility;
 /// <param name="FaceA">A face this line lies on, or -1 when that is not known: it may then lie on any of them.</param>
 /// <param name="OwnError">How far the line and its own faces' facets may disagree, square to the facet. Its own faces
 /// hide it only when they are further in front than this.</param>
-/// <param name="Outline">Its own face turns away from the viewer here, so that face goes on steeply above and below the line.</param>
+/// <param name="Outline">Its own face turns away from the viewer here, so next to the line that face lies on one side only. Not for an outline
+/// along a sharp edge, where the face ends.</param>
 public readonly record struct IntervalLine(double[] Points, int FaceA = -1, int FaceB = -1, double OwnError = 0, bool Outline = false);
 
 /// <summary>From and To are fractions of the line's own 3D length.</summary>
@@ -27,8 +28,8 @@ public sealed record IntervalResult(IntervalPiece[] Pieces, long EstimatedBytes,
 /// in a box and every triangle that can still hide one of them. A triangle that covers the whole box throws out all triangles
 /// and portions behind it, so work ends at the first solid layer rather than going through the scene.
 ///
-/// What hides a line is decided for each triangle and line on their own (<see cref="Worker"/>.Leaf). Everything that skips work only leaves out
-/// what a kept triangle hides as well, so another surface in front never brings a line back.
+/// What hides a line is decided for each triangle and line on their own (<see cref="Worker"/>.Leaf); only an outline's own face is taken as a whole
+/// (HideOutline). Everything that skips work only leaves out what a kept triangle hides as well, so another surface in front never brings a line back.
 ///
 /// No result depends on the order of work: every choice breaks ties on index, and unions are taken on sorted stretches.
 /// </summary>
@@ -46,7 +47,13 @@ public sealed partial class IntervalEngine
         public bool Steep;
         public readonly bool Dropped => !(X0 < X1);
     }
-    private struct Segment { public double X, Y, Z, Dx, Dy, Dz, OwnError, Below; public int FaceA, FaceB; }
+    private struct Segment
+    {
+        public double X, Y, Z, Dx, Dy, Dz, OwnError;
+        /// <summary>For an outline, its error over its length in the drawing: (-Dy, Dx) times this is the step to one side. 0 for other lines.</summary>
+        public double Aside;
+        public int FaceA, FaceB;
+    }
     /// <summary>The stretch T0..T1 of a segment.</summary>
     internal struct Part { public int Segment; public double T0, T1; }
     /// <summary>The nearest triangle that covers a whole box, by its lowest depth there.</summary>
@@ -77,6 +84,7 @@ public sealed partial class IntervalEngine
     private readonly Segment[] _segments;
     private readonly double _reach; // see Reach
     private double _eps; // rounding allowance, sideways
+    private double _wide; // how much wider a box is than the lines in it: rounding, and the step to the sides of an outline
     // The grid that spreads the first cut over the threads.
     private double _x0, _y0, _x1, _y1;
     private double[] _xs = [], _ys = [];
@@ -177,15 +185,16 @@ public sealed partial class IntervalEngine
             }
         double ox = (x0 + x1) / 2, oy = (y0 + y1) / 2, extent = Math.Max(Math.Max(x1 - x0, y1 - y0), _tolerance);
         _x0 = x0 - ox; _x1 = x1 - ox; _y0 = y0 - oy; _y1 = y1 - oy;
-        _eps = Math.Max(_tolerance * 1e-4, extent * 1e-12);
+        _eps = Math.Max(_tolerance * 1e-4, extent * 1e-12); _wide = _eps;
+        foreach (var line in _lines) if (line.Outline) _wide = Math.Max(_wide, _eps + line.OwnError);
         Parallel.For(0, _lines.Count, _options, i =>
         {
             var line = _lines[i]; var p = line.Points;
             for (int s = _first[i], k = 0; s < _first[i + 1]; s++, k += 3)
             {
-                var e = p.Length > 3 ? k + 3 : k;
-                _segments[s] = new() { X = p[k] - ox, Y = p[k + 1] - oy, Z = p[k + 2], Dx = p[e] - p[k], Dy = p[e + 1] - p[k + 1], Dz = p[e + 2] - p[k + 2],
-                    FaceA = line.FaceA, FaceB = line.FaceB, OwnError = line.OwnError, Below = line.Outline ? .5 : 0 };
+                var e = p.Length > 3 ? k + 3 : k; double dx = p[e] - p[k], dy = p[e + 1] - p[k + 1], length = Math.Sqrt(dx * dx + dy * dy);
+                _segments[s] = new() { X = p[k] - ox, Y = p[k + 1] - oy, Z = p[k + 2], Dx = dx, Dy = dy, Dz = p[e + 2] - p[k + 2],
+                    FaceA = line.FaceA, FaceB = line.FaceB, OwnError = line.OwnError, Aside = line.Outline && length > 0 ? line.OwnError / length : 0 };
             }
         });
         PlaceGrid();
@@ -223,10 +232,10 @@ public sealed partial class IntervalEngine
         while (lo < hi) { var mid = (lo + hi + 1) >> 1; if (cuts[mid] <= v) lo = mid; else hi = mid - 1; }
         return lo;
     }
-    // Every search is widened by the rounding allowance, so that nothing on a grid line falls between two cells.
-    private (int First, int Last) Columns(double x0, double x1) => (Find(_xs, x0 - _eps), Find(_xs, x1 + _eps));
-    private (int First, int Last) Rows(double y0, double y1) => (Find(_ys, y0 - _eps), Find(_ys, y1 + _eps));
-    private Box Cell(int ix, int iy) => new(_xs[ix] - _eps, _ys[iy] - _eps, _xs[ix + 1] + _eps, _ys[iy + 1] + _eps);
+    // Every search is widened, so that nothing on a grid line, or beside an outline there, falls between two cells.
+    private (int First, int Last) Columns(double x0, double x1) => (Find(_xs, x0 - _wide), Find(_xs, x1 + _wide));
+    private (int First, int Last) Rows(double y0, double y1) => (Find(_ys, y0 - _wide), Find(_ys, y1 + _wide));
+    private Box Cell(int ix, int iy) => new(_xs[ix] - _wide, _ys[iy] - _wide, _xs[ix + 1] + _wide, _ys[iy + 1] + _wide);
 
     /// <summary>Fills the triangle table and finds the nearest triangle that covers each whole cell.</summary>
     private Cover[] PrepareTriangles(double ox, double oy)
@@ -314,7 +323,7 @@ public sealed partial class IntervalEngine
             for (int t = c * Chunk, end = Math.Min(_tri.Length, t + Chunk); t < end; t++)
             {
                 ref var f = ref _tri[t];
-                if (f.Dropped || f.X1 < _x0 - _eps || f.X0 > _x1 + _eps || f.Y1 < _y0 - _eps || f.Y0 > _y1 + _eps) continue;
+                if (f.Dropped || f.X1 < _x0 - _wide || f.X0 > _x1 + _wide || f.Y1 < _y0 - _wide || f.Y0 > _y1 + _wide) continue;
                 var (left, right) = Columns(f.X0, f.X1); var (bottom, top) = Rows(f.Y0, f.Y1);
                 for (var iy = bottom; iy <= top; iy++)
                     for (var ix = left; ix <= right; ix++)
@@ -429,13 +438,18 @@ public sealed partial class IntervalEngine
     private static double Highest(in Tri f, in Box q) => Math.Min(f.Z1, Most(f.A, f.B, q) + f.C);
     private static double Lowest(in Tri f, in Box q) => Min(f.A, f.B, q) + f.C;
     private static double Lowest(in Segment g, in Part p) => Math.Min(g.Z + g.Dz * p.T0, g.Z + g.Dz * p.T1);
-    /// <summary>How far in front a line's own approximated face must be before it hides the line; 0 for all other faces.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private double Allowance(in Tri f, in Segment g) => g.OwnError > 0 && (g.FaceA < 0 || f.Face == g.FaceA || f.Face == g.FaceB) ? Math.Max(_tolerance, g.OwnError * f.Slope) : 0;
+    private static bool Own(in Tri f, in Segment g) => g.OwnError > 0 && (g.FaceA < 0 || f.Face == g.FaceA || f.Face == g.FaceB);
+    /// <summary>
+    /// How far in front a face that covers a whole box must be before it hides the line there for certain: as the line's own face further
+    /// than their errors, and in front of both sides of an outline, whichever face it is. 0 where the tolerance is enough.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private double Allowance(in Tri f, in Segment g) => g.Aside > 0 ? _tolerance + g.OwnError * f.Slope : Own(f, g) ? Math.Max(_tolerance, g.OwnError * f.Slope) : 0;
     /// <summary>
     /// The cover hides all that f could hide inside the box, whatever the line. Being in front is not enough where the cover needs a
-    /// larger distance than f before it counts: by its slope, by its angle to the line, or as the own face of a line here
-    /// (margin: the largest such allowance).
+    /// larger distance than f before it counts: by its slope, by its angle to the line, or for a line here with an allowance
+    /// (margin: the largest of those).
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool Under(in Tri f, in Tri cover, in Box q, double margin)
@@ -468,6 +482,7 @@ public sealed partial class IntervalEngine
         // Stacks: each node appends its survivors behind its parent's.
         private int[] _tris = []; private Part[] _parts = [];
         private readonly List<(double A, double B)> _inside = [];
+        private readonly List<(double At, int Place, int Change)> _own = []; // where own facets begin and end: on an outline (0), on its sides (1 and 2)
 
         public void Run(ReadOnlySpan<int> tris, ReadOnlySpan<Part> parts)
         {
@@ -507,7 +522,7 @@ public sealed partial class IntervalEngine
                 x0 = Math.Min(x0, Math.Min(xa, xb)); x1 = Math.Max(x1, Math.Max(xa, xb)); y0 = Math.Min(y0, Math.Min(ya, yb)); y1 = Math.Max(y1, Math.Max(ya, yb));
                 low = Math.Min(low, Lowest(g, p));
             }
-            var box = new Box(x0 - e._eps, y0 - e._eps, x1 + e._eps, y1 + e._eps);
+            var box = new Box(x0 - e._wide, y0 - e._wide, x1 + e._wide, y1 + e._wide);
             Room(ref _tris, checked(t1 + (t1 - t0)));
             var n = t1; var cover = Cover.None;
             for (var i = t0; i < t1; i++)
@@ -556,27 +571,32 @@ public sealed partial class IntervalEngine
         private void Leaf(in Part part, int t0, int t1)
         {
             ref var g = ref e._segments[part.Segment]; var tri = e._tri;
-            double lo = part.T0, hi = part.T1, length = Math.Sqrt(g.Dx * g.Dx + g.Dy * g.Dy + g.Dz * g.Dz), reach = length > 0 ? e._reach / length : 0; _inside.Clear();
+            double lo = part.T0, hi = part.T1, length = Math.Sqrt(g.Dx * g.Dx + g.Dy * g.Dy + g.Dz * g.Dz), reach = length > 0 ? e._reach / length : 0; _inside.Clear(); _own.Clear();
             for (var i = t0; i < t1; i++)
             {
                 if ((i - t0 & 0xFFFF) == 0) e._token.ThrowIfCancellationRequested();
                 ref var f = ref tri[_tris[i]];
                 double a = part.T0, b = part.T1, gap = f.A * g.X + f.B * g.Y + f.C - g.Z, d = f.A * g.Dx + f.B * g.Dy - g.Dz;
                 // The angle of a facet is not the angle of the curved face it stands for, so an own face keeps the whole tolerance.
-                var own = e.Allowance(f, g); var least = Math.Max(f.Least, own > 0 ? e._tolerance : e._tolerance - Math.Abs(d) * reach);
-                if (Math.Max(gap + d * a, gap + d * b) <= least || !Cut(gap - least, d, ref a, ref b)
-                    || !Cut(f.Ax * g.X + f.Ay * g.Y + f.Ac, f.Ax * g.Dx + f.Ay * g.Dy, ref a, ref b)
-                    || !Cut(f.Bx * g.X + f.By * g.Y + f.Bc, f.Bx * g.Dx + f.By * g.Dy, ref a, ref b)
-                    || !Cut(f.Cx * g.X + f.Cy * g.Y + f.Cc, f.Cx * g.Dx + f.Cy * g.Dy, ref a, ref b)
-                    // The widened sides of a sharp corner meet far beyond it.
-                    || !Cut(g.X - f.X0, g.Dx, ref a, ref b) || !Cut(f.X1 - g.X, -g.Dx, ref a, ref b)
-                    || !Cut(g.Y - f.Y0, g.Dy, ref a, ref b) || !Cut(f.Y1 - g.Y, -g.Dy, ref a, ref b)) continue;
-                if (own <= least ? Hide(a, b, ref lo, ref hi) : HideOwn(e._source[_tris[i]], g, gap, d, own, a, b, ref lo, ref hi)) { Hide(part.Segment, part.T0, part.T1); return; }
+                var own = Own(f, g); var least = Math.Max(f.Least, own ? e._tolerance : e._tolerance - Math.Abs(d) * reach);
+                if (!Over(f, g, gap, d, least, ref a, ref b)) continue;
+                if (own ? HideOwn(e._source[_tris[i]], g, gap, d, Math.Max(least, g.OwnError * f.Slope), a, b, ref lo, ref hi) : Hide(a, b, ref lo, ref hi)) { Hide(part.Segment, part.T0, part.T1); return; }
             }
             if (lo > part.T0) Hide(part.Segment, part.T0, lo);
             if (hi < part.T1) Hide(part.Segment, hi, part.T1);
             foreach (var (a, b) in _inside) if (b > lo && a < hi) Hide(part.Segment, a, b);
+            if (_own.Count > 0) HideOutline(part, t0, t1);
         }
+        /// <summary>The part of a..b where the triangle lies over the line and more than least in front.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool Over(in Tri f, in Segment g, double gap, double d, double least, ref double a, ref double b) =>
+            Math.Max(gap + d * a, gap + d * b) > least && Cut(gap - least, d, ref a, ref b)
+                && Cut(f.Ax * g.X + f.Ay * g.Y + f.Ac, f.Ax * g.Dx + f.Ay * g.Dy, ref a, ref b)
+                && Cut(f.Bx * g.X + f.By * g.Y + f.Bc, f.Bx * g.Dx + f.By * g.Dy, ref a, ref b)
+                && Cut(f.Cx * g.X + f.Cy * g.Y + f.Cc, f.Cx * g.Dx + f.Cy * g.Dy, ref a, ref b)
+                // The widened sides of a sharp corner meet far beyond it.
+                && Cut(g.X - f.X0, g.Dx, ref a, ref b) && Cut(f.X1 - g.X, -g.Dx, ref a, ref b)
+                && Cut(g.Y - f.Y0, g.Dy, ref a, ref b) && Cut(f.Y1 - g.Y, -g.Dy, ref a, ref b);
         /// <summary>Takes a stretch out of lo..hi. True when nothing is left.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool Hide(double a, double b, ref double lo, ref double hi)
@@ -589,16 +609,41 @@ public sealed partial class IntervalEngine
         }
         /// <summary>
         /// An own facet hides the line only where the line is further from the facet's plane than its error, or deeper than its lowest corner.
-        /// Without the corner, a facet near an outline, which is steep, would let lines far below it show. The outline itself must be
-        /// deeper by half the facet's height: its face goes on under that corner in a facet about as tall, and it can run anywhere in the
-        /// upper half of that one.
+        /// Without the corner, a facet near an outline, which is steep, would let lines far below it show. For an outline that is not enough.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private bool HideOwn(in Triangle t, in Segment g, double gap, double d, double own, double a, double b, ref double lo, ref double hi)
+        private bool HideOwn(in Triangle t, in Segment g, double gap, double d, double least, double a, double b, ref double lo, ref double hi)
         {
-            double u = a, v = b, low = Math.Min(t.A.Z, Math.Min(t.B.Z, t.C.Z)), high = Math.Max(t.A.Z, Math.Max(t.B.Z, t.C.Z));
-            return Cut(gap - own, d, ref u, ref v) && Hide(u, v, ref lo, ref hi)
-                || Cut(low - (high - low) * g.Below - g.OwnError - g.Z, -g.Dz, ref a, ref b) && Hide(a, b, ref lo, ref hi);
+            double u = a, v = b; bool far = Cut(gap - least, d, ref u, ref v), below = Cut(Math.Min(t.A.Z, Math.Min(t.B.Z, t.C.Z)) - g.OwnError - g.Z, -g.Dz, ref a, ref b);
+            if (g.Aside > 0) { if (far) Note(0, u, v); if (below) Note(0, a, b); return false; }
+            return far && Hide(u, v, ref lo, ref hi) || below && Hide(a, b, ref lo, ref hi);
+        }
+        private void Note(int place, double a, double b) { if (a < b) { _own.Add((a, place, 1)); _own.Add((b, place, -1)); } }
+        /// <summary>
+        /// Next to an outline its own face lies on one side only, but a facet there can reach over the line and end well above it. So its own
+        /// face hides it only where it is in front on both sides as well, just further out than its facets can reach.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private void HideOutline(in Part part, int t0, int t1)
+        {
+            for (var side = 1; side <= 2; side++)
+            {
+                var g = e._segments[part.Segment]; double step = side == 1 ? g.Aside : -g.Aside; g.X -= g.Dy * step; g.Y += g.Dx * step;
+                for (var i = t0; i < t1; i++)
+                {
+                    if ((i - t0 & 0xFFFF) == 0) e._token.ThrowIfCancellationRequested();
+                    ref var f = ref e._tri[_tris[i]]; if (!Own(f, g)) continue;
+                    double a = part.T0, b = part.T1;
+                    if (Over(f, g, f.A * g.X + f.B * g.Y + f.C - g.Z, f.A * g.Dx + f.B * g.Dy - g.Dz, Math.Max(f.Least, e._tolerance), ref a, ref b)) Note(side, a, b);
+                }
+            }
+            _own.Sort(); Span<int> count = stackalloc int[3]; count.Clear(); double from = 0; var hidden = false;
+            foreach (var (at, place, change) in _own)
+            {
+                count[place] += change; var all = count[0] > 0 && count[1] > 0 && count[2] > 0;
+                if (all && !hidden) from = at; else if (hidden && !all) Hide(part.Segment, from, at);
+                hidden = all;
+            }
         }
         /// <summary>Keeps the part of a..b where value + t * slope is not negative.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

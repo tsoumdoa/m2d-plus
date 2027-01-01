@@ -18,6 +18,8 @@ internal sealed record Candidate(Curve Curve, VisibilityInput Input, int[] Adjac
     internal int[] Faces { get; init; } = Adjacent;
     /// <summary>How far the curve itself may lie from those faces.</summary>
     internal double Error { get; init; }
+    /// <summary>A silhouette where its face itself turns away, not one along a sharp edge, which is drawn as an edge too (only when asked for).</summary>
+    internal bool Fold { get; init; }
 }
 
 /// <summary>
@@ -372,7 +374,7 @@ internal sealed class ProjectionBatch
                     if (s.Curve is not { } c) continue;
                     var candidate = Own(c.DuplicateCurve(), _inputs[i], [], "native tangent silhouette", true);
                     batch.Add(!faces ? candidate : candidate with
-                    { Faces = OutlinedFaces(b, s).Select(f => _faceOffsets[i] + f).ToArray(), Error = _tolerance });
+                    { Faces = OutlinedFaces(b, s).Select(f => _faceOffsets[i] + f).ToArray(), Error = _tolerance, Fold = s.SilhouetteType != SilhouetteType.Crease });
                 }
             }
             finally { foreach (var s in native) s.Curve?.Dispose(); }

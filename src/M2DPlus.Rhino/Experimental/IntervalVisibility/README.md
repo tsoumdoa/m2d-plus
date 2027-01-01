@@ -21,7 +21,7 @@ the default, and its output, settings text and keys are unchanged.
    min visible, tree/Key, placement, preview and Bake.
 
 The result does not depend on the number of threads: ties are broken on index. Whether a triangle hides
-a line is decided from those two alone, and boxes only leave out what a kept triangle hides as well.
+a line is decided from those two alone (for an outline and its own face, from that whole face), and boxes only leave out what a kept triangle hides as well.
 One more surface in front therefore never brings a line back. A test checks this on random scenes,
 and another compares the engine with the plain rule, every line against every triangle.
 
@@ -70,12 +70,16 @@ house, 848 mm were the rims and outlines of round parts, hidden by their own fac
   gets the drawing tolerance instead of an edge tolerance, because Rhino computes it to that.
   A full turn of a face, such as the near side of a pipe, still hides lines on its far side.
 - **Steep facets:** near an outline, 0.1 mm sideways can be many millimetres in depth. The allowance therefore
-  ends at the facet's lowest corner: what lies deeper is hidden. With long facets that corner can be far down: under a face at 100:1,
-  a free curve 0.15 mm from the face shows although it is 15 mm behind it in the view.
-- **Outlines** get half the facet's height more, because their face goes on below that corner in a facet about as tall. Without it, an
-  outline just below a row of the mesh was hidden: a ring (major radius 330, minor 110) tilted by 1 degree lost 7 % of its outline, and
-  owner-2 Top 1.8 m that HLD draws. Edges and free curves do not get it: a curve 500 mm below a wall 3 m high and 0.6 mm out of plumb
-  would show.
+  ends below the facet's lowest corner, the same errors further down: what lies deeper is hidden. With long facets that corner can be
+  far down: under a face at 100:1, a free curve 0.15 mm from the face shows although it is 15 mm behind it in the view.
+- **Outlines** need more: their own face hides them only where it is also in front on both sides of them, those errors away (0.21 mm at a
+  drawing tolerance of 0.1). Next to an outline its face lies on one side only, but a facet there can reach 0.1 mm over the line and end
+  well above it. By the corner alone a ring (major radius 330, minor 110) tilted by 1 degree lost 7 % of its outline, and owner-2 Top 1.8 m
+  that HLD draws. On 8,426 random bent sheets the corner alone lost 2,367 of 27,904 m of visible outline, both sides 0.03 m. Of 13,796 m
+  that are hidden 25 m showed, only where another part of the face passes or ends within 0.21 mm in front. An allowance that grows with the
+  height of the facet was tried and is wrong: under a sheet 1 m high and 2 mm out of plumb a fold 30 mm below it showed.
+  An outline along a sharp edge is judged like that edge, which is drawn as well. Seen exactly from the side, both halves of a pipe's end
+  are outlines, and with its face on one side only the far half would show under the near one.
 - **Own faces keep the whole flush tolerance**, at any angle, because a facet's angle is not that of the true face.
 - **Free curves:** a curve object, or a line left by clear glass, names no face, but is often drawn on one. Any face may
   be the one, so all of them get the own-face allowance: 2.5 times the finest mesh (0.25 mm) square to the face, or mesh and
@@ -124,8 +128,8 @@ Cut-only and zero-depth views keep their path without projection.
 
 ## Memory
 
-The reservation, worker sizing and macOS check are Raster's (`RasterPolicy`). The view gets the finest mesh that fits:
-0.1, 0.2, 0.4 or 0.8 mm, with a grey remark when it is not the first. If none fits, HLD draws the view.
+The reservation, worker sizing and macOS check are Raster's (`RasterPolicy`). The view gets the finest mesh that fits: 0.1, 0.2, 0.4 or
+0.8 mm, after the drawing tolerance itself where that is finer, with a grey remark when it is not the first. If none fits, HLD draws the view.
 Triangles are charged as each body is finished, and a mesh that goes over the budget stops there.
 
 A coarser drawing can be reused after an edit when it had the full reservation: that follows from the scene's cost, which
@@ -168,6 +172,7 @@ is Raster's documented exception (owner, 2026-11-30), used here in the same way.
 ## Tests and bench
 
 - `IntervalVisibilityTests`, `IntervalRuleTests`, `IntervalSettingTests`, `EngineKeyTextTests` (Core): no Rhino needed.
+  `SurfaceMeshingOutlineTests` compares outlines of random bent sheets and of rings with what is truly in front of them.
 - `IntervalVisibilityRhinoTests` and `SurfaceMeshingRhinoTests` (licensed): see the [test instructions](../../../../tests/M2DPlus.Rhino.Tests/README.md).
 - `tools/worker-bench/Run-M2DBench.ps1`: see the [bench instructions](../../../../tools/worker-bench/README.md).
 
@@ -210,7 +215,7 @@ and taking the drawing back then weigh more than the engine. From reading the do
 | jh-iso | 7.5 (10.6) | 2.4 (3.5) | 3.5 (3.5) | 1.1 (1.1) |
 | owner-2 Top | 16.9 (19.4) | 10.3 (29.8) | 8.9 (11.4) | 7.1 (16.4) |
 
-One round on a quiet PC; two more on a busy one gave the same order. Drawing in Rhino's process was forced here. Through the worker, long facets
+One round on a quiet PC. Two more through the worker, on a busy one, gave the same order. Drawing in Rhino's process was forced here. Through the worker, long facets
 with Rhino's mesher are as good as our mesher. Before, owner-2 Top came close to the worker's memory limit and sometimes had to start over in a larger one.
 
 The drawings of 2027-01-01 against HLD, in metres of line, in brackets before long facets, the rule for free curves and our own

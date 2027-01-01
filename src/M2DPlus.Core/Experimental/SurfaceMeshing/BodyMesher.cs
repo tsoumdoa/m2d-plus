@@ -71,8 +71,7 @@ public static class BodyMesher
             if (Body.Effort > Effort.Most) return;
             tools.Effort.Begin(Body);
             try { action(); }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception e) { Body.Problems[Index] = BodyWork.Reason(e); }
+            catch (Exception e) when (BodyWork.IsRefusal(e)) { Body.Problems[Index] = BodyWork.Reason(e); }
             finally { tools.Effort.End(); }
         }
     }
@@ -151,6 +150,8 @@ internal sealed class BodyWork
     internal readonly Vec[][] Points = [];
     internal readonly FaceMesh[] Meshes = [];
 
+    /// <summary>A body that cannot be done is refused. Cancelling and running out of memory concern the whole drawing.</summary>
+    internal static bool IsRefusal(Exception e) => e is not (OperationCanceledException or OutOfMemoryException);
     internal static string Reason(Exception e) => e is BadGeometry ? e.Message : "unexpected: " + e.GetType().Name;
 
     internal BodyWork(BodyData body, double tolerance, Effort effort)
@@ -191,8 +192,7 @@ internal sealed class BodyWork
             Corners = new Corner[number][];
             Join(tolerance, effort); effort.End();
         }
-        catch (OperationCanceledException) { throw; }
-        catch (Exception e) { Failure = Reason(e); }
+        catch (Exception e) when (IsRefusal(e)) { Failure = Reason(e); }
     }
 
     /// <summary>A rough measure of the work in a face.</summary>

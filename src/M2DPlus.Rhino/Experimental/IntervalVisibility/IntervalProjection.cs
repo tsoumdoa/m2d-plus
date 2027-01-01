@@ -89,7 +89,7 @@ internal static class IntervalProjection
                 // A mesh edge is a side of its own triangles. Every other line and its faces are approximated separately.
                 // A curve without a face may have been drawn on any of them.
                 var error = line.Candidate.Input.Geometry is Mesh ? 0 : faces.Length == 0 ? freeCurveError : meshTolerance + lineTolerance + line.Candidate.Error;
-                lines.Add(new(line.Points, faces.Length > 0 ? faces[0] : -1, faces.Length > 1 ? faces[1] : -1, error, line.Candidate.Profile && faces.Length > 0));
+                lines.Add(new(line.Points, faces.Length > 0 ? faces[0] : -1, faces.Length > 1 ? faces[1] : -1, error, line.Candidate.Fold && faces.Length > 0));
             }
             var pointLine = new Dictionary<int, int>();
             for (var i = 0; i < inputs.Count; i++)
