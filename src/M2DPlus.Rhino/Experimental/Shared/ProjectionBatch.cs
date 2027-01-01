@@ -133,7 +133,12 @@ internal sealed class ProjectionBatch
             var read = new BodyData?[_inputs.Count];
             NativeFor(i => { if (done[i] is null && _inputs[i].Geometry is Brep brep) { valid[i] = brep.IsValid; read[i] = BrepReader.Read(brep, meshTolerance, out _); } });
             var at = Enumerable.Range(0, read.Length).Where(i => read[i] is not null).ToArray();
-            var meshes = BodyMesher.Mesh([.. at.Select(i => read[i]!)], meshTolerance, Options, (_, count) => Charge(count));
+            var meshes = BodyMesher.Mesh([.. at.Select(i => read[i]!)], meshTolerance, Options, (k, count) =>
+            {
+                // Recorded first: a refused mesh must still tell the next drawing how large these bodies are.
+                if (store is not null && DrawingGeometry.Identify(_inputs[at[k]], _tolerance, meshTolerance) is { } counted) store.RecordCount(counted, count);
+                Charge(count);
+            });
             Parallel.For(0, at.Length, Options, k =>
             {
                 if (meshes[k].Failure is not null) return;
@@ -145,12 +150,10 @@ internal sealed class ProjectionBatch
                     { indices[to] = corners[from]; indices[to + 1] = corners[from + 1]; indices[to + 2] = indices[to + 3] = corners[from + 2]; }
                     faces[f] = new(MemoryMarshal.Cast<double, Point3d>(points).ToArray(), indices, f); count += corners.Length / 3;
                 }
-                var key = store is null ? null : DrawingGeometry.Identify(_inputs[i], _tolerance, meshTolerance);
+                var key = cached is null ? null : DrawingGeometry.Identify(_inputs[i], _tolerance, meshTolerance);
                 done[i] = new(faces, checked((int)count), key is { } id ? DrawingGeometry.Size(id, faces.Select(f => (f.Points.Length, f.Indices.Length))) : 0,
                     valid[i], WorldToLocal, _inputBounds?[i] ?? BoundingBox.Empty);
-                if (key is not { } identity) return;
-                store!.RecordCount(identity, count);
-                if (cached is not null) store.Remember(identity, done[i]!);
+                if (key is { } identity) store!.Remember(identity, done[i]!);
             });
         }
 
