@@ -28,11 +28,16 @@ Current commands (see Program.cs for the complete replay/transport arguments):
   This writes `edits.json` only after ordered class, source and geometry keys match for every pair.
   For the separate uncut mesh experiment, use `--proxy --repeats=4` with `japanese-house-v2 jh-iso`.
   This runs the Top, Front and SW frames and writes `proxy.json`.
-- `component-bench <resolver> <label> <view> <worker-directory> <new-file.json> [--edits=3] [--settings=visibility=m2d] [--view-request=<external-json>]`
+- `component-bench <resolver> <label> <view> <worker-directory> <new-file.json> [--edits=3] [--settings=visibility=m2d] [--view-request=<external-json>] [--digest=<new-file.txt>]`
   measures what a user waits for: the real component, from a change in the document to the new output. It draws once and then moves one
   object at a time, in a section one that is cut. It records the seconds, the longest time the UI thread was held, where the view was
   drawn, the component's own timings and the private memory of Rhino before, at the peak and after. Build the solution in Release first;
-  the worker directory is `src/M2DPlus.Worker/bin/Release/net10.0-windows`. Holds the timing mutex.
+  the worker directory is `src/M2DPlus.Worker/bin/Release/net10.0-windows`. Holds the timing mutex. `--digest` also writes what every run published.
+- `output-digest <resolver> <worker-directory> <new-folder> [--engines=hld,raster,m2d]` draws the small fixtures with the real component and writes
+  what it published, in order: every piece with its source, key, depth curve, depths and intensity, every cut region with its loops, edges, area,
+  hatch and style, and every Grasshopper output with its path. The settings cover `tree`, `beyond`, `fade`, `min visible`, `cuts = merge`, `hidden = off`,
+  a turned Target and a moved object. Two builds publish the same when the files are equal. Run it from the repository root. Times and where a view
+  was drawn are left out. Fresh HLD solves can differ in themselves, so draw the base twice before you read anything into a difference.
 - `engine <resolver> <model> <new-output-folder>` profiles threaded HLD, hidden on/off.
 - `hld <resolver> <model> <new-output-folder> <variant>` retains raw native controls;
   native audit is removed and native compute remains threaded.
