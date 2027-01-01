@@ -64,9 +64,12 @@ internal static class ComponentBench
         gh.AddObject(component, false);
         return component;
     }
-    private static object? Field(GH_Component component, string name) => component.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(component);
+    private static FieldInfo Member(GH_Component component, string name) => component.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!;
+    private static object? Field(GH_Component component, string name) => Member(component, name).GetValue(component);
     internal static DrawingBatch? Drawing(GH_Component component) => (DrawingBatch?)Field(component, "_drawing");
     internal static DocumentWatch? Watch(GH_Component component) => (DocumentWatch?)Field(component, "_watch");
+    /// <summary>Lets HLD run on one thread in the run that has just been requested: on several it does not repeat.</summary>
+    internal static void SingleThreadedHld(GH_Component component) => Member(component, "_settings").SetValue(component, new NativeSettings { MultipleThreads = false });
 
     /// <summary>Makes a change and handles messages until the component has published. Returns the longest time it did not respond.</summary>
     internal static double Publish(GH_Document gh, GH_Component component, Action change)

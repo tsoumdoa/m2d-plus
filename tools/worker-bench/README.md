@@ -36,8 +36,9 @@ Current commands (see Program.cs for the complete replay/transport arguments):
 - `output-digest <resolver> <worker-directory> <new-folder> [--engines=hld,raster,m2d]` draws the small fixtures with the real component and writes
   what it published, in order: every piece with its source, key, depth curve, depths and intensity, every cut region with its loops, edges, area,
   hatch and style, and every Grasshopper output with its path. The settings cover `tree`, `beyond`, `fade`, `min visible`, `cuts = merge`, `hidden = off`,
-  a turned Target and a moved object. Two builds publish the same when the files are equal. Run it from the repository root. Times and where a view
-  was drawn are left out. Fresh HLD solves can differ in themselves, so draw the base twice before you read anything into a difference.
+  a turned Target and a moved object. Two builds publish the same when the printed digests are equal; the files say where they differ. Run it from
+  the repository root. Times, the build and where a view was drawn are left out, and so are a region's edges and area (the lines that start with `cut`):
+  they are evidence of the solve, and nothing published reads them. HLD runs on one thread here, because on several it does not repeat.
 - `engine <resolver> <model> <new-output-folder>` profiles threaded HLD, hidden on/off.
 - `hld <resolver> <model> <new-output-folder> <variant>` retains raw native controls;
   native audit is removed and native compute remains threaded.

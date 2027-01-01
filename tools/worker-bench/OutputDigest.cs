@@ -42,7 +42,7 @@ internal static partial class OutputDigest
             var clock = System.Diagnostics.Stopwatch.StartNew(); var drawings = 0;
             foreach (var model in Models)
             {
-                using var doc = RhinoDoc.OpenHeadless(Path.GetFullPath(Path.Combine("tests", "fixtures", model + ".3dm"))) ?? throw new IOException("Cannot open " + model);
+                using var doc = Open(Path.GetFullPath(Path.Combine("tests", "fixtures", model + ".3dm")));
                 RhinoDoc.ActiveDoc = doc;
                 using var gh = new GH_Document { Enabled = true };
                 var component = ComponentBench.Create(gha, gh); var extent = BoundingBox.Empty; var moving = new List<Guid>();
@@ -63,6 +63,7 @@ internal static partial class OutputDigest
                     ComponentBench.Publish(gh, component, () =>
                     {
                         edit?.Invoke(); text.ExpireSolution(false); planes.ExpireSolution(false); gh.NewSolution(false, GH_SolutionMode.Silent);
+                        if (engine == "hld") ComponentBench.SingleThreadedHld(component);
                     });
                     Append(FileOf(folder, engine), $"{model}: {what}", component); drawings++;
                 }
@@ -85,16 +86,28 @@ internal static partial class OutputDigest
                 }
                 finally { component.RemovedFromDocument(gh); SceneCache.Shared.Clear(); }
             }
-            Console.WriteLine(FormattableString.Invariant($"{engine}: {drawings} drawings in {clock.Elapsed.TotalSeconds:F0} s; {Hash(File.ReadAllText(FileOf(folder, engine)))}"));
+            Console.WriteLine(FormattableString.Invariant($"{engine}: {drawings} drawings in {clock.Elapsed.TotalSeconds:F0} s; {Hash(Published(File.ReadLines(FileOf(folder, engine))))}"));
         }
     }
+
+    // Rhino does not open a file while another Rhino reads it.
+    private static RhinoDoc Open(string file)
+    {
+        for (var i = 0; i < 20; i++) { if (RhinoDoc.OpenHeadless(file) is { } doc) return doc; Thread.Sleep(250); }
+        throw new IOException("Cannot open " + file);
+    }
+
+    // How the solve proved a region: its area and where its edges came from. The preview, Bake and the outputs read neither, so the printed digest leaves them out.
+    private const string Evidence = "  cut ";
+    private static string Published(IEnumerable<string> lines) => string.Join("\n", lines.Where(l => !l.StartsWith(Evidence, StringComparison.Ordinal)));
 
     /// <summary>Adds what the component has published to a text file and prints one digest for the drawing and one for the outputs.</summary>
     internal static void Append(string file, string title, GH_Component component)
     {
         var batch = ComponentBench.Drawing(component) ?? throw new InvalidOperationException("Nothing was published");
-        string drawing = string.Join("\n", batch.Views.SelectMany(Drawing)), outputs = string.Join("\n", Outputs(component));
-        File.AppendAllText(file, $"## {title}\n{drawing}\n{outputs}\n");
+        var lines = batch.Views.SelectMany(Drawing).ToArray();
+        string drawing = Published(lines), outputs = string.Join("\n", Outputs(component));
+        File.AppendAllText(file, $"## {title}\n{string.Join("\n", lines)}\n{outputs}\n");
         Console.WriteLine($"{title}: {batch.Views.Sum(v => v.Items.Count)} pieces, {batch.Views.Sum(v => v.Regions.Count)} regions; drawing {Hash(drawing)[..16]}, outputs {Hash(outputs)[..16]}");
     }
 
@@ -108,11 +121,11 @@ internal static partial class OutputDigest
                 FormattableString.Invariant($" layer={p.SourceWidth:R}/{p.SourceColour:x8}/{p.SourceLayer} key={Hash(p.GeometricKey)[..16]} depth={Geometry(p.DepthGeometry)}");
         foreach (var r in view.Regions)
         {
-            yield return FormattableString.Invariant($"region {r.Region.Id} {r.Region.Status} {r.Region.Uncertainty} {r.SourceItem} {Path(r.SourcePath)} area={r.Region.Area:R} of={string.Join(',', r.Region.SourceIds)} style={JsonSerializer.Serialize(r.Region.Style)} hatch={Geometry(r.Region.Hatch)}");
-            foreach (var loop in r.Region.Loops)
-                yield return $"  loop {(loop.IsHole ? "hole" : "outer")} {Geometry(loop.Curve)}: {string.Join(' ', loop.Edges.Select(e => e.Origin + "/" + Geometry(e.Curve)))}";
+            yield return $"region {r.Region.Id} {r.Region.Status} {r.Region.Uncertainty} {r.SourceItem} {Path(r.SourcePath)} of={string.Join(',', r.Region.SourceIds)} style={JsonSerializer.Serialize(r.Region.Style)} hatch={Geometry(r.Region.Hatch)}";
+            foreach (var loop in r.Region.Loops) yield return $"  loop {(loop.IsHole ? "hole" : "outer")} {Geometry(loop.Curve)}";
+            yield return FormattableString.Invariant($"{Evidence}area={r.Region.Area:R} edges={string.Join(' ', r.Region.Loops.Select(l => string.Join(',', l.Edges.Select(e => e.Origin + "/" + Geometry(e.Curve)))))}");
         }
-        foreach (var line in view.Diagnostics.Where(d => !DrawingPresentation.ExecutionDiagnostic(d))) yield return "note " + line;
+        foreach (var line in view.Diagnostics.Where(Lasting)) yield return "note " + line;
     }
 
     private static IEnumerable<string> Outputs(GH_Component component)
@@ -122,7 +135,7 @@ internal static partial class OutputDigest
                 foreach (var item in output.VolatileData.get_Branch(path))
                     yield return $"{output.NickName} {path} " + item switch
                     {
-                        null => "null", GH_Curve c => Geometry(c.Value), GH_String s => Numbers().Replace(string.Join(" | ", s.Value.Split('\n').SelectMany(l => l.Split("; ")).Where(l => !DrawingPresentation.ExecutionDiagnostic(l))), "#"),
+                        null => "null", GH_Curve c => Geometry(c.Value), GH_String s => Numbers().Replace(string.Join(" | ", s.Value.Split('\n').SelectMany(l => l.Split("; ")).Where(Lasting)), "#"),
                         GH_Point p => FormattableString.Invariant($"{p.Value.X:R},{p.Value.Y:R},{p.Value.Z:R}"), GH_Rectangle r => Frame(r.Value),
                         GH_Hatch h => $"{Geometry(h.Value)} {h.Pattern.Name} " + string.Join(' ', h.Pattern.Lines.Select(l => FormattableString.Invariant($"{l.Angle:R}/{l.Base}/{l.Offset}/{string.Join(',', l.Segments)}"))),
                         _ => throw new NotSupportedException(item.GetType().Name)
@@ -130,6 +143,9 @@ internal static partial class OutputDigest
         foreach (var level in Enum.GetValues<GH_RuntimeMessageLevel>())
             foreach (var message in component.RuntimeMessages(level)) yield return $"{level} {Numbers().Replace(message, "#")}";
     }
+    /// <summary>Not a time, nor how, where or by which build a view was drawn.</summary>
+    private static bool Lasting(string line) => line.Length > 1 && !DrawingPresentation.ExecutionDiagnostic(line) && !line.Contains(" ms") &&
+        !line.StartsWith("Phases:", StringComparison.Ordinal) && !line.StartsWith("fingerprint=", StringComparison.Ordinal);
     private static string Frame(Rectangle3d r) => FormattableString.Invariant($"{r.Plane.Origin.X:R},{r.Plane.Origin.Y:R},{r.Plane.Origin.Z:R}/{r.Plane.XAxis.X:R},{r.Plane.XAxis.Y:R},{r.Plane.XAxis.Z:R}/{r.Plane.YAxis.X:R},{r.Plane.YAxis.Y:R},{r.Plane.YAxis.Z:R}/{r.X.Min:R},{r.X.Max:R}/{r.Y.Min:R},{r.Y.Max:R}");
     private static string Geometry(GeometryBase? geometry) => geometry is null ? "none" : geometry.GetType().Name + ":" + GeometryFingerprint.Compute(geometry)[..16];
     private static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
