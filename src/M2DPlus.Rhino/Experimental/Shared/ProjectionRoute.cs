@@ -33,11 +33,14 @@ internal static class ProjectionRoute
         {
             token.ThrowIfCancellationRequested();
             var budget = settings.MeshEngineBudgetBytes;
-            if (!HostPlatform.IsolatedWorkers) budget = Math.Min(budget,
-                InProcessPolicy.Budget(HostPlatform.SafeMemory()) - scene.Cost.Estimate(1) + scene.Cost.NativeHldWorkingBytes);
-            if (view.Cut is not null || budget < RasterPolicy.ProjectionEstimate(scene.Cost)) scene.SectionVerdicts.ReleaseGeometry();
-            if (budget < RasterPolicy.MinimumProjection(scene.Cost))
-                throw new NotSupportedException(engine + " memory admission: insufficient reserved projection budget");
+            if (settings.InsideRhino is null)
+            {
+                if (!HostPlatform.IsolatedWorkers) budget = Math.Min(budget,
+                    InProcessPolicy.Budget(HostPlatform.SafeMemory()) - scene.Cost.Estimate(1) + scene.Cost.NativeHldWorkingBytes);
+                if (budget < RasterPolicy.MinimumProjection(scene.Cost))
+                    throw new NotSupportedException(engine + " memory admission: insufficient reserved projection budget");
+            }
+            if (view.Cut is not null || budget <= DrawingGeometry.Reservation) scene.SectionVerdicts.ReleaseGeometry();
             settings.MeshEngineStarting?.Invoke();
             if (!(scene.MillimetresPerUnit > 0) || !double.IsFinite(scene.MillimetresPerUnit))
                 throw new ProjectionSourceRefusal("document unit scale unavailable");
@@ -46,7 +49,7 @@ internal static class ProjectionRoute
             Ran();
         }
         catch (OperationCanceledException) { output.Reuse = DrawingReuse.NonReusable; throw; }
-        catch (Exception error) when (CanFallback(error))
+        catch (Exception error) when (Handles(error, settings))
         {
             if (!ReusableRefusal(error)) output.Reuse = DrawingReuse.NonReusable;
             // This also covers failure during publication or disposal of the completed temporary result.
@@ -61,14 +64,18 @@ internal static class ProjectionRoute
             output.Report = originalReport;
             while (output._diagnostics.Count > originalDiagnostics) output._diagnostics.RemoveAt(output._diagnostics.Count - 1);
             token.ThrowIfCancellationRequested();
-            var reason = error is AggregateException aggregate ? string.Join("; ", aggregate.Flatten().InnerExceptions.Select(e => e.Message).Distinct()) : error.Message;
-            output._diagnostics.Add(engine + " engine: " + reason + "; used Rhino HLD for the whole view");
+            output._diagnostics.Add(engine + " engine: " + Reason(error) + "; used Rhino HLD for the whole view");
             scene.SectionVerdicts.ReleaseGeometry();
             HldProjection.Solve(inputs, output, view, settings, scene.Bounds, token);
         }
     }
     private static bool ReusableRefusal(Exception error) => error is ProjectionSourceRefusal ||
         error is AggregateException aggregate && aggregate.InnerExceptions.All(ReusableRefusal);
+    internal static string Reason(Exception error) => error is AggregateException aggregate
+        ? string.Join("; ", aggregate.Flatten().InnerExceptions.Select(e => e.Message).Distinct()) : error.Message;
+    /// <summary>Whether a view may deal with its own failure. Not where M2D+ tries Rhino's process: <see cref="DrawingExecution"/> then hands the whole job on.</summary>
+    internal static bool Handles(Exception error, NativeSettings settings) => settings.InsideRhino is null && CanFallback(error);
+    /// <summary>An ordinary failure, neither cancelled nor critical.</summary>
     internal static bool CanFallback(Exception error) => error switch
     {
         AggregateException aggregate => aggregate.InnerExceptions.All(CanFallback),

@@ -13,7 +13,8 @@ public readonly record struct HostRouteCapabilities(bool IsolatedWorkers, bool H
 
 /// <summary>In-process admission when there is no worker route (macOS). The interactive host is then the only route,
 /// so sets of views and heavier single views draw in Rhino's process, one view after another, within a memory
-/// budget read from the machine at each run. Windows keeps its fixed 512 MiB in-process budget and worker route.</summary>
+/// budget read from the machine at each run. Windows keeps its fixed 512 MiB in-process budget and worker route, but M2D+
+/// has this budget on both (<see cref="Experimental.IntervalVisibility.IntervalMemory"/>).</summary>
 public static class InProcessPolicy
 {
     /// <summary>The Windows in-process budget (<see cref="NativeScheduler.Global"/>); also the macOS ceiling floor.</summary>

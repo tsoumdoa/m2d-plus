@@ -176,6 +176,10 @@ hidden, tangents and seams, sections, crop and glass, a round hole with a known 
 fallback, coarser meshes and their reuse, curves drawn on a pipe, and cancellation. First run 2026-12-22 on Rhino 8.36: all pass on .NET 8 and .NET 10.
 Run `~RasterVisibilityTests` with it: Raster's extraction code moved to `Experimental/Shared` at the same time.
 
+`--filter FullyQualifiedName~IntervalVisibilityRouteTests` covers where M2D+ draws: in Rhino's process with the lines a worker draws,
+handed on with a reason and without HLD in this process when memory or a failure stops it, and in workers for two sections. Cancelling
+half-way, and the kept geometry of the next drawing, are checked on that route too.
+
 `--filter FullyQualifiedName~SurfaceMeshingRhinoTests` covers the Breps read for M2D+'s own mesher: round, turned, extruded, lofted,
 trimmed and united shapes against Rhino's own evaluation, bodies that cannot be read, those that go to Rhino's mesher, and equal
 drawings in every route. It takes seconds.

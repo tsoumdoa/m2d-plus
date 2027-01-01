@@ -1221,7 +1221,7 @@ next worker batch without restarting Rhino or expiring a solution; an active bat
 
 The tooltip explains: more views run at once **if memory allows**, and the memory check may start fewer. Each view
 uses its own background Rhino with a full copy of the scene. Each view gets somewhat slower, but the whole set
-finishes sooner. It helps only drawing sets of **2+ views**. Measured on 32 threads, four plans took **217 s with
+finishes sooner. It helps only drawing sets of **2+ views** (with the M2D+ engine, of 2+ sections). Measured on 32 threads, four plans took **217 s with
 2 workers** and **131 s with 4** (one measured run; see [worker design](drawing-workers.md)). CPU and memory
 ceilings, per-worker caps and Job Objects still apply.
 

@@ -38,14 +38,15 @@ the workers need, is Windows-only): no Parallel views, cooperative cancel, no ha
 admission budget. Right-click → **Platform self-test…** checks a Mac. See [macOS design](docs/design/macos.md) and
 the [on-Mac checklist](docs/macos-test-checklist.md). Don't copy DLLs into Grasshopper
 Libraries. Targets .NET 8; intended to load in Rhino's .NET 8 and .NET 10 runtimes.
-Drawing sets and heavy jobs use persistent headless workers matched exactly to the host
+With the M2D+ engine (experimental) a drawing is made inside Rhino when the model fits in memory. Other drawing sets and heavy jobs
+use persistent headless workers matched exactly to the host
 runtime and Rhino/engine build; the Yak includes .NET 8 and .NET 10 apphosts.
 See [worker design and measurements](docs/design/drawing-workers.md).
 
 Right-click **Parallel views** to choose **Auto** (1/2/4 by logical core count), **1 / 2 / 4 / 6 / 8**, or a
 **Custom…** integer up to `max(1, logical cores - 2)`; presets above that ceiling are hidden. This machine setting
 is shared by all components and persists outside `.gh` files. `M2DPLUS_HLD_WORKERS` takes precedence and locks
-the menu. Changes apply to the next worker batch without restarting Rhino. It helps sets of **2+ views**:
+the menu. Changes apply to the next worker batch without restarting Rhino. It helps sets of **2+ views** (with the M2D+ engine, of 2+ sections):
 more views run at once if memory allows, and the memory check may start fewer. Each view uses its own background
 Rhino with a full copy of the scene; each view gets somewhat slower, but the set finishes sooner. On 32 threads,
 four plans measured **217 s with 2 workers** and **131 s with 4** (one measured run).
