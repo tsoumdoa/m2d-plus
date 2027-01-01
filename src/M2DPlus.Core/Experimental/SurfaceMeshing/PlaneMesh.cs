@@ -32,6 +32,7 @@ public sealed class PlaneMesh
     // For corners and crossings a triangle that was near, and for corners the first one in the same place.
     private int[] _near = [], _same = [];
     private int _last, _queueHead, _queueTail, _firstCrossing;
+    private Action<long>? _worked;
 
     private readonly List<(int From, int To, int Wall)> _sides = [];
     private readonly List<(int From, int To, int Parent)> _gaps = [];
@@ -49,13 +50,17 @@ public sealed class PlaneMesh
     /// </summary>
     /// <param name="points">x, y of every corner, loop after loop. The last corner joins the first, which is not repeated.</param>
     /// <param name="loops">The first corner of each loop, then the number of corners.</param>
-    public bool Build(ReadOnlySpan<double> points, ReadOnlySpan<int> loops)
+    /// <param name="worked">Told about the work as it is done, also while points are added later: the triangles looked at. What it throws
+    /// stops the work; then only Build may follow.</param>
+    public bool Build(ReadOnlySpan<double> points, ReadOnlySpan<int> loops, Action<long>? worked = null)
     {
+        _worked = worked;
+        _sides.Clear(); _gaps.Clear(); _flood.Clear();
         Failure = null;
         PointCount = 0;
         _cellCount = _queueHead = _queueTail = 0;
         Failure = Check(points, loops);
-        if (Failure == null && points.Length > 0 && Snap(points))
+        if (Failure == null && points.Length > 0 && Snap(points) && Failure == null)
         {
             StartSquare();
             InsertCorners(loops);
@@ -154,10 +159,12 @@ public sealed class PlaneMesh
         if (_grid.Length < 2 * all) _grid = new int[4 * all];
         if (_near.Length < all) _near = new int[2 * all];
         if (_same.Length < all) _same = new int[2 * all];
-        for (var i = 0; i < points.Length; i += 2)
+        for (var i = 0; i < points.Length; i++)
         {
-            _grid[2 * SquareCorners + i] = (int)(Math.Round(points[i] * _perCell) - _originX);
-            _grid[2 * SquareCorners + i + 1] = (int)(Math.Round(points[i + 1] * _perCell) - _originY);
+            // Small loops very far away have no places on the grid.
+            var place = Math.Round(points[i] * _perCell) - (i % 2 == 0 ? _originX : _originY);
+            if (!(Math.Abs(place) < Square)) { Failure = "the loops are too far away for their size"; return false; }
+            _grid[2 * SquareCorners + i] = (int)place;
         }
         return size > 0;
     }
@@ -227,6 +234,7 @@ public sealed class PlaneMesh
         while (crossed)
         {
             crossed = false;
+            _worked?.Invoke(_cellCount / 8);
             for (var t = 8; t < _cellCount; t += 8)
                 for (var side = t; side < t + 3; side++)
                     if (ShouldFlip(side)) { Flip(side); crossed = true; }
@@ -244,8 +252,9 @@ public sealed class PlaneMesh
         _near[from] = side & ~7;
 
         // Turn round the point until the way is a side or leads into a triangle.
-        while (true)
+        for (var turns = 1; ; turns++)
         {
+            if ((turns & 255) == 0) _worked?.Invoke(256);
             int right = _cells[Next(side)], left = _cells[Previous(side)];
             var turn = Turn(right);
             if (turn == 0 && alongX * (_grid[2 * right] - fromX) + alongY * (_grid[2 * right + 1] - fromY) > 0)
@@ -287,6 +296,7 @@ public sealed class PlaneMesh
             across = turn > 0 ? ahead : behind;
         }
 
+        _worked?.Invoke(4 * _removed.Count);
         // Fill the hole on both sides of the way with new triangles, then move them to the places of the old ones.
         Reserve(8 * _removed.Count);
         var fresh = _cellCount;
@@ -377,6 +387,7 @@ public sealed class PlaneMesh
                 Join(parent, link >> 2, link & 3);
                 continue;
             }
+            _worked?.Invoke(high - low);
             var best = low + 1;
             for (var i = low + 2; i < high; i++)
                 if (InCircle(_chain[high], _chain[low], _chain[best], _chain[i])) best = i;
@@ -454,13 +465,14 @@ public sealed class PlaneMesh
         Queue(cells, t); Queue(cells, n); Queue(cells, m);
 
         // Once round the point. A flip brings a new side into view from the same triangle.
-        var first = cells[t + 1];
+        var first = cells[t + 1]; var sides = 0;
         do
         {
             while (ShouldFlip(t + 1)) Flip(t + 1);
-            t = (cells[t + 6] >> 2) & ~7;
+            t = (cells[t + 6] >> 2) & ~7; sides++;
         }
         while (cells[t + 1] != first);
+        _worked?.Invoke(4 * sides);
         _last = t;
         return t;
     }
@@ -529,8 +541,10 @@ public sealed class PlaneMesh
             if (turnBehind < 0) { side = cells[behind + 4] >> 2; continue; }
             var turn = Side(cells[side], cells[ahead], x, y);
             if (turn < 0) { side = cells[side + 4] >> 2; continue; }
+            _worked?.Invoke(steps);
             return Found(side, turn, turnAhead, turnBehind, out place);
         }
+        _worked?.Invoke(_cellCount / 8);
         for (side = 8; ; side += 8)
         {
             long turn = Side(cells[side], cells[side + 1], x, y), ahead = Side(cells[side + 1], cells[side + 2], x, y),

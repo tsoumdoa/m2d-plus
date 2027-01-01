@@ -3,7 +3,7 @@ using System.Globalization;
 using M2DPlus.Core.Experimental.SurfaceMeshing;
 
 // mesh-lab <bodies file> [tolerance in mm = 0.1] [threads = all] [check] [body=<index>] [runs=<count = 6>]
-// check looks at every triangle with code that shares nothing with the mesher.
+// check looks at every triangle and every face with code that shares nothing with the mesher.
 var plain = args.Where(a => a != "check" && !a.Contains('=')).ToArray();
 var (scale, bodies) = BodyFile.Read(plain[0]);
 var tolerance = (plain.Length > 1 ? double.Parse(plain[1], CultureInfo.InvariantCulture) : .1) / scale;
@@ -30,18 +30,24 @@ foreach (var group in meshes.Select((m, i) => (m.Failure, Index: i)).Where(m => 
 if (!args.Contains("check")) return;
 
 var faces = bodies.SelectMany((b, i) => meshes[i].Faces.Select((m, f) => (Body: i, Face: f, Mesh: m))).ToArray();
-var seen = new Check.Face[faces.Length];
-Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(Enumerable.Range(0, faces.Length), System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering), i => { var (b, f, m) = faces[i]; seen[i] = Check.Look(bodies[b], b, f, m, tolerance); });
+var seen = new Check.Face[faces.Length]; var ways = new (double Missing, double Extra)[faces.Length];
+Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(Enumerable.Range(0, faces.Length), System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering), options, i => { var (b, f, m) = faces[i]; ways[i] = Check.BothWays(bodies[b].Faces[f], m, tolerance); seen[i] = Check.Look(bodies[b], b, f, m, tolerance); });
 var far = seen.Where(f => f.Deviation > 1.02 * tolerance).OrderByDescending(f => f.Deviation).ToArray();
 Console.WriteLine(Text($"deviation: worst {seen.Max(f => f.Deviation) * scale:F4} mm, {far.Length} faces over the tolerance; worst corner {seen.Max(f => f.Corner) * scale:F4} mm"));
 foreach (var f in far.Take(15)) Console.WriteLine(Text($"  body {f.Body} face {f.Index}: {f.Deviation * scale:F4} mm, corner {f.Corner * scale:F4} mm, {f.Triangles} triangles"));
+foreach (var (what, off) in new (string, Func<int, double>)[] { ("missing", i => ways[i].Missing), ("extra", i => ways[i].Extra) })
+{
+    var order = Enumerable.Range(0, faces.Length).OrderByDescending(off).ToArray();
+    Console.WriteLine(Text($"{what}: worst {off(order[0]) * scale:F4} mm, {order.Count(i => off(i) > 1.02 * tolerance)} faces over the tolerance"));
+    foreach (var i in order.TakeWhile(i => off(i) > 1.02 * tolerance).Take(6)) Console.WriteLine(Text($"  body {faces[i].Body} face {faces[i].Face}: {off(i) * scale:F4} mm"));
+}
 // A chord can cut off at most the tolerance along the boundary, and a curved face shrinks a little.
 var area = seen.Where(f => Math.Abs(f.Area - f.TrueArea) > .02 * f.TrueArea + tolerance * f.Around).OrderByDescending(f => Math.Abs(f.Area - f.TrueArea)).ToArray();
 Console.WriteLine(Text($"area: {seen.Sum(f => f.Area) * scale * scale * 1e-6:F4} of {seen.Sum(f => f.TrueArea) * scale * scale * 1e-6:F4} m2, {area.Length} faces look wrong; {seen.Count(f => f.Triangles == 0)} faces without triangles"));
 foreach (var f in area.Take(15)) Console.WriteLine(Text($"  body {f.Body} face {f.Index}: {f.Area * scale * scale:F3} of {f.TrueArea * scale * scale:F3} mm2, around {f.Around * scale:F2} mm, {f.Triangles} triangles"));
 // Sides without a partner: where a point of one face lies on a side of its neighbour there is no gap. Where the model's own edges are
 // loose, the gap is as wide as there. Anything else is a crack.
-var closed = ParallelEnumerable.Range(0, bodies.Length).Where(i => meshes[i].Failure is null && Check.Closed(bodies[i])).Select(i => (Body: i, Crack: Check.Cracks(meshes[i])))
+var closed = ParallelEnumerable.Range(0, bodies.Length).WithDegreeOfParallelism(Math.Clamp(options.MaxDegreeOfParallelism, 1, 512)).Where(i => meshes[i].Failure is null && Check.Closed(bodies[i])).Select(i => (Body: i, Crack: Check.Cracks(meshes[i])))
     .Select(c => (c.Body, c.Crack.Sides, c.Crack.Gap, Loose: c.Crack.Gap > .001 * tolerance ? Check.Loose(bodies[c.Body], tolerance) : 0)).ToArray();
 var gaps = closed.Where(c => c.Gap > .001 * tolerance).OrderByDescending(c => c.Gap).ToArray();
 var cracks = gaps.Where(c => c.Loose < .5 * tolerance || c.Gap > c.Loose + tolerance).ToArray();

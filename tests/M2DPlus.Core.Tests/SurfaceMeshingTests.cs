@@ -5,7 +5,7 @@ using Xunit;
 namespace M2DPlus.Core.Tests;
 
 /// <summary>Bodies written by hand in millimetres, checked against the exact shape.</summary>
-public sealed class SurfaceMeshingTests
+public sealed partial class SurfaceMeshingTests
 {
     private const double Tolerance = .1;
 
@@ -72,6 +72,7 @@ public sealed class SurfaceMeshingTests
         Assert.InRange(area, shape.Area * (size < 2 ? .7 : .99), shape.Area * 1.001);
         Assert.InRange(around, shape.Naked * .995, shape.Naked * 1.0001 + 1e-9);
         Assert.InRange(count, 1, 2 * shape.Good);
+        KeepsTheTrims(Moved(shape.Body, scale, offset), mesh, Tolerance * scale);
     }
 
     [Fact]

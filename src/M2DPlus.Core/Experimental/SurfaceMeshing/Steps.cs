@@ -4,9 +4,8 @@ namespace M2DPlus.Core.Experimental.SurfaceMeshing;
 /// Cuts a curve, or a surface in one direction, into as few straight steps as its tolerance allows. The curve is described by
 /// cells: how strongly it bends in each, and how many steps each needs for other reasons. Sharp corners always get a cut.
 /// </summary>
-internal sealed class Steps
+internal sealed class Steps(Effort effort)
 {
-    private const int Most = 200_000;
     private double[] _end = new double[64], _bend = new double[64], _need = new double[64];
     private int _cells;
     private double _start;
@@ -64,6 +63,7 @@ internal sealed class Steps
         double start = from, at = from, sum = 0, most = 0, used = 0; var n = 1;
         while (true)
         {
+            effort.Spend(1);
             double bend = _bend[cell], need = _need[cell], end = cell == _cells - 1 ? to : Math.Min(to, _end[cell]);
             most = Math.Max(most, bend);
             // A chord of length h lies at most h² most / 8 off, and also at most h / 4 times the sum of all bending along it.
@@ -80,8 +80,8 @@ internal sealed class Steps
                 continue;
             }
             next = Math.Max(next, at);
-            if (++n > Most || !(next > start)) throw new BadGeometry("a curve or surface needs too many steps");
-            cuts?.Add(next);
+            if (!(next > start)) throw new BadGeometry("a curve or surface needs too many steps");
+            n++; cuts?.Add(next);
             start = at = next; sum = most = used = 0;
         }
     }

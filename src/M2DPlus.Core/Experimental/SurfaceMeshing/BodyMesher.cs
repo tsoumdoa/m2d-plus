@@ -21,14 +21,14 @@ public static class BodyMesher
         if (!(tolerance > 0) || !double.IsFinite(tolerance)) throw new ArgumentOutOfRangeException(nameof(tolerance));
         var crew = new Crew(tolerance, options);
         var work = new BodyWork[bodies.Count];
-        crew.Run(bodies.Count, (_, i) => work[i] = new(bodies[i], tolerance));
+        crew.Run(bodies.Count, (tools, i) => work[i] = new(bodies[i], tolerance, tools.Effort));
 
         var faces = Parts(work, w => w.Body.Faces.Length);
-        crew.Run(faces.Count, (tools, i) => faces[i].Try(() => { var (w, f) = faces[i]; w.Grids[f] = tools.Grids.Make(w.Body.Faces[f]); }));
+        crew.Run(faces.Count, (tools, i) => faces[i].Try(tools, () => { var (w, f) = faces[i]; w.Grids[f] = tools.Grids.Make(w.Body.Faces[f]); }));
         foreach (var w in work) w.Settle();
 
         var edges = Parts(work, w => w.Body.Edges.Length);
-        crew.Run(edges.Count, (tools, i) => edges[i].Try(() => tools.Edges.Sample(edges[i].Body, edges[i].Index)));
+        crew.Run(edges.Count, (tools, i) => edges[i].Try(tools, () => tools.Edges.Sample(edges[i].Body, edges[i].Index)));
         foreach (var w in work) w.Settle();
 
         faces = Parts(work, w => w.Body.Faces.Length);
@@ -37,7 +37,7 @@ public static class BodyMesher
         crew.Run(faces.Count, (tools, i) =>
         {
             var (w, f) = faces[i];
-            faces[i].Try(() => w.Meshes[f] = tools.Faces.Make(w, f, options.CancellationToken));
+            faces[i].Try(tools, () => w.Meshes[f] = tools.Faces.Make(w, f));
             if (Interlocked.Increment(ref w.Finished) < w.Meshes.Length) return;
             w.Settle();
             if (w.Failure is null) counted?.Invoke(w.Number, w.Meshes.Sum(m => m.Triangles.LongLength / 3));
@@ -64,20 +64,28 @@ public static class BodyMesher
     {
         public void Deconstruct(out BodyWork body, out int index) => (body, index) = (Body, Index);
 
-        internal void Try(Action action)
+        internal void Try(Tools tools, Action action)
         {
+            if (Body.Effort > Effort.Most) return;
+            tools.Effort.Begin(Body);
             try { action(); }
             catch (OperationCanceledException) { throw; }
             catch (Exception e) { Body.Problems[Index] = BodyWork.Reason(e); }
+            finally { tools.Effort.End(); }
         }
     }
 
     /// <summary>What one thread reuses from one piece of work to the next.</summary>
-    private sealed class Tools(double tolerance)
+    private sealed class Tools
     {
-        internal readonly FaceGridMaker Grids = new(tolerance);
-        internal readonly EdgeSampler Edges = new(tolerance);
-        internal readonly FaceMesher Faces = new(tolerance);
+        internal readonly Effort Effort;
+        internal readonly FaceGridMaker Grids;
+        internal readonly EdgeSampler Edges;
+        internal readonly FaceMesher Faces;
+        internal Tools(double tolerance, CancellationToken token)
+        {
+            Effort = new(token); Grids = new(tolerance, Effort); Edges = new(tolerance, Effort); Faces = new(tolerance, Effort);
+        }
     }
 
     private sealed class Crew(double tolerance, ParallelOptions options)
@@ -95,7 +103,7 @@ public static class BodyMesher
             {
                 Parallel.For(0, threads, options, (_, loop) =>
                 {
-                    if (!_tools.TryTake(out var tools)) tools = new(tolerance);
+                    if (!_tools.TryTake(out var tools)) tools = new(tolerance, options.CancellationToken);
                     for (int i; !loop.ShouldExitCurrentIteration && (i = Interlocked.Increment(ref next)) < count;)
                     {
                         options.CancellationToken.ThrowIfCancellationRequested();
@@ -119,6 +127,7 @@ internal sealed class BodyWork
     internal readonly BodyData Body;
     internal int Number, Finished;
     internal string? Failure;
+    internal long Effort;
     /// <summary>What went wrong with each face or edge in this round.</summary>
     internal string?[] Problems = [];
 
@@ -136,25 +145,25 @@ internal sealed class BodyWork
 
     internal static string Reason(Exception e) => e is BadGeometry ? e.Message : "unexpected: " + e.GetType().Name;
 
-    internal BodyWork(BodyData body, double tolerance)
+    internal BodyWork(BodyData body, double tolerance, Effort effort)
     {
-        Body = body;
+        Body = body; effort.Begin(this);
         try
         {
             int edges = body.Edges.Length, faces = body.Faces.Length;
             Grids = new FaceGrid[faces]; Meshes = new FaceMesh[faces]; Cuts = new double[edges][]; Points = new Vec[edges][];
             FirstUse = new int[edges + 1]; Ends = new Vec[2 * edges];
-            foreach (var edge in body.Edges) Check(edge.Curve, 3);
+            foreach (var edge in body.Edges) Check(edge.Curve, 3, effort);
             foreach (var face in body.Faces)
             {
                 var s = face.Surface;
                 Spline.Check(s.DegreeU, s.CountU, s.KnotsU); Spline.Check(s.DegreeV, s.CountV, s.KnotsV);
                 if (s.Points.Length != 4 * s.CountU * s.CountV) throw new BadGeometry("a surface has the wrong number of points");
-                Check(s.Points, 4);
+                Check(s.Points, 4, effort);
                 if (face.Loops.Length == 0) throw new BadGeometry("a face has no boundary");
                 foreach (var loop in face.Loops) foreach (var trim in loop)
                 {
-                    Check(trim.Curve, 2);
+                    Check(trim.Curve, 2, effort);
                     if (trim.Edge >= edges) throw new BadGeometry("a trim has no edge");
                     if (trim.Edge >= 0) FirstUse[trim.Edge + 1]++;
                 }
@@ -164,33 +173,44 @@ internal sealed class BodyWork
             var used = new int[edges];
             for (var f = 0; f < faces; f++) foreach (var loop in body.Faces[f].Loops) foreach (var trim in loop)
                 if (trim.Edge >= 0) Uses[FirstUse[trim.Edge] + used[trim.Edge]++] = (f, trim);
-            Join(tolerance);
+            Join(tolerance, effort); effort.End();
         }
+        catch (OperationCanceledException) { throw; }
         catch (Exception e) { Failure = Reason(e); }
     }
 
     /// <summary>A rough measure of the work in a face.</summary>
     internal long Size(int face) => 1L * Grids[face].U.Length * Grids[face].V.Length;
 
-    /// <summary>The first problem of the round decides, so that the text does not depend on the threads.</summary>
-    internal void Settle() => Failure ??= Problems.FirstOrDefault(p => p is not null);
+    /// <summary>Too much work goes first, then the first problem of the round, so that the text does not depend on the threads.</summary>
+    internal void Settle() => Failure ??= Effort > SurfaceMeshing.Effort.Most ? SurfaceMeshing.Effort.TooMuch : Problems.FirstOrDefault(p => p is not null);
 
-    private static void Check(CurveData c, int dimension)
+    private static void Check(CurveData c, int dimension, Effort effort)
     {
         if (c.Dimension != dimension) throw new BadGeometry("a curve has the wrong dimension");
-        Spline.Check(c.Degree, c.Count, c.Knots); Check(c.Points, dimension + 1);
+        Spline.Check(c.Degree, c.Count, c.Knots); Check(c.Points, dimension + 1, effort);
     }
 
-    private static void Check(double[] points, int size)
+    private static void Check(double[] points, int size, Effort effort)
     {
-        var sum = 0d; var positive = true;
-        for (var i = 0; i < points.Length; i++) { sum += points[i] * 0; if (i % size == size - 1) positive &= points[i] > 0; }
-        if (sum != 0 || !positive) throw new BadGeometry("a control point is not a number or has no weight");
+        effort.Spend(points.Length / 8);
+        double sum = 0, least = double.MaxValue, most = 0;
+        // Numbers that are products of several lengths must stay finite too, because nothing else would notice.
+        for (var i = 0; i < points.Length; i++) { sum += points[i] * 1e250 * 0; if (i % size == size - 1) { least = Math.Min(least, points[i]); most = Math.Max(most, points[i]); } }
+        if (sum != 0 || !(least > 1e-50)) throw new BadGeometry("a control point is not a number, too far away or has no weight");
+        if (most > 10 * least) throw new BadGeometry("weights are too different");
     }
 
     /// <summary>Edges that follow each other in a loop meet. All ends that meet get the place of one of them.</summary>
-    private void Join(double tolerance)
+    private void Join(double tolerance, Effort effort)
     {
+        var curve = new CurveEvaluator(effort);
+        for (var e = 0; e < Body.Edges.Length; e++)
+        {
+            curve.Bind(Body.Edges[e].Curve);
+            curve.At(curve.Start, 0); Ends[2 * e] = curve.P;
+            curve.At(curve.End, 0); Ends[2 * e + 1] = curve.P;
+        }
         var same = new int[Ends.Length];
         for (var i = 0; i < same.Length; i++) same[i] = i;
         int Root(int i) { while (same[i] != i) i = same[i] = same[same[i]]; return i; }
@@ -207,15 +227,12 @@ internal sealed class BodyWork
             if (first < 0) throw new BadGeometry("a loop has no edges");
             Meet(last, first);
         }
-        void Meet(int a, int b) { a = Root(a); b = Root(b); if (a < b) same[b] = a; else same[a] = b; }
-
-        var curve = new CurveEvaluator();
-        for (var e = 0; e < Body.Edges.Length; e++)
+        void Meet(int a, int b)
         {
-            curve.Bind(Body.Edges[e].Curve);
-            curve.At(curve.Start, 0); Ends[2 * e] = curve.P;
-            curve.At(curve.End, 0); Ends[2 * e + 1] = curve.P;
+            if (!((Ends[a] - Ends[b]).Length <= tolerance + 2 * (Body.Edges[a / 2].Tolerance + Body.Edges[b / 2].Tolerance))) throw new BadGeometry("a loop does not close");
+            a = Root(a); b = Root(b); if (a < b) same[b] = a; else same[a] = b;
         }
+
         for (var i = 0; i < Ends.Length; i++)
         {
             var place = Ends[Root(i)]; // a root is the lowest of its group and stays

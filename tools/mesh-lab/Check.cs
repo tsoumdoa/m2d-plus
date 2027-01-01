@@ -37,6 +37,42 @@ internal static class Check
         return new(b, f, mesh.Triangles.Length / 3, worst, corner, area, s.Area(out var around), around);
     }
 
+    /// <summary>Both directions, with the trims: the furthest place of the true face from every triangle, and the furthest place on a triangle
+    /// from the true face. Within the tolerance of the boundary nothing is missing or too much, because a chord may cut there.</summary>
+    internal static (double Missing, double Extra) BothWays(FaceData face, FaceMesh mesh, double tolerance)
+    {
+        var s = new Surface(face, tolerance); var random = new Random(1); double missing = 0, extra = 0;
+        V3 P(int i) => new(mesh.Points[3 * i], mesh.Points[3 * i + 1], mesh.Points[3 * i + 2]);
+        var triangles = mesh.Triangles.Chunk(3).Select(t => (A: P(t[0]), B: P(t[1]), C: P(t[2]))).ToArray();
+        foreach (var p in s.Inside(random, 60))
+        {
+            if (s.ToBoundary(p) <= tolerance) continue;
+            var near = double.MaxValue;
+            foreach (var (a, b, c) in triangles) { near = Math.Min(near, ToTriangle(p, a, b, c)); if (near < .1 * tolerance) break; }
+            missing = Math.Max(missing, near);
+        }
+        for (var k = 0; k < Math.Min(60, 3 * triangles.Length); k++)
+        {
+            var (a, b, c) = triangles[triangles.Length <= 20 ? k % triangles.Length : random.Next(triangles.Length)];
+            double x = random.NextDouble(), y = random.NextDouble(); if (x + y > 1) (x, y) = (1 - x, 1 - y);
+            extra = Math.Max(extra, s.Outside(a + (b - a) * x + (c - a) * y));
+        }
+        return (missing, extra);
+    }
+
+    private static double ToLine(V3 p, V3 a, V3 b)
+    {
+        V3 d = b - a, o = p - a; var square = V3.Dot(d, d);
+        return square > 0 ? (o - d * Math.Clamp(V3.Dot(o, d) / square, 0, 1)).Length : o.Length;
+    }
+
+    private static double ToTriangle(V3 p, V3 a, V3 b, V3 c)
+    {
+        var n = V3.Cross(b - a, c - a); var size = n.Length;
+        if (size > 0 && V3.Dot(V3.Cross(b - a, p - a), n) >= 0 && V3.Dot(V3.Cross(c - b, p - b), n) >= 0 && V3.Dot(V3.Cross(a - c, p - c), n) >= 0) return Math.Abs(V3.Dot(p - a, n)) / size;
+        return Math.Min(ToLine(p, a, b), Math.Min(ToLine(p, b, c), ToLine(p, c, a)));
+    }
+
     /// <summary>Every edge has exactly two trims.</summary>
     internal static bool Closed(BodyData body)
     {
@@ -114,6 +150,8 @@ internal static class Check
         private readonly SurfaceData _s; private readonly FaceData _face;
         private readonly double _u0, _u1, _v0, _v1, _tolerance; // the part inside the trims
         private readonly (double U, double V, V3 P)[] _seeds;
+        private readonly double[] _us, _vs;
+        private List<(double U, double V, double U1, double V1, V3 P, V3 P1)>? _sides; // the trims as straight pieces
         private readonly double[] _row, _slope, _four = new double[4], _four1 = new double[4], _scratch;
 
         internal Surface(FaceData face, double tolerance)
@@ -129,7 +167,7 @@ internal static class Check
                 }
             _u0 = Math.Max(_u0, _s.KnotsU[_s.DegreeU - 1]); _u1 = Math.Min(_u1, _s.KnotsU[_s.CountU - 1]);
             _v0 = Math.Max(_v0, _s.KnotsV[_s.DegreeV - 1]); _v1 = Math.Min(_v1, _s.KnotsV[_s.CountV - 1]);
-            double[] us = Places(_s.KnotsU, _s.DegreeU, _u0, _u1), vs = Places(_s.KnotsV, _s.DegreeV, _v0, _v1);
+            double[] us = _us = Places(_s.KnotsU, _s.DegreeU, _u0, _u1), vs = _vs = Places(_s.KnotsV, _s.DegreeV, _v0, _v1);
             _seeds = new (double, double, V3)[us.Length * vs.Length]; var k = 0;
             foreach (var u in us) foreach (var v in vs) { At(u, v, out var p, out var du, out var dv); if (V3.Cross(du, dv).Length > 1e-9 * du.Length * dv.Length) _seeds[k++] = (u, v, p); } // not at a pole
             Array.Resize(ref _seeds, k);
@@ -203,19 +241,33 @@ internal static class Check
             return best;
         }
 
+        /// <summary>As Near, but slow and sure, also beside a pole: goes to a better neighbour or halves the step.</summary>
+        private double Walk(V3 p, double u, double v, out (double, double) at)
+        {
+            At(u, v, out var start, out _, out _); var off = (start - p).Length;
+            for (double du = (_u1 - _u0) / _us.Length, dv = (_v1 - _v0) / _vs.Length, step = 1; step > 1e-7;)
+            {
+                double bu = u, bv = v, was = off;
+                for (var i = -1; i <= 1; i++) for (var j = -1; j <= 1; j++)
+                {
+                    double a = Math.Clamp(u + i * step * du, _u0, _u1), b = Math.Clamp(v + j * step * dv, _v0, _v1); At(a, b, out var s, out _, out _);
+                    if ((s - p).Length is var d && d < off) { off = d; bu = a; bv = b; }
+                }
+                if (off < was) { u = bu; v = bv; } else step /= 2;
+            }
+            at = (u, v); return off;
+        }
+
         /// <summary>The distance to the surface from scratch.</summary>
         internal (double, double) Search(V3 p, out double distance)
         {
-            distance = double.MaxValue; (double, double) at = default; var below = -1d;
-            for (var round = 0; round < 12; round++)
+            distance = double.MaxValue; (double, double) at = default;
+            var starts = _seeds.OrderBy(q => V3.Dot(q.P - p, q.P - p)).Take(12).ToArray(); // both sides of a seam are in the same place
+            for (var i = 0; i < 2 * starts.Length && distance > (i < starts.Length ? .01 : 1) * _tolerance; i++)
             {
-                var near = double.MaxValue; var k = -1;
-                for (var i = 0; i < _seeds.Length; i++) { var o = _seeds[i].P - p; var d = V3.Dot(o, o); if (d < near && d > below) { near = d; k = i; } }
-                if (k < 0) break;
-                below = near;
-                var found = Near(p, _seeds[k].U, _seeds[k].V, out var place);
+                var seed = starts[i % starts.Length];
+                var found = i < starts.Length ? Near(p, seed.U, seed.V, out var place) : Walk(p, seed.U, seed.V, out place);
                 if (found < distance) { distance = found; at = place; }
-                if (distance < .01 * _tolerance) break;
             }
             return at;
         }
@@ -240,39 +292,15 @@ internal static class Check
         /// <summary>The area inside the trims, by rows across the parameters. Around is the length of the boundary.</summary>
         internal double Area(out double around)
         {
-            around = 0; var sides = new List<(double U, double V, double U1, double V1)>();
-            foreach (var loop in _face.Loops)
-            {
-                var chain = new List<(double U, double V)>();
-                foreach (var trim in loop)
-                {
-                    var c = trim.Curve; int p = c.Degree; var points = new double[4 * c.Count];
-                    for (var i = 0; i < c.Count; i++) { points[4 * i] = c.Points[3 * i]; points[4 * i + 1] = c.Points[3 * i + 1]; points[4 * i + 3] = c.Points[3 * i + 2]; }
-                    for (var s = p - 1; s < c.Count - 1; s++)
-                    {
-                        if (!(c.Knots[s + 1] > c.Knots[s])) continue;
-                        var parts = p == 1 ? 1 : 16;
-                        for (var k = 0; k < parts; k++)
-                        {
-                            var t = c.Knots[s] + (c.Knots[s + 1] - c.Knots[s]) * k / parts;
-                            if (k == 0 && p == 1) chain.Add((points[4 * (s - p + 1)] / points[4 * (s - p + 1) + 3], points[4 * (s - p + 1) + 1] / points[4 * (s - p + 1) + 3]));
-                            else { Plain(c.Knots, p, s, t, points.AsSpan(4 * (s - p + 1))); chain.Add((_four[0] / _four[3], _four[1] / _four[3])); }
-                        }
-                    }
-                }
-                for (var i = 0; i < chain.Count; i++)
-                {
-                    var (a, b) = (chain[i], chain[(i + 1) % chain.Count]); sides.Add((a.U, a.V, b.U, b.V));
-                    At(Math.Clamp(a.U, _u0, _u1), Math.Clamp(a.V, _v0, _v1), out var p0, out _, out _); At(Math.Clamp(b.U, _u0, _u1), Math.Clamp(b.V, _v0, _v1), out var p1, out _, out _);
-                    around += (p1 - p0).Length;
-                }
-            }
-            const int rows = 200; double area = 0, high = (_v1 - _v0) / rows; var cuts = new List<double>();
+            around = Sides.Sum(s => (s.P1 - s.P).Length);
+            double area = 0; var cuts = new List<double>();
             var knots = _s.KnotsU.Where(k => k > _u0 && k < _u1).Distinct().ToArray();
-            for (var r = 0; r < rows; r++)
+            // In every span, however short it is.
+            var spans = _s.KnotsV.Where(k => k > _v0 && k < _v1).Prepend(_v0).Append(_v1).Distinct().ToArray(); var rows = Math.Max(8, 200 / (spans.Length - 1));
+            for (var r = 0; r < rows * (spans.Length - 1); r++)
             {
-                var v = _v0 + (r + .5) * high; cuts.Clear();
-                foreach (var (u, a, u1, b) in sides) if (a <= v != b <= v) cuts.Add(u + (u1 - u) * (v - a) / (b - a));
+                double low = spans[r / rows], high = (spans[r / rows + 1] - low) / rows, v = low + (r % rows + .5) * high; cuts.Clear();
+                foreach (var (u, a, u1, b, _, _) in Sides) if (a <= v != b <= v) cuts.Add(u + (u1 - u) * (v - a) / (b - a));
                 cuts.Sort();
                 for (var i = 0; i + 1 < cuts.Count; i += 2)
                 {
@@ -286,6 +314,76 @@ internal static class Check
                 }
             }
             return area;
+        }
+
+        private List<(double U, double V, double U1, double V1, V3 P, V3 P1)> Sides
+        {
+            get
+            {
+                if (_sides is not null) return _sides;
+                _sides = [];
+                foreach (var loop in _face.Loops)
+                {
+                    var chain = new List<(double U, double V, V3 P)>();
+                    foreach (var trim in loop)
+                    {
+                        var c = trim.Curve; int p = c.Degree; var points = new double[4 * c.Count];
+                        for (var i = 0; i < c.Count; i++) { points[4 * i] = c.Points[3 * i]; points[4 * i + 1] = c.Points[3 * i + 1]; points[4 * i + 3] = c.Points[3 * i + 2]; }
+                        for (var s = p - 1; s < c.Count - 1; s++)
+                        {
+                            if (!(c.Knots[s + 1] > c.Knots[s])) continue;
+                            var parts = p == 1 ? 8 : c.Count > 40 ? 16 : 64;
+                            for (var k = 0; k < parts; k++)
+                            {
+                                Plain(c.Knots, p, s, c.Knots[s] + (c.Knots[s + 1] - c.Knots[s]) * k / parts, points.AsSpan(4 * (s - p + 1)));
+                                double u = _four[0] / _four[3], v = _four[1] / _four[3];
+                                At(Math.Clamp(u, _u0, _u1), Math.Clamp(v, _v0, _v1), out var place, out _, out _); chain.Add((u, v, place));
+                            }
+                        }
+                    }
+                    for (var i = 0; i < chain.Count; i++) { var (a, b) = (chain[i], chain[(i + 1) % chain.Count]); _sides.Add((a.U, a.V, b.U, b.V, a.P, b.P)); }
+                }
+                return _sides;
+            }
+        }
+
+        private bool IsInside(double u, double v)
+        {
+            var inside = false;
+            foreach (var (a, b, a1, b1, _, _) in Sides) if (b > v != b1 > v && u < a + (a1 - a) * (v - b) / (b1 - b)) inside = !inside;
+            return inside;
+        }
+
+        internal double ToBoundary(V3 p) => Sides.Min(s => ToLine(p, s.P, s.P1));
+
+        /// <summary>Places within the trims: in every span however short, and close to the boundary, where a strip could be missing.</summary>
+        internal IEnumerable<V3> Inside(Random random, int count)
+        {
+            static double Any(double[] places, double x) { var i = Math.Min((int)(x * (places.Length - 1)), places.Length - 2); return places[i] + (x * (places.Length - 1) - i) * (places[i + 1] - places[i]); }
+            for (var tries = 0; tries < 8 * count && count > 0; tries++)
+            {
+                double u, v;
+                if (tries % 2 == 0) { u = Any(_us, random.NextDouble()); v = Any(_vs, random.NextDouble()); }
+                else
+                {
+                    var side = Sides[random.Next(Sides.Count)]; double at = random.NextDouble(), near = Math.Pow(10, -1 - 3 * random.NextDouble());
+                    u = side.U + (side.U1 - side.U) * at + (_u1 - _u0) * near * (2 * random.NextDouble() - 1); v = side.V + (side.V1 - side.V) * at + (_v1 - _v0) * near * (2 * random.NextDouble() - 1);
+                }
+                if (u < _u0 || u > _u1 || v < _v0 || v > _v1 || !IsInside(u, v)) continue;
+                count--; At(u, v, out var p, out _, out _);
+                yield return p;
+            }
+        }
+
+        /// <summary>How far a place on a triangle is outside the true face: nothing when the surface within the trims is as close as it should be.</summary>
+        internal double Outside(V3 p)
+        {
+            bool Good(double off, double u, double v) => off <= 1.02 * _tolerance && IsInside(u, v);
+            // Several starts, because a surface may come back near itself.
+            var starts = _seeds.OrderBy(q => V3.Dot(q.P - p, q.P - p)).Take(8).ToArray();
+            foreach (var q in starts) { var off = Near(p, q.U, q.V, out var at); if (Good(off, at.Item1, at.Item2)) return 0; }
+            foreach (var q in starts) { var off = Walk(p, q.U, q.V, out var at); if (Good(off, at.Item1, at.Item2)) return 0; }
+            return ToBoundary(p);
         }
 
         private void Plain(double[] knots, int p, int span, double t, ReadOnlySpan<double> points)
