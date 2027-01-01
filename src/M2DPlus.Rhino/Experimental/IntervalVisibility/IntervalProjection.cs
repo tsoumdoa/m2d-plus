@@ -38,22 +38,40 @@ internal static class IntervalProjection
                 Draw(inputs, view, frame, tolerance, angle, mesh, IntervalPolicy.FreeCurveError(finest, mesh),
                     step,
                     threads, parallelNative, budgetBytes - (cache is null ? 0 : DrawingGeometry.Reservation), phases, token, cache, store);
+            long Census(VisibilityInput input)
+            {
+                token.ThrowIfCancellationRequested();
+                using var phase = phases.Start(Meshing);
+                var probe = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, [input], view, frame,
+                    tolerance, angle, 1, false, budgetBytes - DrawingGeometry.Reservation, token);
+                try { return probe.Tessellate(mesh, store: store, censusOnly: true); }
+                finally { probe.DisposeMeshes(); }
+            }
+            Result Retry(DrawingGeometry retained)
+            {
+                bool refused;
+                try { refused = retained.CanProveRefusal(inputs, tolerance, mesh, budgetBytes, Census); }
+                catch (MemoryRefusal)
+                {
+                    // A probe can hit the reduced limit without proving full-budget refusal.
+                    refused = retained.Exceeds(inputs, tolerance, mesh, budgetBytes, step);
+                }
+                if (refused) throw new MemoryRefusal(IntervalPolicy.Label + " memory admission: census exceeds projection budget");
+                retained.Clear();
+                return Attempt(null);
+            }
             token.ThrowIfCancellationRequested();
             if (store?.Exceeds(inputs, tolerance, mesh, budgetBytes, step) == true)
                 throw new MemoryRefusal(IntervalPolicy.Label + " memory admission: tessellation exceeds projection budget");
             if (store?.Exceeds(inputs, tolerance, mesh, budgetBytes - DrawingGeometry.Reservation, step) == true)
-            {
-                store.Clear();
-                return Attempt(null);
-            }
+                return Retry(store);
             store?.Trim(inputs, tolerance, mesh);
             try { return Attempt(store); }
             catch (Exception error) when (store != null && MemoryRefusal.Is(error))
             {
                 // Cache pressure must never choose a coarser mesh or trigger HLD.
                 if (store.Exceeds(inputs, tolerance, mesh, budgetBytes, step)) throw;
-                store.Clear();
-                return Attempt(null);
+                return Retry(store);
             }
         });
         return result with { Coarser = coarser };

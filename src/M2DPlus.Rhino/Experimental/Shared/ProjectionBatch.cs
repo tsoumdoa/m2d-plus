@@ -100,7 +100,7 @@ internal sealed class ProjectionBatch
     { p.Transform(WorldToLocal); return new(p.X, p.Y, p.Z); }
 
     /// <summary>Meshes every input and fills <see cref="Triangles"/>. May be repeated with another tolerance.</summary>
-    internal void Tessellate(double meshTolerance, int sampleStep = 0, DrawingGeometry? store = null)
+    internal long Tessellate(double meshTolerance, int sampleStep = 0, DrawingGeometry? store = null, bool censusOnly = false)
     {
         DisposeMeshes(); _invalidInputs = 0;
         var meshFaces = new int[_inputs.Count][][];
@@ -213,6 +213,7 @@ internal sealed class ProjectionBatch
             if (_meshBytes(Interlocked.Add(ref meshTriangles, count - minimumCount)) > _budget)
                 throw new MemoryRefusal(_engine + " memory admission: tessellation exceeds projection budget");
         }
+        if (censusOnly) return meshTriangles;
         var triangles = new RasterBuffer.Triangle[checked((int)meshTriangles)];
         var triangleOffsets = new int[_inputs.Count + 1];
         for (var i = 0; i < _inputs.Count; i++) triangleOffsets[i + 1] = checked(triangleOffsets[i] + triangleCounts[i]);
@@ -273,6 +274,7 @@ internal sealed class ProjectionBatch
             if (faces is not null && key is { } identity) store!.Remember(identity, new(faces, triangleCounts[i], size, valid[i], WorldToLocal, _inputBounds![i]));
         });
         Triangles = triangles;
+        return meshTriangles;
     }
 
     private Candidate Own(Curve curve, VisibilityInput input, int[] adjacent, string feature, bool profile = false)

@@ -47,6 +47,31 @@ internal sealed class DrawingGeometry
         return Core.Experimental.RasterVisibility.RasterPolicy.MeshBytes(count) > budget;
     }
 
+    // An edit can remove the last count that proved a fine mesh too large. Probe
+    // only missing bodies, one at a time, before sacrificing the coarse cache.
+    internal bool CanProveRefusal(IReadOnlyList<VisibilityInput> inputs, double tolerance, double mesh,
+        long budget, Func<VisibilityInput, long> census)
+    {
+        long total = 0;
+        var missing = new List<VisibilityInput>();
+        lock (_bodies)
+        {
+            if (!_bodies.Keys.Any(k => k.Mesh > mesh)) return false;
+            foreach (var input in inputs)
+            {
+                if (Identify(input, tolerance, mesh) is not { } key) continue;
+                if (_minimum.TryGetValue(key, out var count)) total += count;
+                else missing.Add(input);
+            }
+        }
+        foreach (var input in missing)
+        {
+            total += census(input);
+            if (Core.Experimental.RasterVisibility.RasterPolicy.MeshBytes(total) > budget) return true;
+        }
+        return false;
+    }
+
     private long _bytes;
     internal long Available { get { lock (_bodies) return _retired ? 0 : (152L << 20) - _bytes; } }
     private volatile bool _retired;
@@ -91,7 +116,7 @@ internal sealed class DrawingGeometry
             foreach (var input in inputs)
                 if (Identify(input, tolerance, mesh) is { } key) active.Add(key);
             foreach (var key in _bodies.Keys.ToArray())
-                if (!active.Contains(key)) { _bytes -= _bodies[key].Bytes; _bodies.Remove(key); }
+                if (!active.Contains(key with { Mesh = mesh })) { _bytes -= _bodies[key].Bytes; _bodies.Remove(key); }
             if (_countBytes >= 7L << 20) { _minimum.Clear(); _countBytes = 0; }
         }
     }

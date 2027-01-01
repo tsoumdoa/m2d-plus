@@ -332,11 +332,19 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
             Assert.True(cache.Exceeds(inputs, .1, .1, budget));
             for (var i = 0; i < 2; i++)
             {
+                var old = inputs[0];
+                var moved = old.Geometry.Duplicate();
+                moved.Translate(50, 0, 0);
+                old.Geometry.Dispose();
+                inputs[0] = new(moved, old.Source with { Geometry = moved, DefinitionKey = GeometryFingerprint.Compute(moved) });
+                Assert.False(cache.Exceeds(inputs, .1, .1, budget));
                 var hits = cache.Hits;
                 using var next = Draw();
                 Assert.True(cache.Hits > hits, $"Mesh {first.MeshTolerance}, {first.Triangles} triangles");
                 Assert.Equal(first.MeshTolerance, next.MeshTolerance);
-                Assert.Equal(Lines(first.Drawing), Lines(next.Drawing));
+                using var reference = IntervalProjection.Solve(inputs, ViewRequest.Parse("Top"),
+                    frame, .1, .01, 1, 1, false, budget, new(), default);
+                Assert.Equal(Lines(reference.Drawing), Lines(next.Drawing));
             }
         }
         finally { foreach (var input in inputs) input.Geometry.Dispose(); }
