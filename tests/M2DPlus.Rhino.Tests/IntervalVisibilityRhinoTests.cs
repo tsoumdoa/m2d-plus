@@ -75,7 +75,10 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         var plain = View(scene.Value, "SW", "hld"); var key = ViewReuseKey.Create(scene.Value, plain, Worker); var revision = scene.Value.Revision;
         using var first = Solve(scene.Value, plain);
         using var own = Solve(scene.Value, View(scene.Value, "SW")); Assert.True(own.Views[0].IntervalRan, own.Views[0].Info);
+        var retained = scene.Value.GeometryStore!;
         using var second = Solve(scene.Value, plain);
+        Assert.True(retained.Retired);
+        Assert.NotSame(retained, scene.Value.GeometryStore);
         Assert.Equal(1, second.Views[0].NativeCalls); Assert.False(second.Views[0].IntervalRan);
         Assert.Equal("Rhino HLD", second.Views[0].Report.Route); Assert.Equal("Rhino HLD; visibility not certified", second.Views[0].Report.ValidationDomain);
         HldFixtureComparison.Equal(first.Views[0], second.Views[0]);
@@ -206,6 +209,217 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         Assert.True(coarse.Coarser); Assert.Equal(.2, coarse.MeshTolerance, 12); Assert.True(coarse.Triangles < fine.Triangles * 6L / 10);
         Assert.DoesNotContain(coarse.Drawing.Items, p => p.Class == LineClass.Hidden); // The outline survives the coarser mesh too.
         Assert.Throws<MemoryRefusal>(() => Run(RasterPolicy.MeshBytes(1)));
+    });
+
+    [RhinoFact] public void DrawingGeometryFollowsContentPlacementViewAndClear() => host.Run(() =>
+    {
+        using var doc = Document(.1);
+        using var cache = new SceneCache();
+        using var box = Cube();
+        using var sphere = new Sphere(new Point3d(5, 5, 12), 3).ToBrep();
+        using var first = BaselineTests.Capture(doc, cache, [new(box, [], "box"), new(sphere, [], "ball")]);
+        var store = first.Value.GeometryStore!;
+        string[] Draw(PreparedScene scene, string name, DrawingGeometry? geometry)
+        {
+            var view = View(scene, name);
+            var inputs = scene.Prepare(default).Select(p => new VisibilityInput(p.Geometry, p)).ToArray();
+            using var result = IntervalProjection.Solve(inputs, view, view.Resolve(scene.Bounds, .1), .1, .01,
+                1, 4, true, 1L << 30, new(), default, geometry);
+            return Lines(result.Drawing);
+        }
+        var original = Draw(first.Value, "Top", store);
+        Assert.Equal(0, store.Hits);
+        Assert.Equal(Draw(first.Value, "SW", null), Draw(first.Value, "SW", store));
+        Assert.Equal(2, store.Hits);
+        using var changed = sphere.DuplicateBrep();
+        changed.Translate(3, 0, 0);
+        using var second = BaselineTests.Capture(doc, cache, [new(box, [], "box"), new(changed, [], "ball")]);
+        Assert.Same(store, second.Value.GeometryStore);
+        var edited = Draw(second.Value, "Top", store);
+        Assert.Equal(3, store.Hits);
+        Assert.NotEqual(original, edited);
+        Assert.Equal(Draw(second.Value, "Top", null), edited);
+        var leaf = second.Value.Prepare(default)[0];
+        var input = new VisibilityInput(leaf.Geometry, leaf);
+        var key = DrawingGeometry.Identify(input, .1, .1)!.Value;
+        Assert.Null(store.Find(key with { Placement = Transform.Translation(10, 0, 0) }));
+        Assert.Null(store.Find(key with { Mesh = .2 }));
+        Assert.True(store.Exceeds([input], .1, .1, RasterPolicy.MeshBytes(0)));
+        Assert.False(store.Exceeds([input], .1, .1, RasterPolicy.MeshBytes(100000)));
+        cache.Clear();
+        Assert.Null(store.Find(key));
+        Assert.Null(second.Value.GeometryStore);
+        Assert.Equal(edited, Draw(second.Value, "Top", store));
+        Assert.Null(store.Find(key));
+    });
+
+    [RhinoFact] public void SampledMeshesKeepSourceOrderAndFaceIdsAcrossRetries() => host.Run(() =>
+    {
+        var frame = new Rectangle3d(Plane.WorldYZ, 20, 20);
+        using var cube = Cube();
+        using var ball = new Sphere(Point3d.Origin, 10).ToBrep();
+        using var mesh = Mesh.CreateFromBox(cube.GetBoundingBox(true), 1, 1, 1);
+        var inputs = Enumerable.Range(1, 33).Select(i =>
+        {
+            var g = (i == 16 ? (GeometryBase)mesh : i == 32 ? ball : cube).Duplicate();
+            g.Translate(i, 0, 0);
+            return new VisibilityInput(g, new PreparedLeaf("i" + i, [], g));
+        }).ToArray();
+        try
+        {
+            foreach (var parallel in new[] { false, true })
+            {
+                var batch = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, inputs, ViewRequest.Parse("Front"),
+                    frame, .1, .01, 4, parallel, long.MaxValue, default);
+                try
+                {
+                    foreach (var error in new[] { .1, .4 })
+                    {
+                        batch.Tessellate(error);
+                        var direct = batch.Triangles;
+                        batch.Tessellate(error, IntervalPolicy.SampleStep);
+                        Assert.NotEmpty(direct);
+                        Assert.Equal(direct, batch.Triangles);
+                    }
+                    batch.AddEdges();
+                    Assert.Contains(batch.Candidates, c => c.Input == inputs[15]);
+                }
+                finally { batch.DisposeCandidates(); batch.DisposeMeshes(); }
+            }
+        }
+        finally { foreach (var input in inputs) input.Geometry.Dispose(); }
+    });
+
+    [RhinoFact] public void ClosingAnotherDocumentAllowsReacquisitionButRejectsLatePublication() => host.Run(() =>
+    {
+        var owner = new M2DPlus.Rhino.Sections.CompletedSectionVerdicts();
+        owner.RegisterDocument(1);
+        owner.RegisterDocument(2);
+        var store = owner.GeometryStore(1, owner.Epoch)!;
+        var cells = store.Cells;
+        Assert.NotNull(cells);
+        Assert.True(owner.ForgetDocument(2));
+        Assert.Null(store.Cells);
+        Assert.Null(owner.GeometryStore(2, owner.Epoch));
+        var live = owner.GeometryStore(1, owner.Epoch)!;
+        Assert.NotSame(store, live);
+        Assert.NotSame(cells, live.Cells);
+        Assert.False(live.Retired);
+        owner.Clear();
+        Assert.Null(live.Cells);
+    });
+
+    [RhinoFact] public void AutomaticDepthReleasesDrawingGeometry() => host.Run(() =>
+    {
+        using var doc = Document(.1);
+        using var cache = new SceneCache();
+        using var box = Cube();
+        using var scene = BaselineTests.Capture(doc, cache, [new(box, [], "box")]);
+        var view = View(scene.Value, "Top");
+        view = view with { Settings = Settings.Resolve([new("depth", view.Name, view.Kind, false, 20, .1, null)],
+            [["visibility=m2d\ndepth=5\nfarclip=noline"]], DocumentUnits.Millimetres).Views[0] };
+        Assert.Null(view.Cut);
+        Assert.NotNull(ViewSourceCull.ResolveView(view, scene.Value.Bounds, .1).Cut);
+        var retained = scene.Value.GeometryStore!;
+        using var drawing = Solve(scene.Value, view);
+        Assert.True(retained.Retired);
+    });
+
+    [RhinoFact] public void RetryProbesPartialQuadCountsAndRechecksTheSample() => host.Run(() =>
+    {
+        using var box = Cube();
+        var inputs = Enumerable.Range(0, 32).Select(i => new VisibilityInput(box, new PreparedLeaf("b" + i, [], box)
+            { DefinitionKey = "box", Placement = Transform.Identity })).ToArray();
+        DrawingGeometry.Key Key(int i) => DrawingGeometry.Identify(inputs[i], .1, .1)!.Value;
+        var cache = new DrawingGeometry();
+        cache.Remember(Key(0) with { Mesh = .2 }, new([], 0, 1000, true, Transform.Identity, box.GetBoundingBox(true)));
+        for (var i = 0; i < 31; i++) cache.RecordCount(Key(i), 10);
+        cache.RecordCount(Key(31), 100, complete: false);
+        var probes = 0;
+        long Count(VisibilityInput input)
+        {
+            Assert.Same(inputs[31], input);
+            probes++;
+            cache.RecordCount(Key(31), 200);
+            return 200;
+        }
+        // The last body has 100 quads. The raw total fits, but the sampled count does not.
+        var budget = RasterPolicy.MeshBytes(2000);
+        Assert.False(cache.Exceeds(inputs, .1, .1, budget, 16));
+        Assert.True(cache.CanProveRefusal(inputs, .1, .1, budget, 16, Count));
+        Assert.Equal(1, probes);
+        Assert.False(cache.Exceeds(inputs, .1, .1, budget));
+        Assert.True(cache.Exceeds(inputs, .1, .1, RasterPolicy.MeshBytes(500)));
+    });
+
+    [RhinoFact] public void FullBudgetRetryRecordsTheUnsampledBodiesThatForceACoarserMesh() => host.Run(() =>
+    {
+        using var ball = new Sphere(Point3d.Origin, 3000).ToBrep();
+        using var box = Cube();
+        var inputs = Enumerable.Range(1, IntervalPolicy.SampleStep).Select(i =>
+        {
+            var g = (i == IntervalPolicy.SampleStep ? box : ball).DuplicateBrep();
+            g.Translate(7000 * i, 0, 0);
+            return new VisibilityInput(g, new PreparedLeaf("u" + i, [], g)
+                { DefinitionKey = GeometryFingerprint.Compute(g), Placement = Transform.Identity });
+        }).ToArray();
+        try
+        {
+            var frame = new Rectangle3d(Plane.WorldXY, 120000, 5000);
+            var cache = new DrawingGeometry();
+            const long budget = 768L << 20;
+            IntervalProjection.Result Draw() => IntervalProjection.Solve(inputs, ViewRequest.Parse("Top"),
+                frame, .1, .01, 1, 1, false, budget, new(), default, cache);
+            using var first = Draw();
+            Assert.True(first.Coarser);
+            Assert.True(cache.Exceeds(inputs, .1, .1, budget));
+            for (var i = 0; i < 2; i++)
+            {
+                var old = inputs[0];
+                var moved = old.Geometry.Duplicate();
+                moved.Translate(50, 0, 0);
+                old.Geometry.Dispose();
+                inputs[0] = new(moved, old.Source with { Geometry = moved, DefinitionKey = GeometryFingerprint.Compute(moved) });
+                Assert.False(cache.Exceeds(inputs, .1, .1, budget));
+                var hits = cache.Hits;
+                using var next = Draw();
+                Assert.True(cache.Hits > hits, $"Mesh {first.MeshTolerance}, {first.Triangles} triangles");
+                Assert.Equal(first.MeshTolerance, next.MeshTolerance);
+                using var reference = IntervalProjection.Solve(inputs, ViewRequest.Parse("Top"),
+                    frame, .1, .01, 1, 1, false, budget, new(), default);
+                Assert.Equal(Lines(reference.Drawing), Lines(next.Drawing));
+            }
+        }
+        finally { foreach (var input in inputs) input.Geometry.Dispose(); }
+    });
+
+    [RhinoFact] public void FineSampleRefusalKeepsCoarseBodiesForTheNextSolve() => host.Run(() =>
+    {
+        using var ball = new Sphere(Point3d.Origin, 5000).ToBrep();
+        using var box = Cube();
+        var inputs = Enumerable.Range(1, IntervalPolicy.SampleStep).Select(i =>
+        {
+            var g = (i == IntervalPolicy.SampleStep ? ball : box).DuplicateBrep();
+            return new VisibilityInput(g, new PreparedLeaf("s" + i, [], g)
+                { DefinitionKey = GeometryFingerprint.Compute(g), Placement = Transform.Identity });
+        }).ToArray();
+        try
+        {
+            var frame = new Rectangle3d(Plane.WorldXY, new Interval(-5000, 5000), new Interval(-5000, 5000));
+            var cache = new DrawingGeometry();
+            const long budget = 512L << 20;
+            IntervalProjection.Result Draw() => IntervalProjection.Solve(inputs, ViewRequest.Parse("Top"),
+                frame, .1, .01, 1, 4, true, budget, new(), default, cache);
+            using var first = Draw();
+            Assert.True(first.Coarser);
+            Assert.True(cache.Exceeds(inputs, .1, .1, budget, IntervalPolicy.SampleStep));
+            Assert.False(cache.Exceeds(inputs, .1, .1, budget));
+            using var second = Draw();
+            Assert.Equal(inputs.Length, cache.Hits);
+            Assert.Equal(first.MeshTolerance, second.MeshTolerance);
+            Assert.Equal(Lines(first.Drawing), Lines(second.Drawing));
+        }
+        finally { foreach (var input in inputs) input.Geometry.Dispose(); }
     });
 
     [RhinoFact] public void ASampleMaySkipAMeshButNeverSendsAViewToHld() => host.Run(() =>

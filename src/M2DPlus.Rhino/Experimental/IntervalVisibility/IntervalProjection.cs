@@ -27,38 +27,68 @@ internal static class IntervalProjection
         Outlines = IntervalPolicy.Label + " silhouettes", Lines = IntervalPolicy.Label + " classification";
 
     internal static Result Solve(IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame, double tolerance, double angle,
-        double millimetresPerUnit, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token)
+        double millimetresPerUnit, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token, DrawingGeometry? store = null)
     {
         var finest = IntervalPolicy.MeshTolerance(tolerance, millimetresPerUnit);
-        var sample = inputs.Where((_, i) => i % IntervalPolicy.SampleStep == IntervalPolicy.SampleStep - 1).ToArray();
+        if (budgetBytes <= DrawingGeometry.Reservation || view.Cut is not null || store is { Retired: true }) store = null;
         var (result, coarser) = IntervalPolicy.WithinMemory(finest, millimetresPerUnit, mesh =>
         {
-            if (sample.Length > 0 && !IntervalPolicy.IsCoarsest(mesh, millimetresPerUnit)) RefuseEarly(mesh);
-            return Draw(inputs, view, frame, tolerance, angle, mesh, IntervalPolicy.FreeCurveError(finest, mesh), threads, parallelNative, budgetBytes, phases, token);
+            var step = IntervalPolicy.IsCoarsest(mesh, millimetresPerUnit) ? 0 : IntervalPolicy.SampleStep;
+            Result Attempt(DrawingGeometry? cache) =>
+                Draw(inputs, view, frame, tolerance, angle, mesh, IntervalPolicy.FreeCurveError(finest, mesh),
+                    step,
+                    threads, parallelNative, budgetBytes - (cache is null ? 0 : DrawingGeometry.Reservation), phases, token, cache, store);
+            long Census(VisibilityInput input)
+            {
+                token.ThrowIfCancellationRequested();
+                using var phase = phases.Start(Meshing);
+                var probe = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, [input], view, frame,
+                    tolerance, angle, 1, false, budgetBytes - DrawingGeometry.Reservation, token);
+                try { return probe.Tessellate(mesh, store: store, censusOnly: true); }
+                finally { probe.DisposeMeshes(); }
+            }
+            Result Retry(DrawingGeometry retained)
+            {
+                bool refused;
+                try { refused = retained.CanProveRefusal(inputs, tolerance, mesh, budgetBytes, step, Census); }
+                catch (MemoryRefusal)
+                {
+                    // A probe can hit the reduced limit without proving full-budget refusal.
+                    refused = retained.Exceeds(inputs, tolerance, mesh, budgetBytes, step);
+                }
+                if (refused) throw new MemoryRefusal(IntervalPolicy.Label + " memory admission: census exceeds projection budget");
+                retained.Clear();
+                return Attempt(null);
+            }
+            token.ThrowIfCancellationRequested();
+            if (store?.Exceeds(inputs, tolerance, mesh, budgetBytes, step) == true)
+                throw new MemoryRefusal(IntervalPolicy.Label + " memory admission: tessellation exceeds projection budget");
+            if (store?.Exceeds(inputs, tolerance, mesh, budgetBytes - DrawingGeometry.Reservation, step) == true)
+                return Retry(store);
+            store?.Trim(inputs, tolerance, mesh);
+            try { return Attempt(store); }
+            catch (Exception error) when (store != null && MemoryRefusal.Is(error))
+            {
+                // Cache pressure must never choose a coarser mesh or trigger HLD.
+                if (store.Exceeds(inputs, tolerance, mesh, budgetBytes, step)) throw;
+                return Retry(store);
+            }
         });
         return result with { Coarser = coarser };
-
-        // Meshing part of the scene first saves most of a mesh that would be thrown away. The guess depends on the scene only.
-        void RefuseEarly(double mesh)
-        {
-            using var phase = phases.Start(Meshing);
-            var part = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, sample, view, frame, tolerance, angle, threads, parallelNative, budgetBytes, token);
-            try { part.Tessellate(mesh); } finally { part.DisposeMeshes(); }
-            if (RasterPolicy.MeshBytes(part.Triangles.LongLength * inputs.Count / sample.Length) > budgetBytes)
-                throw new MemoryRefusal(IntervalPolicy.Label + " memory admission: tessellation is expected to exceed projection budget");
-        }
     }
     private static Result Draw(IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame, double tolerance, double angle,
-        double meshTolerance, double freeCurveError, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token)
+        double meshTolerance, double freeCurveError, int sampleStep, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token, DrawingGeometry? store, DrawingGeometry? counts)
     {
         token.ThrowIfCancellationRequested();
         using var phase = phases.Start(Meshing);
-        var batch = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, inputs, view, frame, tolerance, angle, threads, parallelNative, budgetBytes, token);
+        var batch = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, inputs, view, frame, tolerance, angle, threads, parallelNative, budgetBytes, token, store, meshTolerance);
         var drawing = new ViewDrawing { Name = view.Name, Frame = frame, Settings = view.Settings, Tolerance = tolerance };
         var sampled = Array.Empty<Sampled?>(); var output = Array.Empty<List<DrawingPiece>?>();
         try
         {
-            batch.Tessellate(meshTolerance);
+            // A full-budget retry has no body cache, but its census can still prove that
+            // this mesh cannot fit on the next solve. Never memoize transient failures.
+            batch.Tessellate(meshTolerance, sampleStep, counts);
             batch.RetainedBytes = RasterPolicy.MeshBytes(batch.Triangles.Length);
             phase.Next(Edges); batch.AddEdges(); batch.DisposeMeshes(); // The triangles are copied; only mesh edges needed the meshes.
             batch.RetainedBytes = batch.Triangles.LongLength * Unsafe.SizeOf<RasterBuffer.Triangle>(); // The engine's own table takes less than the meshes did.
@@ -93,7 +123,7 @@ internal static class IntervalProjection
 
             var held = checked(batch.RetainedBytes + sampleBytes);
             var solved = IntervalEngine.Solve(batch.Triangles, lines, tolerance, threads,
-                budgetBytes - held - batch.CandidateBytes, token);
+                budgetBytes - held - batch.CandidateBytes, token, store?.Cells);
             batch.RetainedBytes = checked(held + solved.EstimatedBytes);
 
             var pieces = solved.Pieces; var first = new int[lines.Count + 1];

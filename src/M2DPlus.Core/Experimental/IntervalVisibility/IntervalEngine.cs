@@ -31,7 +31,7 @@ public sealed record IntervalResult(IntervalPiece[] Pieces, long EstimatedBytes,
 ///
 /// No result depends on the order of work: every choice breaks ties on index, and unions are taken on sorted stretches.
 /// </summary>
-public sealed class IntervalEngine
+public sealed partial class IntervalEngine
 {
     private struct Tri
     {
@@ -47,7 +47,7 @@ public sealed class IntervalEngine
     }
     private struct Segment { public double X, Y, Z, Dx, Dy, Dz, OwnError; public int FaceA, FaceB; }
     /// <summary>The stretch T0..T1 of a segment.</summary>
-    private struct Part { public int Segment; public double T0, T1; }
+    internal struct Part { public int Segment; public double T0, T1; }
     /// <summary>The nearest triangle that covers a whole box, by its lowest depth there.</summary>
     private struct Cover { public double Z; public int Tri; public static readonly Cover None = new() { Z = double.MinValue, Tri = -1 }; }
     private readonly record struct Box(double X0, double Y0, double X1, double Y1);
@@ -84,11 +84,12 @@ public sealed class IntervalEngine
     /// <param name="tolerance">A surface this little in front of a line that runs along it is flush, and hides nothing.</param>
     /// <param name="budgetBytes">Working memory beyond the caller's triangles and lines. Exceeding it throws <see cref="MemoryRefusal"/>.</param>
     public static IntervalResult Solve(Triangle[] triangles, IReadOnlyList<IntervalLine> lines, double tolerance, int threads,
-        long budgetBytes = long.MaxValue, CancellationToken token = default)
+        long budgetBytes = long.MaxValue, CancellationToken token = default, CellCache? cache = null)
     {
         if (!(tolerance > 0) || threads < 1) throw new ArgumentOutOfRangeException(nameof(tolerance));
         token.ThrowIfCancellationRequested();
-        return lines.Count == 0 ? new([], 0, 0) : new IntervalEngine(triangles, lines, tolerance, threads, budgetBytes, token).Run();
+        if (lines.Count == 0) { cache?.Clear(); return new([], 0, 0); }
+        return new IntervalEngine(triangles, lines, tolerance, threads, budgetBytes, token).Run(cache);
     }
 
     private IntervalEngine(Triangle[] triangles, IReadOnlyList<IntervalLine> lines, double tolerance, int threads, long budget, CancellationToken token)
@@ -103,7 +104,7 @@ public sealed class IntervalEngine
         _tri = new Tri[triangles.Length]; _segments = new Segment[_first[^1]];
     }
 
-    private IntervalResult Run()
+    private IntervalResult Run(CellCache? cache)
     {
         var (ox, oy) = PrepareSegments();
         var covers = PrepareTriangles(ox, oy);
@@ -117,16 +118,23 @@ public sealed class IntervalEngine
         var order = Enumerable.Range(0, _nx * _ny).Where(i => partStart[i + 1] > partStart[i] && triangleStart[i + 1] > triangleStart[i])
             .OrderByDescending(i => (long)(triangleStart[i + 1] - triangleStart[i]) * (4 + partStart[i + 1] - partStart[i])).ThenBy(i => i).ToArray();
         var workers = Enumerable.Range(0, Math.Min(_options.MaxDegreeOfParallelism, order.Length)).Select(_ => new Worker(this)).ToArray();
+        var reuse = cache?.Begin(_nx * _ny);
         var next = -1;
         Parallel.For(0, workers.Length, _options, w =>
         {
             for (int i; (i = Interlocked.Increment(ref next)) < order.Length;)
             {
                 var c = order[i];
-                workers[w].Run(triangles.AsSpan(triangleStart[c]..triangleStart[c + 1]), parts.AsSpan(partStart[c]..partStart[c + 1]));
+                var ids = triangles.AsSpan(triangleStart[c]..triangleStart[c + 1]);
+                var strokes = parts.AsSpan(partStart[c]..partStart[c + 1]);
+                if (reuse is null) workers[w].Run(ids, strokes);
+                else SolveCell(reuse, workers[w], c, ids, strokes, ox, oy);
             }
         });
-        return new(Pieces([.. hidden, .. workers.Select(w => w.Hidden)]), estimated, order.Length);
+        var result = new IntervalResult(Pieces([.. hidden, .. workers.Select(w => w.Hidden)]), estimated, order.Length);
+        _token.ThrowIfCancellationRequested();
+        if (reuse is not null) cache!.Publish(reuse);
+        return result;
     }
 
     private void Charge(long bytes)
@@ -455,6 +463,7 @@ public sealed class IntervalEngine
     private sealed class Worker(IntervalEngine e)
     {
         public readonly List<Part> Hidden = [];
+        public int CellStart;
         // Stacks: each node appends its survivors behind its parent's.
         private int[] _tris = []; private Part[] _parts = [];
         private readonly List<(double A, double B)> _inside = [];
@@ -474,7 +483,7 @@ public sealed class IntervalEngine
         private void Hide(int segment, double a, double b)
         {
             var last = CollectionsMarshal.AsSpan(Hidden);
-            for (int i = last.Length - 1, end = Math.Max(0, last.Length - 8); i >= end; i--)
+            for (int i = last.Length - 1, end = Math.Max(CellStart, last.Length - 8); i >= end; i--)
             {
                 ref var s = ref last[i]; if (s.Segment != segment || a > s.T1 || b < s.T0) continue;
                 if (a < s.T0) s.T0 = a; if (b > s.T1) s.T1 = b; return;

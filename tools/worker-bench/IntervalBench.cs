@@ -8,6 +8,7 @@ using M2DPlus.Core.Experimental.IntervalVisibility;
 using M2DPlus.Core.Experimental.RasterVisibility;
 using M2DPlus.Measurements;
 using M2DPlus.Rhino.Services;
+using M2DPlus.Rhino.Experimental.Shared;
 using Rhino;
 using Rhino.DocObjects;
 using Rhino.Geometry;
@@ -26,18 +27,20 @@ internal static class IntervalBench
         string label = args[2], viewName = args[3], folder = Path.GetFullPath(args[4]);
         if (Directory.Exists(folder) || File.Exists(folder)) throw new IOException("Preserve existing evidence; choose a new output folder");
         var repeats = int.Parse(args.FirstOrDefault(a => a.StartsWith("--repeats=", StringComparison.Ordinal))?[10..] ?? "3", CultureInfo.InvariantCulture);
+        if (repeats < 1) throw new ArgumentOutOfRangeException(nameof(repeats));
         var root = Environment.GetEnvironmentVariable("M2D_MODELS") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".t3", "m2d-plus-models");
         var model = RasterBench.Model(root, label); Directory.CreateDirectory(folder);
         using var mutex = new Mutex(false, "Local\\M2DPlusLocalModelSuiteRhino");
         Console.WriteLine("Waiting for shared model-suite timing mutex");
         try { mutex.WaitOne(); } catch (AbandonedMutexException) { }
         var request = args.FirstOrDefault(a => a.StartsWith("--view-request=", StringComparison.Ordinal))?[15..];
-        try { Measure(model, label, viewName, request, folder, repeats, !args.Contains("--no-hld")); }
+        var only = args.Contains("--m2d-only");
+        try { Measure(model, label, viewName, request, folder, repeats, !only && !args.Contains("--no-hld"), !only, args.Contains("--proxy"), args.Contains("--edits")); }
         catch (Exception error) { Write(Path.Combine(folder, "failure.json"), new { label, viewName, Error = error.ToString() }); throw; }
         finally { mutex.ReleaseMutex(); }
     }
 
-    private static void Measure(string model, string label, string viewName, string? viewRequest, string folder, int repeats, bool withHld)
+    private static void Measure(string model, string label, string viewName, string? viewRequest, string folder, int repeats, bool withHld, bool withRaster, bool proxy, bool edits)
     {
         using var core = new Rhino.Runtime.InProcess.RhinoCore(["/nosplash", "/notemplate"], Rhino.Runtime.InProcess.WindowStyle.NoWindow);
         using var doc = RhinoDoc.OpenHeadless(model) ?? throw new IOException("Cannot open model label " + label);
@@ -67,13 +70,25 @@ internal static class IntervalBench
         scene.Prepare(default); // Preparation is shared by every engine, so it is not charged to the first.
         var plan = WorkerMemoryPolicy.Size(scene.Cost, 1, 1, WorkerMachineMemory.Read(), extra: RasterPolicy.WorkerExtra(scene.Cost));
         if (plan.Refusal is not null) throw new InvalidOperationException(plan.Refusal);
+        if (edits)
+        {
+            EditBench.Run(scene, request, folder, repeats);
+            return;
+        }
+        if (proxy)
+        {
+            if (view.Cut is not null) throw new ArgumentException("A cut changes the mesh. Use an uncut view.");
+            var inputs = scene.Prepare(default).Select(p => new VisibilityInput(p.Geometry, p)).ToArray();
+            ProxyBench.Run(inputs, request, scene.Bounds, scene.Tolerance, scale, plan.CapBytes, repeats, folder);
+            return;
+        }
 
         var runs = new List<Run>(); var drawings = new List<(string Engine, ViewDrawing Drawing)>();
         try
         {
             // The new engine first, HLD last: each peak includes whatever Rhino kept from the runs before it.
             foreach (var (name, engine, parallel, count) in new[] { (IntervalPolicy.Label, IntervalPolicy.Key, true, repeats),
-                (IntervalPolicy.Label + " in-process", IntervalPolicy.Key, false, repeats), ("Raster", "raster", true, repeats), ("Rhino HLD", "hld", true, withHld ? 1 : 0) })
+                (IntervalPolicy.Label + " in-process", IntervalPolicy.Key, false, repeats), ("Raster", "raster", true, withRaster ? repeats : 0), ("Rhino HLD", "hld", true, withHld ? 1 : 0) })
             {
                 string[]? lines = null;
                 for (var i = 0; i < count; i++)
@@ -97,6 +112,11 @@ internal static class IntervalBench
                         var now = drawing.Items.Select(p => p.Class + " " + p.SourceIdentity + " " + p.GeometricKey).ToArray();
                         if (lines is not null && !lines.SequenceEqual(now)) { batch.Dispose(); throw new InvalidDataException("Repeat runs differ"); }
                         lines = now;
+                        if (i == 0)
+                        {
+                            var digest = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(string.Join("\n", now)));
+                            File.WriteAllText(Path.Combine(folder, parallel ? "worker.sha256" : "host.sha256"), Convert.ToHexString(digest));
+                        }
                     }
                     if (i == 0 && name != IntervalPolicy.Label + " in-process") drawings.Add((name, drawing)); else batch.Dispose();
                 }
