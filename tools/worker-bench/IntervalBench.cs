@@ -91,21 +91,23 @@ internal static class IntervalBench
                 (IntervalPolicy.Label + " in-process", IntervalPolicy.Key, false, repeats), ("Raster", "raster", true, withRaster ? repeats : 0), ("Rhino HLD", "hld", true, withHld ? 1 : 0) })
             {
                 string[]? lines = null;
+                scene.GeometryStore?.Clear(); // Without the meshes that the run before it kept.
                 for (var i = 0; i < count; i++)
                 {
                     GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
                     using var process = Process.GetCurrentProcess(); var before = process.PrivateMemorySize64;
                     using var memory = new RasterBench.MemorySample(); clock.Restart();
-                    var batch = NativeDrawing.SolveBorrowedAsync(scene, new(scene.Revision, "m2d-bench", name, i), [With(engine)],
-                        new() { IsWorker = parallel, Scheduler = new(plan.CapBytes) }, default, null).GetAwaiter().GetResult();
+                    var identity = new RequestIdentity(scene.Revision, "m2d-bench", name, i);
+                    var batch = (parallel ? NativeDrawing.SolveBorrowedAsync(scene, identity, [With(engine)], new() { IsWorker = true, Scheduler = new(plan.CapBytes) }, default, null)
+                        : DrawingExecution.SolveBorrowedAsync(scene, identity, [With(engine)], new(), default, null)).GetAwaiter().GetResult();
                     var seconds = clock.Elapsed.TotalSeconds; memory.Stop(); var drawing = batch.Views.Single();
                     var phases = drawing.Phases.Seconds;
                     var projection = phases.Where(p => p.Key.StartsWith(IntervalPolicy.Label + " ", StringComparison.Ordinal) || p.Key.StartsWith("native ", StringComparison.Ordinal) || p.Key == "raster visibility").Sum(p => p.Value);
                     runs.Add(new(name, parallel, seconds, projection, new Dictionary<string, double>(phases), memory.PeakPrivate, before, memory.PeakWorking));
                     Console.WriteLine(FormattableString.Invariant($"{label}/{viewName} {name}: drawing {seconds:F3} s, projection {projection:F3} s; ") +
                         string.Join(", ", phases.Where(p => p.Key.StartsWith(IntervalPolicy.Label, StringComparison.Ordinal)).Select(p => FormattableString.Invariant($"{p.Key} {p.Value:F3}"))));
-                    // A silent fallback would time HLD under another name.
-                    var ran = engine == "hld" ? drawing.NativeCalls > 0 : engine == "raster" ? drawing.RasterRan : drawing.IntervalRan;
+                    // A silent fallback would time HLD under another name, and a job handed on a worker.
+                    var ran = engine == "hld" ? drawing.NativeCalls > 0 : engine == "raster" ? drawing.RasterRan : drawing.IntervalRan && drawing.Realization == (parallel ? "isolated worker" : "host process");
                     if (drawing.Error is not null || !ran) { var info = drawing.Info; batch.Dispose(); throw new InvalidDataException(name + " did not draw this view: " + info); }
                     if (engine == IntervalPolicy.Key)
                     {
