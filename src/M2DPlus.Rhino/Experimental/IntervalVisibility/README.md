@@ -130,7 +130,8 @@ grows while it draws, by about 2.5 GB for a large building.
 
 - All views of the request must be M2D+, and at most one of them a section. Uncut views share the kept meshes, so they are quick one after
   another. Sections share nothing and are cut on one thread, so workers finish two of them sooner, side by side.
-- [`IntervalMemory`](#memory) decides, with the memory that is free: before the job waits for Rhino's native slot, and again when it has it.
+- [`IntervalMemory`](#memory) decides, with the memory that is free: before the job waits for Rhino's native slot, when it has it, and before each
+  further view, because the drawings that are done stay in memory.
 - Only the finest mesh is tried. If memory refuses it, or anything ordinary fails, the whole job is handed on to
   [the route of the other engines](../../../../docs/design/drawing-workers.md#which-drawings-come-here), and Info says why. Coarser meshes and HLD exist
   only there. Of uncut views the number of triangles stays known, so the next try can end before it meshes anything.

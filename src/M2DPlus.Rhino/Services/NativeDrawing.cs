@@ -23,7 +23,8 @@ public sealed record NativeSettings
     /// <summary>In-process-only hosts (macOS): re-admits with live memory once the native slot is held, before any
     /// preparation, because a queued job may start long after its first check. Null on Windows.</summary>
     internal Func<string?>? AdmitInSlot { get; init; }
-    /// <summary>M2D+ in Rhino's process (<see cref="DrawingExecution"/>): what the engine may count, asked once the native slot is held.
+    /// <summary>M2D+ in Rhino's process (<see cref="DrawingExecution"/>): what the engine may count, asked once the native slot is held and
+    /// again for each further view, because the drawings that are done stay in memory.
     /// A failure is then not dealt with here, by HLD or a coarser mesh: it leaves, and the caller hands the whole job on.</summary>
     internal Func<long>? InsideRhino { get; init; }
     // Internal research controls only; production always uses threaded HLD and scene bounds.
@@ -243,7 +244,8 @@ public static class NativeDrawing
                 try
                 {
                     if (settings.AdmitInSlot?.Invoke() is { } refusal) throw new InvalidOperationException(refusal);
-                    if (settings.InsideRhino is { } budget) settings = settings with { MeshEngineBudgetBytes = budget() };
+                    void AskMemory() { if (settings.InsideRhino is { } budget) settings = settings with { MeshEngineBudgetBytes = budget() }; }
+                    AskMemory();
                     bool CanRetain(ViewRequest v) => v.Settings is { CutOnly: false, Visibility: VisibilityMode.Interval } effective &&
                         ViewSourceCull.ResolveView(v, scene.Bounds, effective.Tolerance).Cut is null;
                     // Depth can introduce a cut even for a view with no authored section.
@@ -257,6 +259,7 @@ public static class NativeDrawing
                     for (var index = 0; index < views.Count; index++)
                     {
                         ct.ThrowIfCancellationRequested();
+                        if (index > 0) AskMemory();
                         if (index > 0 && !CanRetain(views[index]))
                             scene.SectionVerdicts.ReleaseGeometry();
                         var name = views[index].Name; var at = index;

@@ -438,7 +438,7 @@ public sealed partial class DrawingComponent
         }
         // It is woken for it: the timer, there for the progress, looks only ten times a second. Through Eto, because
         // RhinoApp.InvokeOnUiThread stays on this thread when Rhino has no window.
-        Eto.Forms.Application.Instance.AsyncInvoke(() => { if (_completion is not null) CaptureTick(null, EventArgs.Empty); });
+        Eto.Forms.Application.Instance?.AsyncInvoke(() => { if (_completion is not null) CaptureTick(null, EventArgs.Empty); });
     }
     private void Emit(IGH_DataAccess da, DrawingBatch batch, TreeSources sources)
     {

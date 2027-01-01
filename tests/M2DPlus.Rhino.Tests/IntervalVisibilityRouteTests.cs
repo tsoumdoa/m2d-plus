@@ -92,6 +92,9 @@ public sealed class IntervalVisibilityRouteTests(RhinoHost host)
         var reason = Assert.Single(drawing.Diagnostics, d => d.StartsWith("Route:", StringComparison.Ordinal));
         Assert.StartsWith("Route: handed on after a try in Rhino's process: ", reason); Assert.Contains("tessellation exceeds", reason); Assert.Equal(calls, NativeDrawing.HldCalls);
         var input = scene.Value.Prepare(default).Select(s => new VisibilityInput(s.Geometry, s)).ToArray(); var store = scene.Value.GeometryStore!;
+        // In a set the first drawing stays in memory, and what is left then is too little for the second.
+        readings = 0; using var set = Draw(scene.Value, pool, [view, View(scene.Value, "SW")], memory: () => ++readings < 3 ? OrdinaryPc : LittleFree);
+        Assert.Equal(3, readings); Assert.All(set.Views, v => { Assert.Null(v.Error); Assert.Equal(Worker, v.Realization); Assert.Contains("Route: handed on", v.Info); });
         Assert.True(store.Exceeds(input, drawing.Tolerance, IntervalPolicy.MeshTolerance(drawing.Tolerance, 1), IntervalMemory.Budget(scene.Value.Cost, 1, LittleFree))); Assert.Equal(new DrawingGeometry().Available, store.Available);
     });
 
