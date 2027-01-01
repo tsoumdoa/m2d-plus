@@ -7,7 +7,7 @@ namespace M2DPlus.Rhino.Experimental.Shared;
 /// read one after another; our workers may read in parallel, as long as each Brep is read by one thread only.</summary>
 internal static class BrepReader
 {
-    /// <param name="meshTolerance">A trim that has to be rebuilt stays within a tenth of this, measured on the surface.</param>
+    /// <param name="meshTolerance">A trim that has to be rebuilt stays within about a tenth of this, measured on the surface.</param>
     /// <returns>The body, or null and the reason why it needs Rhino's mesher.</returns>
     internal static BodyData? Read(Brep brep, double meshTolerance, out string? failure)
     {

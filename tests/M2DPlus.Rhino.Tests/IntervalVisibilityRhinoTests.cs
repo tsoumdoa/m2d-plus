@@ -242,6 +242,17 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         Assert.Throws<MemoryRefusal>(() => Run(RasterPolicy.MeshBytes(1)));
     });
 
+    /// <summary>A wall 0.6 mm out of plumb, and a curve half a metre below it: too near the wall's plane to tell from a curve drawn on it, but far below it.</summary>
+    [RhinoFact] public void AWallThatHardlyLeansHidesACurveBelowIt() => host.Run(() =>
+    {
+        using var wall = Brep.CreateFromCornerPoints(new(0, 0, 0), new(.6, 0, 3000), new(.6, 2000, 3000), new(0, 2000, 0), .001);
+        using var wire = new LineCurve(new Point3d(.12, 100, -500), new Point3d(.12, 1900, -500));
+        using var result = IntervalProjection.Solve([new(wall, new PreparedLeaf("wall", [], wall)), new(wire, new PreparedLeaf("wire", [], wire))], ViewRequest.Parse("Top"),
+            new Rectangle3d(Plane.WorldXY, new Interval(-50, 50), new Interval(-50, 2050)), .1, .01, 1, 4, false, long.MaxValue, new(), default);
+        var drawn = result.Drawing.Items.Where(p => p.SourceIdentity.Contains("wire", StringComparison.Ordinal)).ToArray();
+        Assert.NotEmpty(drawn); Assert.All(drawn, p => Assert.Equal(LineClass.Hidden, p.Class));
+    });
+
     /// <summary>A ring a little off level: its outline runs between the rows of the mesh, now just under one, now just over the next.</summary>
     [RhinoFact] public void ARoundBodyNeverHidesItsOwnOutline() => host.Run(() =>
     {

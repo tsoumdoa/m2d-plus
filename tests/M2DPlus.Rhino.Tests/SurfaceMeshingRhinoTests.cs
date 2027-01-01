@@ -106,6 +106,19 @@ public sealed class SurfaceMeshingRhinoTests(RhinoHost host)
         return brep;
     }
 
+    private static Brep Sheet(double x) { using var plane = new PlaneSurface(Plane.WorldXY, new Interval(x, x + 10), new Interval(0, 10)); return plane.ToBrep(); }
+
+    [RhinoFact] public void EdgeTolerancesAreReadAndLoopsThatBoundNothingAreNot() => host.Run(() =>
+    {
+        // Two sheets joined over a gap of 0.3 share a loose edge. An edge added by hand has no tolerance, and a loose curve on a face bounds nothing.
+        using var left = Sheet(0); using var right = Sheet(10.3); using var pair = Brep.JoinBreps([left, right], 1).Single();
+        pair.Edges.Add(pair.Vertices[0], pair.Vertices[1], pair.AddEdgeCurve(new LineCurve(pair.Vertices[0].Location, pair.Vertices[1].Location)), RhinoMath.UnsetValue);
+        pair.Loops.Add(BrepLoopType.CurveOnSurface, pair.Faces[0]); Assert.Equal(2, pair.Faces[0].Loops.Count);
+        Assert.Equal(RhinoMath.UnsetValue, pair.Edges[^1].Tolerance); Assert.Contains(pair.Edges, e => e.Tolerance > .1);
+        var body = BrepReader.Read(pair, Mesh, out var failure); Assert.Null(failure); Assert.NotNull(body);
+        Assert.Equal(pair.Edges.Select(e => Math.Max(0, e.Tolerance)), body.Edges.Select(e => e.Tolerance)); Assert.Single(body.Faces[0].Loops);
+    });
+
     [RhinoFact] public void ABodyThatCannotBeReadSaysWhy() => host.Run(() =>
     {
         using var brep = WithoutEdges(); Assert.Null(BrepReader.Read(brep, Mesh, out var failure)); Assert.Equal("a trim has no edge", failure);
@@ -124,16 +137,18 @@ public sealed class SurfaceMeshingRhinoTests(RhinoHost host)
 
     [RhinoFact] public void ABodyThatFallsBackLeavesTheOthersInPlace() => host.Run(() =>
     {
-        // One body that cannot be read between two that can: each gets its own faces back, in order.
+        // One body that cannot be read and one that our mesher refuses, between others: each gets its own faces back, in order.
         using var box = Make("box"); using var bad = WithoutEdges(); using var ball = Make("sphere");
-        VisibilityInput[] inputs = [.. new[] { box, bad, ball }.Select((b, i) => new VisibilityInput(b, new PreparedLeaf("b" + i, [], b)))];
+        using var warped = NurbsSurface.CreateFromCorners(new(0, 0, 0), new(20, 0, 5), new(20, 20, 0), new(0, 20, 5)); warped.IncreaseDegreeU(4); warped.IncreaseDegreeV(4);
+        using var high = warped.ToBrep(); Assert.NotNull(BrepReader.Read(high, Mesh, out _));
+        VisibilityInput[] inputs = [.. new[] { box, bad, high, ball }.Select((b, i) => new VisibilityInput(b, new PreparedLeaf("b" + i, [], b)))];
         foreach (var parallel in new[] { false, true })
         {
             var batch = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, inputs, ViewRequest.Parse("Top"), new Rectangle3d(Plane.WorldXY, 50, 50), .01, .01, 4, parallel, long.MaxValue, default, ownMesher: true);
             try
             {
-                batch.Tessellate(Mesh); Assert.Equal(3, batch.Bodies); Assert.Equal(1, batch.BodiesMeshedByRhino);
-                var faces = batch.Triangles.Select(t => t.Face).Distinct().Order(); Assert.Equal(Enumerable.Range(0, 8), faces);
+                batch.Tessellate(Mesh); Assert.Equal(4, batch.Bodies); Assert.Equal(2, batch.BodiesMeshedByRhino);
+                var faces = batch.Triangles.Select(t => t.Face).Distinct().Order(); Assert.Equal(Enumerable.Range(0, 9), faces);
             }
             finally { batch.DisposeMeshes(); }
         }
@@ -169,10 +184,11 @@ public sealed class SurfaceMeshingRhinoTests(RhinoHost host)
     {
         using var doc = RhinoDoc.CreateHeadless(null); doc.ModelUnitSystem = UnitSystem.Millimeters; doc.ModelAbsoluteTolerance = .001;
         using var pipes = Make("two pipes"); using var turned = Make("revolution"); using var cache = new SceneCache();
-        using var scene = BaselineTests.Capture(doc, cache, [new(pipes, [], "pipes"), new(turned, [], "turned")]);
+        using var far = new Cylinder(new Circle(new Plane(new Point3d(200, 0, 0), Vector3d.YAxis), 10), 10_000).ToBrep(true, true);
+        using var scene = BaselineTests.Capture(doc, cache, [new(pipes, [], "pipes"), new(turned, [], "turned"), new(far, [], "far")]);
         var worker = new NativeSettings { IsWorker = true, Scheduler = new(6 * WorkerMemoryPolicy.GiB) };
         using var isolated = Draw(scene.Value, IntervalPolicy.Key, worker); using var inside = Draw(scene.Value, IntervalPolicy.Key, worker with { IsWorker = false });
         Assert.True(isolated.IntervalRan, isolated.Info); Assert.True(inside.IntervalRan, inside.Info); Assert.Equal(Lines(isolated), Lines(inside));
-        using var raster = Draw(scene.Value, "raster", worker); Assert.True(raster.RasterRan, raster.Info); Assert.DoesNotContain("Rhino's mesher", raster.Info);
+        using var raster = Draw(scene.Value, "raster", worker); Assert.True(raster.RasterRan, raster.Info); Assert.True(raster.RasterTriangles > 2000, $"{raster.RasterTriangles} triangles: the long pipe has no rings");
     });
 }

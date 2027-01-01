@@ -43,7 +43,6 @@ internal sealed class ProjectionBatch
     private readonly BoundingBox[]? _inputBounds;
     private readonly double _cachedTolerance;
     private readonly System.Collections.Concurrent.ConcurrentBag<Curve> _curves = [];
-    private int _invalidInputs;
     private long _candidateBytes, _outputBytes;
 
     internal ParallelOptions Options { get; }
@@ -52,7 +51,7 @@ internal sealed class ProjectionBatch
     internal BoundingBox Bounds { get; }
     internal RasterBuffer.Triangle[] Triangles { get; private set; } = [];
     internal List<Candidate> Candidates { get; } = [];
-    internal int InvalidInputs => _invalidInputs;
+    internal int InvalidInputs { get; private set; }
     /// <summary>How many Breps there are, and how many of them Rhino's mesher had to do.</summary>
     internal int Bodies { get; private set; }
     internal int BodiesMeshedByRhino { get; private set; }
@@ -106,9 +105,9 @@ internal sealed class ProjectionBatch
     { p.Transform(WorldToLocal); return new(p.X, p.Y, p.Z); }
 
     /// <summary>Meshes every input and fills <see cref="Triangles"/>. May be repeated with another tolerance.</summary>
-    internal long Tessellate(double meshTolerance, DrawingGeometry? store = null)
+    internal void Tessellate(double meshTolerance, DrawingGeometry? store = null)
     {
-        DisposeMeshes(); _invalidInputs = 0;
+        DisposeMeshes();
         var meshFaces = new int[_inputs.Count][][];
         var triangleCounts = new int[_inputs.Count];
         var cached = meshTolerance == _cachedTolerance ? _cached : null;
@@ -122,6 +121,8 @@ internal sealed class ProjectionBatch
         // Bodies that need no call to Rhino's mesher: kept from an earlier drawing, or made by our own.
         var done = cached is null ? new DrawingGeometry.Body?[_inputs.Count] : (DrawingGeometry.Body?[])cached.Clone();
         foreach (var body in done) if (body is not null) Charge(body.Count);
+        NativeFor(i => valid[i] = done[i]?.Valid ?? _inputs[i].Geometry.IsValid);
+        InvalidInputs = valid.Count(v => !v);
         if (_ownMesher) MeshBodies();
         NativeFor(Census);
         Bodies = _inputs.Count(i => i.Geometry is Brep);
@@ -131,7 +132,7 @@ internal sealed class ProjectionBatch
         void MeshBodies()
         {
             var read = new BodyData?[_inputs.Count];
-            NativeFor(i => { if (done[i] is null && _inputs[i].Geometry is Brep brep) { valid[i] = brep.IsValid; read[i] = BrepReader.Read(brep, meshTolerance, out _); } });
+            NativeFor(i => { if (done[i] is null && _inputs[i].Geometry is Brep brep) read[i] = BrepReader.Read(brep, meshTolerance, out _); });
             var at = Enumerable.Range(0, read.Length).Where(i => read[i] is not null).ToArray();
             var meshes = BodyMesher.Mesh([.. at.Select(i => read[i]!)], meshTolerance, Options, (k, count) =>
             {
@@ -160,8 +161,6 @@ internal sealed class ProjectionBatch
         void Census(int i)
         {
             _token.ThrowIfCancellationRequested();
-            valid[i] = done[i]?.Valid ?? _inputs[i].Geometry.IsValid;
-            if (!valid[i]) Interlocked.Increment(ref _invalidInputs);
             var batch = _meshes[i] = [];
             if (done[i] is { } body) { triangleCounts[i] = body.Count; return; }
             using var parameters = new MeshingParameters
@@ -253,7 +252,6 @@ internal sealed class ProjectionBatch
         Parallel.For(0, _inputs.Count, Options, i => { if (done[i] is not null) Extract(i); });
         NativeFor(i => { if (done[i] is null) Extract(i); });
         Triangles = triangles;
-        return meshTriangles;
 
         void Extract(int i)
         {

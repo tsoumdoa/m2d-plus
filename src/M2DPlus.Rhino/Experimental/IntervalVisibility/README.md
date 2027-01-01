@@ -32,7 +32,7 @@ Rhino only for the numbers: `BrepReader` copies every surface, edge and trim int
 (Core) turns those into triangles on all threads, in any host. Reading stays serial in Rhino's process and is parallel in our workers.
 
 - Spheres, cylinders and everything else made by turning an arc run by angle, and so do their trims. Their NURBS form does not.
-  `BrepReader` rebuilds those trims in the parameters of the NURBS form, within a tenth of the mesh tolerance.
+  `BrepReader` rebuilds those trims in the parameters of the NURBS form, within about a tenth of the mesh tolerance.
 - A body that cannot be read or that `BodyMesher` refuses goes to Rhino's mesher, whole. Info says how many did.
 - Raster keeps Rhino's mesher for everything.
 - `mesh-check` in the [bench](../../../../tools/worker-bench/README.md) measures both meshers against the real faces.
@@ -70,10 +70,12 @@ house, 848 mm were the rims and outlines of round parts, hidden by their own fac
   gets the drawing tolerance instead of an edge tolerance, because Rhino computes it to that.
   A full turn of a face, such as the near side of a pipe, still hides lines on its far side.
 - **Steep facets:** near an outline, 0.1 mm sideways can be many millimetres in depth. The allowance therefore
-  applies only to half the facet's height below its lowest corner: the face goes on there in a facet about as tall. Without that
-  half, an outline just below a row of the mesh was hidden: a ring (major radius 330, minor 110) tilted by 1 degree lost 7 % of its outline, and owner-2 Top 1.9 m that
-  HLD draws. With long facets the corner can be far down: under a face at 100:1, a free curve 0.15 mm from the face shows
-  although it is 15 mm behind it in the view.
+  ends at the facet's lowest corner: what lies deeper is hidden. With long facets that corner can be far down: under a face at 100:1,
+  a free curve 0.15 mm from the face shows although it is 15 mm behind it in the view.
+- **Outlines** get half the facet's height more, because their face goes on below that corner in a facet about as tall. Without it, an
+  outline just below a row of the mesh was hidden: a ring (major radius 330, minor 110) tilted by 1 degree lost 7 % of its outline, and
+  owner-2 Top 1.9 m that HLD draws. Edges and free curves do not get it: a curve 500 mm below a wall 3 m high and 0.6 mm out of plumb
+  would show.
 - **Own faces keep the whole flush tolerance**, at any angle, because a facet's angle is not that of the true face.
 - **Free curves:** a curve object, or a line left by clear glass, names no face, but is often drawn on one. Any face may
   be the one, so all of them get the own-face allowance: 2.5 times the finest mesh (0.25 mm) square to the face, or mesh and
@@ -108,6 +110,7 @@ Known limits:
   pieces, because a facet does not know its neighbours.
 - Sites of hundreds of kilometres: the rounding allowance grows with the drawing, so a steep, narrow wall may hide nothing.
 - Lines that coincide can be drawn twice, as in Raster.
+- An edge that three or more faces share gets the own-face allowance for two of them only.
 - A free curve 0.2 to 0.3 mm below a curved surface can come out differently from HLD, either way: HLD is not consistent there.
 - A free curve that passes behind a face at a flat angle shows until it is 0.25 mm deep, so it can leave a short stub at a joint.
   That is with the usual 0.1 mm mesh. A finer drawing tolerance makes it less, a coarser one or a coarser mesh more.
@@ -133,7 +136,8 @@ working lists count too.
 The engine counts its own tables against the same budget, in 64 bits. Rhino's meshes are released before its triangle table
 is made, so the two are not added up. Between a 0.1 and a 0.2 mm mesh the measured peak grew by about 300 bytes per triangle; 320 are charged. That was with
 the old, much larger meshes. Now Rhino's own memory while it meshes weighs more, and this count does not see it: a first drawing
-of owner-2 Top grows the process by 2.2 GiB, of which the engine counts 0.8. Before it was 4.8 and 3.2 GiB.
+of owner-2 Top grows the process by 2.2 GiB, of which the engine counts 0.8. Before it was 4.8 and 3.2 GiB. Nor does it see what our
+own mesher holds while it works, about 15 KB for a plain box: 0.45 GiB for 32,000 of them.
 These are estimates, not hard limits; the worker's Job Object is the hard limit.
 
 ## Drawing geometry and incremental visibility

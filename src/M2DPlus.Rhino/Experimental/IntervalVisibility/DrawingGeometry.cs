@@ -8,7 +8,11 @@ namespace M2DPlus.Rhino.Experimental.IntervalVisibility;
 internal sealed class DrawingGeometry
 {
     internal const long Reservation = 192L << 20; // 152 MiB geometry, 8 MiB counts plus two 16 MiB cell generations
-    internal readonly record struct Key(string Source, string Definition, Transform Placement, double Tolerance, double Mesh);
+    internal readonly record struct Key(string Source, string Definition, Transform Placement, double Tolerance, double Mesh)
+    {
+        // Without the placement, whose hash is a call into Rhino: our own threads use keys too.
+        public override int GetHashCode() => HashCode.Combine(Source, Definition, Tolerance, Mesh);
+    }
     internal sealed record Face(Point3d[] Points, int[] Indices, int LocalFace);
     internal sealed record Body(Face[] Faces, int Count, long Bytes, bool Valid, Transform View, BoundingBox Bounds, bool ByRhino = false);
     internal static long Size(Key key, IEnumerable<(int Points, int Indices)> faces) =>

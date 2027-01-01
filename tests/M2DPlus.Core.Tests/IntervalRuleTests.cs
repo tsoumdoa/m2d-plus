@@ -67,21 +67,31 @@ public sealed class IntervalRuleTests
         Assert.Equal(100, Hidden(Slope(2), new IntervalLine(line)), 3);
     }
 
-    [Fact] public void ASteepOwnFacetHidesWhatLiesWellBelowIt()
+    [Fact] public void ASteepOwnFacetHidesWhatLiesDeeperThanTheFacet()
     {
         // A facet as near an outline: half a millimetre wide and 25 deep, so 0.1 mm sideways is 5 mm in depth.
         Triangle[] facet = [Tri(0, 9.5, 0, 2, 10, 0, 27, 9.5, 100, 2), Tri(0, 10, 0, 27, 10, 100, 27, 9.5, 100, 2)];
-        IntervalLine At(double z, double error = .1) => new([9.55, 10, z, 9.55, 89, z], 0, -1, error);
-        Assert.Equal(79, Hidden(facet, At(-1)), 3);   // 5.5 behind it: 0.11 square to it
+        IntervalLine At(double z, double error = .1, bool outline = false) => new([9.55, 10, z, 9.55, 89, z], 0, -1, error, outline);
+        Assert.Equal(79, Hidden(facet, At(0)), 3);    // 4.5 behind it, and 2 below its lowest corner
         Assert.Equal(0, Hidden(facet, At(3)), 3);     // beside the facet, 0.03 from it
         Assert.Equal(79, Hidden(facet, At(3, .01)), 3);
         // Beside the inner diagonal too. A facet does not know its neighbours, so it must not count as ending there.
         Assert.Equal(0, Hidden(facet, new IntervalLine([9.55, 10, 3, 9.55, 100, 3], 0, -1, .1)), 3);
-        // With a larger error, 20 in depth here, half the facet's height below its lowest corner decides: 2 - 12.5 - the error.
-        // The face goes on below the facet, and an outline just under it must show.
-        Assert.Equal(0, Hidden(facet, At(-8, .4)), 3); Assert.Equal(79, Hidden(facet, At(-12, .4)), 3);
-        // A line that dives past that depth is hidden from there.
-        Assert.Equal(36.4, Hidden(facet, new IntervalLine([9.55, 10, 0, 9.55, 90, -20], 0, -1, .4)) * 80 / Math.Sqrt(80 * 80 + 400), 0);
+        // A line that dives past the facet's lowest corner is hidden from there.
+        Assert.Equal(48, Hidden(facet, new IntervalLine([9.55, 10, 3.9, 9.55, 90, -1.1], 0, -1, .1)) * 80 / Math.Sqrt(80 * 80 + 25), 0);
+        // Under an outline the face goes on in a facet about as tall, so an outline shows down to half the facet's height below the corner:
+        // 2 - 12.5 - the error, which is 20 in depth at 0.4.
+        Assert.Equal(0, Hidden(facet, At(0, outline: true)), 3); Assert.Equal(79, Hidden(facet, At(-8, .4)), 3);
+        Assert.Equal(0, Hidden(facet, At(-8, .4, true)), 3); Assert.Equal(79, Hidden(facet, At(-12, .4, true)), 3);
+        Assert.Equal(36.4, Hidden(facet, new IntervalLine([9.55, 10, 0, 9.55, 90, -20], 0, -1, .4, true)) * 80 / Math.Sqrt(80 * 80 + 400), 0);
+    }
+
+    [Fact] public void AWallThatHardlyLeansHidesWhatIsBelowIt()
+    {
+        // 3 m high and 0.6 mm out of plumb, so a line half a metre below it is still within 0.25 mm of its plane.
+        Triangle[] wall = [Tri(0, 0, 0, 0, .6, 0, 3000, .6, 2000, 3000), Tri(0, 0, 0, 0, .6, 2000, 3000, 0, 2000, 0)];
+        Assert.Equal(1800, Hidden(wall, new IntervalLine([.12, 100, -500, .12, 1900, -500], OwnError: .25)), 3); // a free curve
+        Assert.Equal(1800, Hidden(wall, new IntervalLine([.06, 100, -200, .06, 1900, -200], 0, -1, .11)), 3);   // the other edge of a face folded under it
     }
 
     [Fact] public void ASteepFaceHidesALineWellBehindItInALargeSite()
@@ -229,7 +239,7 @@ public sealed class IntervalRuleTests
         var lines = Enumerable.Range(0, 60).Select(_ =>
         {
             double x = F(0, 100), y = F(0, 100), size = random.Next(2) == 0 ? 8 : 100;
-            return new IntervalLine([x, y, F(-.5, 1), x + F(-1, 1) * size, y + F(-1, 1) * size, F(-.5, 1)], random.Next(12) - 1, random.Next(12) - 1, random.Next(2) * .1);
+            return new IntervalLine([x, y, F(-.5, 1), x + F(-1, 1) * size, y + F(-1, 1) * size, F(-.5, 1)], random.Next(12) - 1, random.Next(12) - 1, random.Next(2) * .1, random.Next(2) == 0);
         }).ToArray();
         return (triangles, lines);
     }
@@ -256,8 +266,8 @@ public sealed class IntervalRuleTests
             var needed = Math.Max(least, own ? Tolerance : Tolerance - 4 * Tolerance * sink);
             if (!Where(gap0 - needed, gap1 - needed, ref lo, ref hi)) continue;
             if (!own) { found.Add((lo, hi)); continue; }
-            // Own facet: only where the line is further from its plane than its error, or that much and half the facet's height below its lowest corner.
-            double a = lo, b = hi, under = zs.Min() - (zs.Max() - zs.Min()) / 2 - line.OwnError;
+            // Own facet: only where the line is further from its plane than its error, or that much below its lowest corner. An outline must be half the facet's height deeper.
+            double a = lo, b = hi, under = zs.Min() - (line.Outline ? (zs.Max() - zs.Min()) / 2 : 0) - line.OwnError;
             if (Where(gap0 / slope - line.OwnError, gap1 / slope - line.OwnError, ref a, ref b)) found.Add((a, b));
             if (Where(under - p[2], under - p[5], ref lo, ref hi)) found.Add((lo, hi));
         }

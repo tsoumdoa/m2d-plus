@@ -9,7 +9,7 @@ public static class IntervalPolicy
     public const string Name = Label + " (experimental)";
 
     /// <summary>Keyed only by drawings that use this engine. Change it whenever the same input may draw differently.</summary>
-    public const string Identity = "interval-v5/own-mesher/mesh0.01-to-0.1mm-and-to-0.8-by-memory-any-aspect/line0.1mesh/own-face=mesh+line-or-half-a-facet-below/free-curve=any-face-2.5mesh/flush-angle=4";
+    public const string Identity = "interval-v5/own-mesher/mesh0.01-to-0.1mm-and-to-0.8-by-memory-any-aspect/line0.1mesh/own-face=mesh+line-or-below-the-facet/outline=or-half-a-facet-below/free-curve=any-face-2.5mesh/flush-angle=4";
 
     /// <summary>How far curved faces may lie from their facets, unless the drawing tolerance asks for less.</summary>
     public const double MeshMillimetres = .1;

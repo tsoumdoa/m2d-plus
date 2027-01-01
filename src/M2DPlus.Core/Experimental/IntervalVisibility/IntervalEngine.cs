@@ -9,7 +9,8 @@ namespace M2DPlus.Core.Experimental.IntervalVisibility;
 /// <param name="FaceA">A face this line lies on, or -1 when that is not known: it may then lie on any of them.</param>
 /// <param name="OwnError">How far the line and its own faces' facets may disagree, square to the facet. Its own faces
 /// hide it only when they are further in front than this.</param>
-public readonly record struct IntervalLine(double[] Points, int FaceA = -1, int FaceB = -1, double OwnError = 0);
+/// <param name="Outline">Its own face turns away from the viewer here, so that face goes on steeply above and below the line.</param>
+public readonly record struct IntervalLine(double[] Points, int FaceA = -1, int FaceB = -1, double OwnError = 0, bool Outline = false);
 
 /// <summary>From and To are fractions of the line's own 3D length.</summary>
 public readonly record struct IntervalPiece(int Line, double From, double To, bool Visible);
@@ -45,7 +46,7 @@ public sealed partial class IntervalEngine
         public bool Steep;
         public readonly bool Dropped => !(X0 < X1);
     }
-    private struct Segment { public double X, Y, Z, Dx, Dy, Dz, OwnError; public int FaceA, FaceB; }
+    private struct Segment { public double X, Y, Z, Dx, Dy, Dz, OwnError, Below; public int FaceA, FaceB; }
     /// <summary>The stretch T0..T1 of a segment.</summary>
     internal struct Part { public int Segment; public double T0, T1; }
     /// <summary>The nearest triangle that covers a whole box, by its lowest depth there.</summary>
@@ -184,7 +185,7 @@ public sealed partial class IntervalEngine
             {
                 var e = p.Length > 3 ? k + 3 : k;
                 _segments[s] = new() { X = p[k] - ox, Y = p[k + 1] - oy, Z = p[k + 2], Dx = p[e] - p[k], Dy = p[e + 1] - p[k + 1], Dz = p[e + 2] - p[k + 2],
-                    FaceA = line.FaceA, FaceB = line.FaceB, OwnError = line.OwnError };
+                    FaceA = line.FaceA, FaceB = line.FaceB, OwnError = line.OwnError, Below = line.Outline ? .5 : 0 };
             }
         });
         PlaceGrid();
@@ -587,16 +588,17 @@ public sealed partial class IntervalEngine
             return false;
         }
         /// <summary>
-        /// An own facet hides the line only where the line is further from the facet's plane than its error, or well below its lowest corner.
-        /// Without the corner, a facet near an outline, which is steep, would let lines far below it show. Well below is half the facet's
-        /// height: the face goes on under it in a facet about as tall, and an outline can run anywhere in the upper half of that one.
+        /// An own facet hides the line only where the line is further from the facet's plane than its error, or deeper than its lowest corner.
+        /// Without the corner, a facet near an outline, which is steep, would let lines far below it show. The outline itself must be
+        /// deeper by half the facet's height: its face goes on under that corner in a facet about as tall, and it can run anywhere in the
+        /// upper half of that one.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool HideOwn(in Triangle t, in Segment g, double gap, double d, double own, double a, double b, ref double lo, ref double hi)
         {
             double u = a, v = b, low = Math.Min(t.A.Z, Math.Min(t.B.Z, t.C.Z)), high = Math.Max(t.A.Z, Math.Max(t.B.Z, t.C.Z));
             return Cut(gap - own, d, ref u, ref v) && Hide(u, v, ref lo, ref hi)
-                || Cut(low - (high - low) / 2 - g.OwnError - g.Z, -g.Dz, ref a, ref b) && Hide(a, b, ref lo, ref hi);
+                || Cut(low - (high - low) * g.Below - g.OwnError - g.Z, -g.Dz, ref a, ref b) && Hide(a, b, ref lo, ref hi);
         }
         /// <summary>Keeps the part of a..b where value + t * slope is not negative.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
