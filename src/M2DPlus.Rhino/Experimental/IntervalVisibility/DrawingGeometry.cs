@@ -16,18 +16,18 @@ internal sealed class DrawingGeometry
     private readonly Dictionary<Key, Body> _bodies = [];
     // A refused fine mesh can dominate every subsequent edit. Only retain proven
     // lower bounds, never a transient memory failure.
-    private readonly Dictionary<Key, (long Value, bool Complete)> _minimum = [];
+    private readonly Dictionary<Key, long> _minimum = [];
     private long _countBytes;
-    internal void RecordCount(Key key, long count, bool complete = true)
+    internal void RecordCount(Key key, long count)
     {
         lock (_bodies)
         {
             if (_retired) return;
-            if (_minimum.TryGetValue(key, out var known)) { _minimum[key] = (Math.Max(known.Value, count), known.Complete || complete); return; }
+            if (_minimum.TryGetValue(key, out var known)) { _minimum[key] = Math.Max(known, count); return; }
             var size = 768L + 2L * (key.Source.Length + key.Definition.Length);
             if (_countBytes + size > 8L << 20) return;
             _countBytes += size;
-            _minimum.Add(key, (count, complete));
+            _minimum.Add(key, count);
         }
     }
 
@@ -36,33 +36,8 @@ internal sealed class DrawingGeometry
         long count = 0;
         lock (_bodies)
             foreach (var input in inputs)
-                if (Identify(input, tolerance, mesh) is { } key) count += _minimum.GetValueOrDefault(key).Value;
+                if (Identify(input, tolerance, mesh) is { } key) count += _minimum.GetValueOrDefault(key);
         return Core.Experimental.RasterVisibility.RasterPolicy.MeshBytes(count) > budget;
-    }
-
-    // An edit can remove the last count that proved a fine mesh too large. Probe
-    // only missing bodies, one at a time, before sacrificing the coarse cache.
-    internal bool CanProveRefusal(IReadOnlyList<VisibilityInput> inputs, double tolerance, double mesh,
-        long budget, Func<VisibilityInput, long> census)
-    {
-        long total = 0;
-        var missing = new List<VisibilityInput>();
-        lock (_bodies)
-        {
-            if (!_bodies.Keys.Any(k => k.Mesh > mesh)) return false;
-            foreach (var input in inputs)
-            {
-                if (Identify(input, tolerance, mesh) is not { } key) continue;
-                if (_minimum.TryGetValue(key, out var count) && count.Complete) total += count.Value;
-                else missing.Add(input);
-            }
-        }
-        foreach (var input in missing)
-        {
-            total += census(input);
-            if (Core.Experimental.RasterVisibility.RasterPolicy.MeshBytes(total) > budget) return true;
-        }
-        return Exceeds(inputs, tolerance, mesh, budget);
     }
 
     private long _bytes;

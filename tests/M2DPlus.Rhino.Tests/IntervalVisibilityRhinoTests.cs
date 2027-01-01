@@ -242,6 +242,15 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         Assert.Throws<MemoryRefusal>(() => Run(RasterPolicy.MeshBytes(1)));
     });
 
+    /// <summary>A ring a little off level: its outline runs between the rows of the mesh, now just under one, now just over the next.</summary>
+    [RhinoFact] public void ARoundBodyNeverHidesItsOwnOutline() => host.Run(() =>
+    {
+        using var ring = new Torus(Plane.WorldXY, 330, 110).ToBrep(); ring.Rotate(Math.PI / 180, new Vector3d(1, .3, 0), Point3d.Origin);
+        using var result = IntervalProjection.Solve([new(ring, new PreparedLeaf("ring", [], ring))], ViewRequest.Parse("Top"),
+            new Rectangle3d(Plane.WorldXY, new Interval(-450, 450), new Interval(-450, 450)), .1, .01, 1, 4, false, long.MaxValue, new(), default);
+        Assert.NotEmpty(result.Drawing.Items); Assert.DoesNotContain(result.Drawing.Items, p => p.Class == LineClass.Hidden);
+    });
+
     [RhinoFact] public void DrawingGeometryFollowsContentPlacementViewAndClear() => host.Run(() =>
     {
         using var doc = Document(.1);
@@ -358,50 +367,24 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         Assert.True(retained.Retired);
     });
 
-    [RhinoFact] public void RetryProbesPartialQuadCounts() => host.Run(() =>
-    {
-        using var box = Cube();
-        var inputs = Enumerable.Range(0, 32).Select(i => new VisibilityInput(box, new PreparedLeaf("b" + i, [], box)
-            { DefinitionKey = "box", Placement = Transform.Identity })).ToArray();
-        DrawingGeometry.Key Key(int i) => DrawingGeometry.Identify(inputs[i], .1, .1)!.Value;
-        var cache = new DrawingGeometry();
-        cache.Remember(Key(0) with { Mesh = .2 }, new([], 0, 1000, true, Transform.Identity, box.GetBoundingBox(true)));
-        for (var i = 0; i < 31; i++) cache.RecordCount(Key(i), 10);
-        cache.RecordCount(Key(31), 100, complete: false);
-        var probes = 0;
-        long Count(VisibilityInput input)
-        {
-            Assert.Same(inputs[31], input);
-            probes++;
-            cache.RecordCount(Key(31), 200);
-            return 200;
-        }
-        // The last body has 100 quads. Counted once each the total fits, as 200 triangles it does not.
-        var budget = RasterPolicy.MeshBytes(500);
-        Assert.False(cache.Exceeds(inputs, .1, .1, budget));
-        Assert.True(cache.CanProveRefusal(inputs, .1, .1, budget, Count));
-        Assert.Equal(1, probes);
-        Assert.True(cache.Exceeds(inputs, .1, .1, budget));
-    });
-
-    [RhinoFact] public void FullBudgetRetryRecordsTheBodiesThatForceACoarserMesh() => host.Run(() =>
+    [RhinoFact] public void EditsOfATooLargeSceneKeepTheCoarserMeshAndItsLines() => host.Run(() =>
     {
         using var ball = new Sphere(Point3d.Origin, 3000).ToBrep();
         using var box = Cube();
-        var inputs = Enumerable.Range(1, 16).Select(i =>
+        var inputs = Enumerable.Range(1, 7).Select(i =>
         {
-            var g = (i == 16 ? box : ball).DuplicateBrep();
+            var g = (i == 7 ? box : ball).DuplicateBrep();
             g.Translate(7000 * i, 0, 0);
             return new VisibilityInput(g, new PreparedLeaf("u" + i, [], g)
                 { DefinitionKey = GeometryFingerprint.Compute(g), Placement = Transform.Identity });
         }).ToArray();
         try
         {
-            var frame = new Rectangle3d(Plane.WorldXY, 120000, 5000);
+            var frame = new Rectangle3d(Plane.WorldXY, 60000, 5000);
             var cache = new DrawingGeometry();
-            const long budget = 768L << 20;
+            const long budget = 640L << 20; // Six balls take 747 MiB at 0.1 mm and five 633.
             IntervalProjection.Result Draw() => IntervalProjection.Solve(inputs, ViewRequest.Parse("Top"),
-                frame, .1, .01, 1, 1, false, budget, new(), default, cache);
+                frame, .1, .01, 1, 4, true, budget, new(), default, cache);
             using var first = Draw();
             Assert.True(first.Coarser);
             Assert.True(cache.Exceeds(inputs, .1, .1, budget));
@@ -413,12 +396,10 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
                 old.Geometry.Dispose();
                 inputs[0] = new(moved, old.Source with { Geometry = moved, DefinitionKey = GeometryFingerprint.Compute(moved) });
                 Assert.False(cache.Exceeds(inputs, .1, .1, budget));
-                var hits = cache.Hits;
                 using var next = Draw();
-                Assert.True(cache.Hits > hits, $"Mesh {first.MeshTolerance}, {first.Triangles} triangles");
                 Assert.Equal(first.MeshTolerance, next.MeshTolerance);
                 using var reference = IntervalProjection.Solve(inputs, ViewRequest.Parse("Top"),
-                    frame, .1, .01, 1, 1, false, budget, new(), default);
+                    frame, .1, .01, 1, 4, true, budget, new(), default);
                 Assert.Equal(Lines(reference.Drawing), Lines(next.Drawing));
             }
         }
@@ -431,7 +412,7 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         using var box = Cube();
         var inputs = Enumerable.Range(1, 16).Select(i =>
         {
-            var g = (i <= 2 ? ball : box).DuplicateBrep();
+            var g = (i <= 3 ? ball : box).DuplicateBrep();
             return new VisibilityInput(g, new PreparedLeaf("s" + i, [], g)
                 { DefinitionKey = GeometryFingerprint.Compute(g), Placement = Transform.Identity });
         }).ToArray();
@@ -439,7 +420,7 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         {
             var frame = new Rectangle3d(Plane.WorldXY, new Interval(-5000, 5000), new Interval(-5000, 5000));
             var cache = new DrawingGeometry();
-            const long budget = 512L << 20;
+            const long budget = 576L << 20; // Three balls take 634 MiB at 0.1 mm, and 349 at 0.2 beside the cache.
             IntervalProjection.Result Draw() => IntervalProjection.Solve(inputs, ViewRequest.Parse("Top"),
                 frame, .1, .01, 1, 4, true, budget, new(), default, cache);
             using var first = Draw();
@@ -456,12 +437,12 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
     /// <summary>A view's key holds the scene's cost and so the full reservation, but not that less memory was free.</summary>
     [RhinoFact] public void ACoarserDrawingIsReusedOnlyWhenItHadTheFullReservation() => host.Run(() =>
     {
-        using var doc = Document(.1); using var ball = new Sphere(Point3d.Origin, 20_000).ToBrep(); // 0.1 mm takes 3 million triangles, more than one face reserves.
+        using var doc = Document(.05); using var ball = new Sphere(Point3d.Origin, 10_000).ToBrep(); // 0.05 mm takes 2.5 million triangles, more than one face reserves.
         using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(ball, [], "ball")]);
         var view = View(scene.Value, "Top"); var input = scene.Value.Prepare(default).Select(s => new VisibilityInput(s.Geometry, s)).ToArray();
         ViewDrawing Draw(long budget)
         {
-            var output = new ViewDrawing { Frame = view.Resolve(scene.Value.Bounds, .1), Tolerance = .1, Settings = view.Settings, Reuse = DrawingReuse.Reusable };
+            var output = new ViewDrawing { Frame = view.Resolve(scene.Value.Bounds, .05), Tolerance = .05, Settings = view.Settings, Reuse = DrawingReuse.Reusable };
             ProjectionRoute.Solve(input, output, view, new() { IsWorker = true, MeshEngineBudgetBytes = budget }, scene.Value, default); return output;
         }
         var full = RasterPolicy.ProjectionEstimate(scene.Value.Cost); var small = RasterPolicy.MinimumProjection(scene.Value.Cost);

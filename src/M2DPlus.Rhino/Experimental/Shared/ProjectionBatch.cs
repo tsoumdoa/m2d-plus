@@ -106,7 +106,7 @@ internal sealed class ProjectionBatch
     { p.Transform(WorldToLocal); return new(p.X, p.Y, p.Z); }
 
     /// <summary>Meshes every input and fills <see cref="Triangles"/>. May be repeated with another tolerance.</summary>
-    internal long Tessellate(double meshTolerance, DrawingGeometry? store = null, bool censusOnly = false)
+    internal long Tessellate(double meshTolerance, DrawingGeometry? store = null)
     {
         DisposeMeshes(); _invalidInputs = 0;
         var meshFaces = new int[_inputs.Count][][];
@@ -227,7 +227,7 @@ internal sealed class ProjectionBatch
             // These retained indices are covered by the per-triangle mesh envelope.
             var minimumCount = batch.Sum(p => (long)p.Mesh.Faces.Count);
             var identity = store is null ? null : DrawingGeometry.Identify(_inputs[i], _tolerance, meshTolerance);
-            if (identity is { } partialKey) store!.RecordCount(partialKey, minimumCount, complete: false);
+            if (identity is { } partialKey) store!.RecordCount(partialKey, minimumCount);
             Charge(minimumCount);
             var faces = meshFaces[i] = new int[batch.Count][];
             long count = 0;
@@ -244,7 +244,6 @@ internal sealed class ProjectionBatch
             if (identity is { } fullKey) store!.RecordCount(fullKey, count);
             Charge(count - minimumCount);
         }
-        if (censusOnly) return meshTriangles;
         var triangles = new RasterBuffer.Triangle[checked((int)meshTriangles)];
         var triangleOffsets = new int[_inputs.Count + 1];
         for (var i = 0; i < _inputs.Count; i++) triangleOffsets[i + 1] = checked(triangleOffsets[i] + triangleCounts[i]);
