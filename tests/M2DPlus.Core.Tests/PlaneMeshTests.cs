@@ -138,7 +138,6 @@ public sealed class PlaneMeshTests
                 if (random.Next(3) == 0) { mesh.Add(random.NextDouble() * 12 - 6, random.NextDouble() * 12 - 6); continue; }
                 if (!mesh.TryTake(out var a, out var b, out var c)) continue;
                 Assert.Contains(Turned(a, b, c), Corners(mesh));
-                // A triangle can come back after others took its place, so only a second time in a row would be wrong.
                 taken.Add(Turned(a, b, c));
             }
             while (mesh.TryTake(out var a, out var b, out var c))
@@ -320,21 +319,26 @@ public sealed class PlaneMeshTests
             for (var i = 1; i < chain.Length; i++)
             {
                 Spot a = points[chain[i - 1]], b = points[chain[i]], middle = ((a.X + b.X) / 2, (a.Y + b.Y) / 2);
-                if (directed.Contains((chain[i - 1], chain[i])) || directed.Contains((chain[i], chain[i - 1]))) continue;
+                // Where more than two sides cross in one place, or a point was added on a crossed side, rounding can leave a few points
+                // a step or two apart. They count as one.
+                if (Near(a, b) || chain.Any(k => Near(points[k], a) && chain.Any(m => Near(points[m], b) && (directed.Contains((k, m)) || directed.Contains((m, k)))))) continue;
                 double offX = -dy / length * 1e-5, offY = dx / length * 1e-5;
                 Assert.False(IsInside(sides, (middle.X + offX, middle.Y + offY)) || IsInside(sides, (middle.X - offX, middle.Y - offY)), what + ": lost side");
             }
         }
+        static bool Near(Spot a, Spot b) => Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y) < near;
         if (!circles) return [.. triangles.Select(i => points[i])];
 
         // No point inside the circle of a triangle can be seen from the middle of that triangle. A crossing is rounded, so a point on
-        // such a side may leave a triangle as flat as the rounding, whose circle means nothing.
+        // such a side may leave a triangle as flat as the rounding, whose circle means nothing,
+        // and a point added there may be on either side of it.
+        var given = loops.Sum(l => l.Length);
         foreach (var t in triangles.Chunk(3))
         {
             Spot a = points[t[0]], b = points[t[1]], c = points[t[2]], middle = ((a.X + b.X + c.X) / 3, (a.Y + b.Y + c.Y) / 3);
             if (Cross(a, b, c) < near) continue;
             for (var i = 0; i < points.Length; i++)
-                if (InCircle(a, b, c, points[i]) > near)
+                if (InCircle(a, b, c, points[i]) > near && !(i >= given && sides.Any(s => Distance(s, points[i]) < near)))
                     Assert.True(sides.Any(s => Blocks(s, middle, points[i])), what + ": a point in a circle");
         }
         return [.. triangles.Select(i => points[i])];
