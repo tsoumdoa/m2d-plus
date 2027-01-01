@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Parameters;
@@ -71,17 +72,22 @@ internal static class ComponentBench
     /// <summary>Lets HLD run on one thread in the run that has just been requested: on several it does not repeat.</summary>
     internal static void SingleThreadedHld(GH_Component component) => Member(component, "_settings").SetValue(component, new NativeSettings { MultipleThreads = false });
 
+    [StructLayout(LayoutKind.Sequential)] private struct Message { internal nint Window; internal uint Kind; internal nint W, L; internal uint Time; internal int X, Y; }
+    [DllImport("user32.dll", EntryPoint = "PeekMessageW")] private static extern bool PeekMessage(out Message message, nint window, uint first, uint last, uint remove);
+    [DllImport("user32.dll")] private static extern bool TranslateMessage(ref Message message);
+    [DllImport("user32.dll", EntryPoint = "DispatchMessageW")] private static extern nint DispatchMessage(ref Message message);
+
     /// <summary>Makes a change and handles messages until the component has published. Returns the longest time it did not respond.</summary>
     internal static double Publish(GH_Document gh, GH_Component component, Action change)
     {
         var solves = (int)Field(component, "_solveCount")!; var clock = Stopwatch.StartNew(); double longest = 0;
+        void Hold(Action work) { var since = Stopwatch.GetTimestamp(); work(); longest = Math.Max(longest, Stopwatch.GetElapsedTime(since).TotalSeconds); }
         change();
         while ((int)Field(component, "_solveCount")! < solves + 2 || Drawing(component) is null && Field(component, "_error") is null)
         {
-            var since = Stopwatch.GetTimestamp();
-            RhinoApp.Wait(); System.Windows.Forms.Application.DoEvents();
-            if (gh.ScheduleDelay >= 0) gh.NewSolution(false, GH_SolutionMode.Silent);
-            longest = Math.Max(longest, Stopwatch.GetElapsedTime(since).TotalSeconds);
+            // One message at a time, as Rhino handles them. DoEvents goes on while a timer is due again, and would count all the short steps of loading as one.
+            while (PeekMessage(out var message, 0, 0, 0, 1)) Hold(() => { TranslateMessage(ref message); DispatchMessage(ref message); });
+            if (gh.ScheduleDelay >= 0) Hold(() => gh.NewSolution(false, GH_SolutionMode.Silent));
             if (clock.Elapsed.TotalMinutes > 10) throw new TimeoutException(component.Message);
             Thread.Sleep(1);
         }
