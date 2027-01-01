@@ -1,20 +1,20 @@
 # Incremental M2D+ projection over real models
 
-1 January 2027, Windows, Rhino 8, .NET 10 host, Release. These are local timings on a workstation also running development tools. Use the ratios as indicative measurements.
+2 January 2027, Windows, Rhino 8, .NET 10 host, Release. These are local timings on a workstation also running development tools. Use the ratios as indicative measurements.
 
 ## One object changed
 
 On a prepared uncut scene the harness translates the middle Brep in input order along frame X by 1%, 2% and 3% of the original scene diagonal. Each edit starts with the original geometry and receives its own fingerprint. Each position is projected both from scratch and with the same in-memory store, alternating order. All nine pairs agreed on ordered source, line class and geometric keys. Every edit changed the output. These checks measure agreement with the existing experimental engine, not accuracy against native HLD.
 
-| Model and view | Cold ms | Full median ms | Edited median ms | Speedup | Mesh hits per edit | Reused cells |
-|---|---:|---:|---:|---:|---:|---:|
-| Japanese house, isometric | 3661 | 3382 | 1366 | 2.48× | 2360/2361 | 474–476 |
-| Japanese house, Top | 5933 | 5201 | 3203 | 1.62× | 2360/2361 | 3630–3635 |
-| owner-1 pipe junction, Top | 11125 | 9938 | 117 | 84.8× | 4/5 | 43–99 |
+| Model and view | Cold ms | Full median ms | Edited median ms | Speedup | Mesh hits per edit |
+|---|---:|---:|---:|---:|---:|
+| Japanese house, isometric | 2143 | 1671 | 1029 | 1.62× | 2360/2361 |
+| Japanese house, Top | 5244 | 3885 | 3224 | 1.21× | 2360/2361 |
+| owner-1 pipe junction, Top | 244 | 72 | 55 | 1.31× | 4/5 |
 
-Projection includes tessellation, edge and silhouette generation, classification and new drawing pieces. It excludes document capture, preparing the scene, edit fingerprinting, final crop and presentation, Grasshopper and worker startup. Native calls are serial with up to 16 managed threads. The pipe case is exceptional because previously counted unchanged bodies already exceed the fine-mesh budget. Skipping that failed attempt dominates its gain. The house benefits mostly from mesh reuse. The adaptive grid changes more in isometric projection. Hashing, rebuilding the grid and extracting silhouettes remain costs even with a warm cache.
+Projection includes tessellation, edge and silhouette generation, classification and new drawing pieces. It excludes document capture, preparing the scene, edit fingerprinting, final crop and presentation, Grasshopper and worker startup. Native calls are serial with up to 16 managed threads. Only meshes are kept, so only meshing gets shorter: from 0.66 to 0.01 s for the house from Top. Most of what is left there are silhouettes, 2.6 of 3.2 s, which Rhino computes one body after another.
 
-A separate complete drawing run on the unchanged isometric house took 1.733 s cold and 0.945 and 1.000 s warm with worker settings. The same process then took 1.378, 1.450 and 1.370 s with in-process settings and an already warm cache. These times exclude capture and worker launch.
+A separate complete drawing run on the unchanged isometric house took 1.81 s cold and 1.09 and 0.98 s warm with worker settings. The same process then took 1.46, 1.47 and 1.72 s with in-process settings and an already warm cache. These times exclude capture and worker launch.
 
 ## Reproduction
 
