@@ -92,6 +92,7 @@ public sealed partial class IntervalEngine
         Charge(count, Unsafe.SizeOf<IntervalPiece>());
         var pieces = new IntervalPiece[count]; var at = 0;
         foreach (var some in found) { some.CopyTo(pieces, at); at += some.Length; }
+        _token.ThrowIfCancellationRequested();
         return new(pieces, tree + count * Unsafe.SizeOf<IntervalPiece>(), visits);
     }
 
@@ -313,24 +314,25 @@ public sealed partial class IntervalEngine
                     continue;
                 }
                 ref var group = ref groups[at];
-                if (zone.Touches(group) == Lanes.Zero) continue;
+                var near = zone.Touches(group);
+                if (near == Lanes.Zero) continue;
                 for (var some = left; some != 0; some &= some - 1)
                 {
-                    var i = BitOperations.TrailingZeroCount(some); Hide(group, i);
+                    var i = BitOperations.TrailingZeroCount(some); Hide(group, near, i);
                     if (_run[i].Lo >= _run[i].Hi && (left &= ~(1u << i)) == 0) return;
                 }
             }
         }
 
-        /// <summary>Takes away what the triangles of a group hide of a segment.</summary>
+        /// <summary>Takes away what the triangles of a group hide of a segment. Only the near ones count, or a triangle's place in the tree would matter.</summary>
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private void Hide(in Group f, int i)
+        private void Hide(in Group f, Lanes near, int i)
         {
             ref var g = ref _run[i]; V d = f.A * g.Dx + f.B * g.Dy - new V(g.Dz), tolerance = new(e._tolerance);
             // The angle of a facet is not the angle of the curved face it stands for, so an own face keeps the whole tolerance.
             var own = !(_error > 0) ? Lanes.Zero : _faceA < 0 ? Lanes.AllBitsSet : Vector.Equals(f.Face, new V(_faceA)) | Vector.Equals(f.Face, new V(_faceB));
             var least = Larger(f.Least, ConditionalSelect(own, tolerance, tolerance - Abs(d) * g.Reach));
-            var over = Over(f, g, 0, d, least, out var a, out var b); var mine = Bits(own);
+            var over = Over(f, g, 0, d, least, out var a, out var b) & Bits(near); var mine = Bits(own & near);
             if (mine != 0 && g.Aside > 0)
             {
                 Note(i, 0, over & mine, a, b);
