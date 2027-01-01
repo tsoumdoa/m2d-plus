@@ -873,8 +873,9 @@ share the Z = 0 line" working.
 
 - `SolveInstance` never blocks. It snapshots the request (scene references, views, effective settings), compares it
   with the cached result, and either publishes the cached result or starts or restarts a job.
-- **Changing an input, a menu setting, or a view object in Rhino cancels a stale job at once.** The new job starts after 250 ms
-  without further changes, so slider drags don't queue work.
+- **Changing an input, a menu setting, or a view object in Rhino cancels a stale job at once.** The new job starts at once
+  when the last drawing took up to half a second. After a slower one it waits until nothing has changed for a tenth of the time beyond
+  that, at most 250 ms, so slider drags don't queue work (`StageTimes.Debounce`).
 - **The captured scene is kept (beta.1 feedback: "changing settings should not reload objects").** The component keeps
   the scene it read, keyed by what it read: the document, its tolerance, every Geometry item (an id, a layer name, or the
   content fingerprint of Grasshopper geometry) and the view objects. A Settings, Depth, Target, Source or menu change, or a view
@@ -985,7 +986,8 @@ While a job runs the footer (§1) shows two rows saying **what is being processe
   status, the fraction, the time so far and when each stage started; Info's timing line has the finished job. Renders:
   `artifacts/ui/after/footer-*-200.png` and `component-{done,running}-{100,200}.png` (`ComponentLookTests`).
 - **Never blocks, never storms.** Reports from the job are only stored; a 100 ms timer folds the latest into the model
-  and the canvas repaints the footer at most 10 times a second (for the shimmer). Nothing during a job redraws Rhino's
+  and the canvas repaints the footer at most 10 times a second (for the shimmer). Only the end of the job wakes the UI thread, so a
+  finished drawing shows at once. Nothing during a job redraws Rhino's
   viewports. Object loading runs in 16 ms slices on the UI thread; fingerprinting, normalisation and the scene build run
   on background threads (§5.4 timing).
 

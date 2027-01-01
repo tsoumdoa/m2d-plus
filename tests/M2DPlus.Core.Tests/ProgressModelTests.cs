@@ -44,6 +44,15 @@ public sealed class ProgressModelTests
         Assert.Equal(last, model.Update(new(JobPhase.Drawing, 1, 8), time).Fraction);
     }
 
+    [Theory]
+    [InlineData(.2, 0)]
+    [InlineData(.5, 0)]
+    [InlineData(1.5, 100)]
+    [InlineData(3, 250)]
+    [InlineData(40, 250)]
+    public void AChangeWaitsForTheNextOneOnlyAfterASlowDrawing(double seconds, int milliseconds) =>
+        Assert.Equal(milliseconds, new StageTimes(seconds / 4, seconds / 4, seconds / 4, seconds / 4).Debounce);
+
     [Fact]
     public void DefaultWeightsGiveEachStageItsShare()
     {

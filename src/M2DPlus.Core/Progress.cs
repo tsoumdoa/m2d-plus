@@ -6,6 +6,12 @@ namespace M2DPlus.Core;
 public sealed record StageTimes(double Loading, double Preparing, double Drawing, double Output)
 {
     public double Total => Loading + Preparing + Drawing + Output;
+    /// <summary>How long (ms) the next job waits for a further change before it starts, so that dragging a slider does not start slow
+    /// drawings over and over: not at all after a job of up to half a second, then a tenth of the time beyond that, at most
+    /// <see cref="LongestDebounce"/>.</summary>
+    public int Debounce => (int)Math.Clamp((Total - .5) * 100, 0, LongestDebounce);
+    /// <summary>Also the wait before a first drawing, when nobody knows yet how long it takes.</summary>
+    public const int LongestDebounce = 250;
     /// <summary>Shares used without history: loading and preparing are quick next to drawing.</summary>
     public static StageTimes Default { get; } = new(.15, .10, .70, .05);
 }
