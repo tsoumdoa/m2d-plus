@@ -19,7 +19,7 @@ public static class InProcessPolicy
 {
     /// <summary>The Windows in-process budget (<see cref="NativeScheduler.Global"/>); also the macOS ceiling floor.</summary>
     public const long WindowsBudgetBytes = 512L * 1024 * 1024;
-    /// <summary>Below this, a drawing is small enough to always try, however little memory macOS reports free.</summary>
+    /// <summary>Below this, a drawing is small enough to always try, however little memory is reported free.</summary>
     public const long MinimumBytes = 256L * 1024 * 1024;
     /// <summary>No hard cap exists in-process: stay well below physical RAM, leaving Rhino, other apps and the
     /// returned drawing room, and below most of what is available now.</summary>

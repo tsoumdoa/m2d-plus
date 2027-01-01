@@ -189,7 +189,8 @@ The name shown to users is defined once, in `IntervalPolicy`.
 ## Native calls
 
 Reading Breps, Rhino's mesher, topology and silhouettes run one after another in Rhino's process and in parallel only in
-our own workers. All components share one native slot, so only one drawing at a time calls Rhino there. Sampling and cutting lines runs in parallel everywhere, on owned curve copies. This
+our own workers. All components share one native slot, so only one drawing at a time calls Rhino there. Cancel waits for the call that is running,
+at most 0.1 s in owner-2. Sampling and cutting lines runs in parallel everywhere, on owned curve copies. This
 is Raster's documented exception (owner, 2026-11-30), used here in the same way.
 
 ## Tests and bench
@@ -230,16 +231,32 @@ In Rhino's process the largest part is now Rhino's silhouettes, one body after a
 In a section it is the cutting, which all engines share.
 
 **What a user waits for** is longer than the drawing. In a worker, starting it, sending the scene and taking the drawing back weigh more than
-the engine, which is why M2D+ [draws in Rhino's process](#where-it-draws) when it can. From reading the document to the finished drawing, in
-seconds, in brackets before:
+the engine, which is why M2D+ [draws in Rhino's process](#where-it-draws) when it can. From a change in the document to the component's new
+output, in Rhino's process and in brackets through a worker:
 
-| View | First, worker | First, Rhino | One object moved, worker | One object moved, Rhino |
+| View | First drawing, s | One object moved, s | Longest hold of the UI, s | Rhino's peak memory, GiB |
 | --- | --- | --- | --- | --- |
-| jh-iso | 7.5 (10.6) | 2.4 (3.5) | 3.5 (3.5) | 1.1 (1.1) |
-| owner-2 Top | 16.9 (19.4) | 10.3 (29.8) | 8.9 (11.4) | 7.1 (16.4) |
+| jh-iso | 4.8 (10.7) | 2.5 (5.1) | 0.16 (0.20) | 0.8 (1.6) |
+| jh-plan (section) | 4.6 (8.5) | 4.5 (5.1) | 0.13 (0.14) | 0.4 (0.6) |
+| owner-2 Plan A (section) | 25.2 (28.3) | 17.2 (18.5) | 0.12 (0.14) | 1.6 (1.8) |
+| owner-2 Top | 11.6 (19.0) | 10.2 (11.7) | 0.22 (0.22) | 2.9 (3.5) |
 
-One round on a quiet PC. Two more through the worker, on a busy one, gave the same order. Drawing in Rhino's process was forced here. Through the worker, long facets
-with Rhino's mesher are as good as our mesher. Before, owner-2 Top came close to the worker's memory limit and sometimes had to start over in a larger one.
+Medians of three rounds on a busy PC with 32 threads, two for Plan A, one route right after the other. With only 8 threads the UI was not held
+longer either. After an edit the worker is already running, so less is won, and Rhino's silhouettes take some of it back: they run on one thread
+here and on all of them in a worker, 4.1 against 0.5 s for owner-2 Top.
+
+Sets of views in seconds, one after another in Rhino's process and in brackets side by side in workers, one run each:
+
+| Set | First drawing | One object moved |
+| --- | --- | --- |
+| jh, four uncut views | 9.0 (12.2) | 7.8 (10.3) |
+| jh, eight uncut views | 15.1 (21.3) | 13.9 (21.5) |
+| owner-2, four uncut views | 25.2 (27.9) | 24.5 (21.2) |
+| jh, two sections | 7.4 (8.2) | 6.2 (6.1) |
+| owner-2, two sections | 40.1 (29.5) | 32.7 (21.5) |
+
+That was with up to four workers at once, each with 2.5 GB for owner-2. With fewer than 32 threads there are
+[one or two](../../../../docs/design/drawing-workers.md#pool-and-admission).
 
 The drawings of 2027-01-01 against HLD, in metres of line, in brackets before long facets, the rule for free curves and our own
 mesher. HLD makes mistakes too, and its own result moves by a metre or two from run to run, so this is a difference and not an error:
