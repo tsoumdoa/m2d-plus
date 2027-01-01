@@ -49,7 +49,8 @@ house, 848 mm were the rims and outlines of round parts, hidden by their own fac
   for that gets a coarser mesh, see [Memory](#memory).
 - **Long facets:** a facet may be as long and thin as its face (`GridAspectRatio = 0`). Rhino's default of 6 slices a pipe into
   rings, which took 17 times the triangles on the public house and 14 times on owner-2. Use no large number instead of 0: with
-  1000 one facet came out 204 mm off its face. The worst on owner-2 was 42 mm with the default and is 0.9 mm with 0.
+  1000 one facet came out 204 mm off its face. A strip with a tight bend in owner-2 was 152 mm off with the default and is
+  0.15 mm off with 0.
 - **Lines:** within a tenth of the mesh tolerance. The two errors add up, so the lines must be much finer.
 - **Own faces:** a line's own faces hide it only when they are further in front than mesh error,
   line error and the edge's own tolerance together, measured square to the facet. A silhouette
