@@ -1,16 +1,17 @@
 namespace M2DPlus.Core.Experimental.SurfaceMeshing;
 
 /// <summary>Chooses the points along one edge after another, fine enough for the edge and the faces on both sides. For one thread.</summary>
-internal sealed class EdgeSampler(double tolerance)
+internal sealed class EdgeSampler(double tolerance, Effort effort)
 {
     /// <summary>How many steps of a face one side may be long.</summary>
     private const double Longest = 1.2;
 
-    private readonly CurveEvaluator _curve = new();
-    private readonly TrimFollower _follower = new(tolerance);
-    private readonly Steps _steps = new();
+    private readonly CurveEvaluator _curve = new(effort);
+    private readonly TrimFollower _follower = new(tolerance, effort);
+    private readonly Steps _steps = new(effort);
     private readonly List<double> _at = [], _breaks = [], _cuts = [], _halves = [];
     private readonly List<int> _span = [];
+    private readonly (Vec Surface, Vec Normal)[] _beside = new (Vec, Vec)[3];
     private double[] _bend = [], _need = [];
     private double _off; // how far the edge is from its faces
     private Vec[] _points = [];
@@ -25,49 +26,82 @@ internal sealed class EdgeSampler(double tolerance)
 
         Measure(c, curved); _off = 0;
         for (var i = work.FirstUse[e]; i < work.FirstUse[e + 1]; i++)
-            if (work.Grids[work.Uses[i].Face] is { U.Length: > 0 } grid) Follow(work.Body.Faces[work.Uses[i].Face].Surface, work.Uses[i].Trim, grid);
+            if (work.Grids[work.Uses[i].Face] is { U.Length: > 0 } grid) Follow(work.Body.Faces[work.Uses[i].Face].Surface, work.Uses[i].Trim, work.Body.Edges[e], grid);
 
         _steps.Begin(_at[0]);
         for (var i = 1; i < _at.Count; i++) if (_span[i] == _span[i - 1]) _steps.Cell(_at[i], _bend[i], _need[i]);
         _breaks.Sort();
         foreach (var at in _breaks) _steps.Break(at);
-        _steps.Place(curved ? .9 * tolerance - _off : .99 * tolerance, _cuts);
+        _steps.Place(curved ? .9 * tolerance - _off : .96 * tolerance, _cuts);
 
-        // An edge that is not exactly on its faces may leave them between two cuts.
+        // The steps are a good guess. An edge may run unevenly, or leave its faces between two cuts when it is not exactly on them.
         var exact = Math.Max(_off, work.Body.Edges[e].Tolerance) < .05 * tolerance;
-        for (var round = 0; round < 4 && !exact && Split(work, e); round++) { }
+        for (var round = 0; Split(work, e, (curved ? FaceMesher.Allowed : .97) * tolerance, exact); round++)
+            if (round == 12) throw new BadGeometry("an edge cannot be followed");
 
         var points = new Vec[_cuts.Count];
-        points[0] = work.Ends[2 * e]; points[^1] = work.Ends[2 * e + 1];
-        for (var i = 1; i < points.Length - 1; i++) { _curve.At(_cuts[i], 0); points[i] = _curve.P; }
+        for (var i = 0; i < points.Length; i++) points[i] = Cut(work, e, i);
         work.Cuts[e] = [.. _cuts]; work.Points[e] = points;
     }
 
-    /// <summary>Halves every side whose middle is too far from a face. False when there was none.</summary>
-    private bool Split(BodyWork work, int e)
+    /// <summary>Halves every side that is too far from the edge, or from a face that the edge itself may be off. False when there was none.</summary>
+    private bool Split(BodyWork work, int e, double allowed, bool exact)
     {
         _halves.Clear();
-        for (var u = work.FirstUse[e]; u < work.FirstUse[e + 1]; u++)
+        var a = work.Ends[2 * e];
+        for (var i = 1; i < _cuts.Count; i++)
+        {
+            var b = Cut(work, e, i);
+            for (var k = 1; k <= 3; k++)
+            {
+                _curve.At(Part(i, k), 0);
+                if ((_curve.P - OnSide(_curve.P, a, b)).Length > allowed) { _halves.Add(Part(i, 2)); break; }
+            }
+            a = b;
+        }
+        for (var u = work.FirstUse[e]; u < work.FirstUse[e + 1] && !exact; u++)
         {
             var (face, trim) = work.Uses[u];
             if (work.Grids[face].U.Length == 0) continue;
-            _follower.Begin(work.Body.Faces[face].Surface, trim, _curve.Start, _curve.End);
-            Vec from = default;
+            _follower.Begin(work.Body.Faces[face].Surface, trim, work.Body.Edges[e]);
             for (var i = 0; i < _cuts.Count; i++)
             {
-                var half = i > 0 ? (_cuts[i - 1] + _cuts[i]) / 2 : 0;
-                if (i > 0) { _curve.At(half, 0); _follower.Find(half, _curve.P); }
-                Vec surface = _follower.Surface, normal = _follower.Normal;
-                _curve.At(_cuts[i], 0); _follower.Find(_cuts[i], _curve.P);
-                var to = FaceMesher.IsLoose(_follower.Off, tolerance) ? _follower.Surface : _curve.P; // as the face will have it
-                if (i > 0 && Math.Abs(Vec.Dot((from + to) * .5 - surface, normal)) > FaceMesher.Allowed * tolerance) _halves.Add(half);
-                from = to;
+                for (var k = 1; k <= 3 && i > 0; k++)
+                {
+                    var at = Part(i, k); _curve.At(at, 0); _follower.Find(at, _curve.P);
+                    _beside[k - 1] = (_follower.Surface, _follower.Normal);
+                }
+                var b = Cut(work, e, i); _follower.Find(_cuts[i], b);
+                if (_follower.Loose) b = _follower.Surface; // as the face will have it
+                foreach (var (surface, normal) in _beside)
+                    if (i > 0 && Math.Abs(Vec.Dot(OnSide(surface, a, b) - surface, normal)) > allowed) { _halves.Add(Part(i, 2)); break; }
+                a = b;
             }
         }
         if (_halves.Count == 0) return false;
         _cuts.AddRange(_halves); _cuts.Sort();
-        for (var i = _cuts.Count - 1; i > 0; i--) if (_cuts[i] == _cuts[i - 1]) _cuts.RemoveAt(i); // both faces asked for it
+        var kept = 1; // more than one may have asked for the same
+        for (var i = 1; i < _cuts.Count; i++) if (_cuts[i] > _cuts[kept - 1]) _cuts[kept++] = _cuts[i];
+        _cuts.RemoveRange(kept, _cuts.Count - kept);
         return true;
+
+        double Part(int i, int quarter) => _cuts[i - 1] + (_cuts[i] - _cuts[i - 1]) * quarter / 4;
+    }
+
+    /// <summary>The point at a cut. Ends are where the other edges have them.</summary>
+    private Vec Cut(BodyWork work, int e, int i)
+    {
+        if (i == 0) return work.Ends[2 * e];
+        if (i == _cuts.Count - 1) return work.Ends[2 * e + 1];
+        _curve.At(_cuts[i], 0);
+        return _curve.P;
+    }
+
+    /// <summary>The closest place on a straight side.</summary>
+    private static Vec OnSide(Vec p, Vec a, Vec b)
+    {
+        var d = b - a; var square = Vec.Dot(d, d);
+        return square > 0 ? a + d * Math.Clamp(Vec.Dot(p - a, d) / square, 0, 1) : a;
     }
 
     /// <summary>Nothing along this edge could be seen.</summary>
@@ -83,13 +117,25 @@ internal sealed class EdgeSampler(double tolerance)
     private void Measure(CurveData c, bool curved)
     {
         _at.Clear(); _span.Clear(); _breaks.Clear();
-        int spans = c.Count - c.Degree, parts = c.Degree == 1 ? 1 : spans > 12 ? 2 : Math.Min(c.Degree, 4);
+        int spans = c.Count - c.Degree, parts = c.Degree;
         if (curved) parts = Math.Max(parts, (3 + spans) / spans);
+        double last = _curve.Start; var lastSpan = -1;
         for (var s = c.Degree - 1; s < c.Count - 1; s++)
         {
             double a = c.Knots[s], b = c.Knots[s + 1];
-            if (!(b - a > Spline.Least * (_curve.End - _curve.Start))) continue;
+            if (!(b > a)) continue;
+            var isShort = b - a <= Spline.Least * (_curve.End - _curve.Start);
+            // Within a knot nothing is looked at, so nothing may happen there.
+            if (lastSpan < 0) lastSpan = s;
+            for (var k = 0; k <= (isShort ? c.Degree : 0); k++)
+            {
+                _curve.At(a + (b - a) * k / c.Degree, 0, s); var p = _curve.P;
+                _curve.At(last, 0, lastSpan);
+                if (!((_curve.P - p).Length <= FaceGridMaker.Still * tolerance)) throw new BadGeometry("an edge jumps within a knot");
+            }
+            if (isShort) continue;
             for (var k = 0; k <= parts; k++) { _at.Add(k == parts ? b : a + (b - a) * k / parts); _span.Add(s); }
+            last = b; lastSpan = s;
         }
         if (_bend.Length < _at.Count) { _bend = new double[2 * _at.Count]; _need = new double[2 * _at.Count]; _points = new Vec[2 * _at.Count]; }
         Vec before = default; double bendBefore = 0, jump = 0, turned = 0;
@@ -120,14 +166,14 @@ internal sealed class EdgeSampler(double tolerance)
     }
 
     /// <summary>How many steps of a face each cell crosses, and where the edge crosses a fold of that face.</summary>
-    private void Follow(SurfaceData surface, TrimData trim, FaceGrid grid)
+    private void Follow(SurfaceData surface, TrimData trim, EdgeData edge, FaceGrid grid)
     {
-        _follower.Begin(surface, trim, _curve.Start, _curve.End);
+        _follower.Begin(surface, trim, edge);
         double x = 0, y = 0, at = 0;
         for (var i = 0; i < _at.Count; i++)
         {
             if (i > 0 && _span[i] != _span[i - 1]) continue; // the same place
-            _follower.Find(_at[i], _points[i]); _off = Math.Max(_off, Math.Min(_follower.Off, FaceMesher.Loose * tolerance));
+            _follower.Find(_at[i], _points[i]); _off = Math.Max(_off, _follower.Loose ? 0 : _follower.Off);
             double x1 = FaceGrid.ToSteps(grid.U, _follower.U), y1 = FaceGrid.ToSteps(grid.V, _follower.V), at1 = _follower.At;
             if (i > 0)
             {
@@ -139,6 +185,7 @@ internal sealed class EdgeSampler(double tolerance)
             void Folds(double[] lines, bool[] folds, double from, double to, bool inU)
             {
                 int first = (int)Math.Floor(Math.Min(from, to) + 1e-6) + 1, last = (int)Math.Ceiling(Math.Max(from, to) - 1e-6) - 1;
+                effort.Spend(Math.Max(0, last - first));
                 for (var k = Math.Max(first, 0); k <= last && k < folds.Length; k++)
                 {
                     if (!folds[k]) continue;
@@ -158,7 +205,13 @@ internal sealed class EdgeSampler(double tolerance)
     private void AddBreak(double at)
     {
         _curve.At(at, 0); var p = _curve.P;
-        foreach (var other in _breaks) { _curve.At(other, 0); if (other == at || Math.Abs(other - at) < .01 * (_curve.End - _curve.Start) && (_curve.P - p).Length < .1 * tolerance) return; }
+        effort.Spend(_breaks.Count / 4);
+        foreach (var other in _breaks)
+        {
+            if (Math.Abs(other - at) >= .01 * (_curve.End - _curve.Start)) continue;
+            _curve.At(other, 0);
+            if (other == at || (_curve.P - p).Length < .1 * tolerance) return;
+        }
         if (at > _curve.Start && at < _curve.End) _breaks.Add(at);
     }
 

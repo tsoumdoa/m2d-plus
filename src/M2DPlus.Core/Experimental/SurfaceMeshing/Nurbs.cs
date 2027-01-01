@@ -16,7 +16,8 @@ internal sealed class BadGeometry(string message) : Exception(message);
 /// <summary>The parts of B-splines that curves and surfaces share. Knots are as in openNURBS: no extra one at either end.</summary>
 internal static class Spline
 {
-    internal const int MaxDegree = 24;
+    /// <summary>Higher ones could bend between the places that are looked at.</summary>
+    internal const int MaxDegree = 3;
 
     /// <summary>A span shorter than this part of the whole only separates two knots that should be equal.</summary>
     internal const double Least = 1e-9;
@@ -24,7 +25,8 @@ internal static class Spline
     /// <summary>Throws unless the numbers can describe a spline.</summary>
     internal static void Check(int degree, int count, double[] knots)
     {
-        if (degree < 1 || degree > MaxDegree || count <= degree || knots.Length != count + degree - 1) throw new BadGeometry("a curve or surface has the wrong number of knots");
+        if (degree > MaxDegree) throw new BadGeometry("a curve or surface has a degree above 3");
+        if (degree < 1 || count <= degree || knots.Length != count + degree - 1) throw new BadGeometry("a curve or surface has the wrong number of knots");
         for (var i = 1; i < knots.Length; i++) if (!(knots[i] >= knots[i - 1])) throw new BadGeometry("knots are out of order");
         if (!(knots[count - 1] > knots[degree - 1]) || !double.IsFinite(knots[^1] - knots[0])) throw new BadGeometry("a curve or surface has no length in its parameters");
     }
@@ -83,7 +85,7 @@ internal static class Spline
 }
 
 /// <summary>Evaluates one curve after another. For one thread.</summary>
-internal sealed class CurveEvaluator
+internal sealed class CurveEvaluator(Effort effort)
 {
     private readonly double[] _n = new double[3 * (Spline.MaxDegree + 1)];
     private CurveData _c = null!;
@@ -104,6 +106,7 @@ internal sealed class CurveEvaluator
     /// <summary>As seen from one span, which matters at a knot.</summary>
     internal void At(double t, int order, int span)
     {
+        effort.Spend(Effort.Curve);
         var c = _c; int p = c.Degree, size = c.Dimension + 1;
         Spline.Basis(c.Knots, p, span, t, order, _n);
         var points = c.Points.AsSpan((span - p + 1) * size, (p + 1) * size);
@@ -132,7 +135,7 @@ internal sealed class CurveEvaluator
 }
 
 /// <summary>Evaluates one surface after another. For one thread.</summary>
-internal sealed class SurfaceEvaluator
+internal sealed class SurfaceEvaluator(Effort effort)
 {
     private readonly double[] _nu = new double[3 * (Spline.MaxDegree + 1)], _nv = new double[3 * (Spline.MaxDegree + 1)];
     private SurfaceData _s = null!;
@@ -164,6 +167,7 @@ internal sealed class SurfaceEvaluator
     /// <summary>As seen from one span in each direction, which matters at a knot.</summary>
     internal void At(double u, double v, int order, int spanU, int spanV)
     {
+        effort.Spend(Effort.Surface);
         var s = _s; int p = s.DegreeU, q = s.DegreeV;
         // Points on one grid line share its half of the work.
         if (u != _u || spanU != _atU || order > _orderU) { Spline.Basis(s.KnotsU, p, spanU, u, order, _nu); _u = u; _atU = spanU; _orderU = order; }

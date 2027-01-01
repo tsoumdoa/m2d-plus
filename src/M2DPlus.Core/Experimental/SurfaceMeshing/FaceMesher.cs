@@ -3,38 +3,30 @@ using System.Runtime.InteropServices;
 namespace M2DPlus.Core.Experimental.SurfaceMeshing;
 
 /// <summary>The triangles of one face after another. For one thread.</summary>
-internal sealed class FaceMesher(double tolerance)
+internal sealed class FaceMesher(double tolerance, Effort effort)
 {
     /// <summary>Grid points this close to the boundary (in steps) are left out.</summary>
     private const double Clear = .4;
-
-    /// <summary>Where an edge is further from the surface than this part of the tolerance, the face uses its own surface instead. The gap
-    /// to the neighbour is then the one that the model has.</summary>
-    internal const double Loose = .75;
-    internal static bool IsLoose(double off, double tolerance) => off > Loose * tolerance;
 
     /// <summary>Aim a little under the tolerance: the check looks at a few places in each triangle only.</summary>
     internal const double Allowed = .92;
     private readonly double _allowed = Allowed * tolerance;
 
     private readonly PlaneMesh _plane = new();
-    private readonly SurfaceEvaluator _surface = new();
-    private readonly CurveEvaluator _trim = new();
-    private readonly TrimFollower _follower = new(tolerance);
+    private readonly SurfaceEvaluator _surface = new(effort);
+    private readonly CurveEvaluator _trim = new(effort);
+    private readonly TrimFollower _follower = new(tolerance, effort);
     private readonly List<double> _corners = []; // x, y of the loops
     private readonly List<int> _loops = [];
     private readonly List<Vec> _points = [];
-    /// <summary>How far each loop corner is from the surface. The edge decides, not the surface.</summary>
-    private readonly List<double> _off = [];
     private bool[] _near = [];
     private FaceGrid _grid = null!;
-    private int _boundary;
 
-    internal FaceMesh Make(BodyWork work, int f, CancellationToken token)
+    internal FaceMesh Make(BodyWork work, int f)
     {
         _grid = work.Grids[f];
         if (_grid.Nothing) return new([], []);
-        _corners.Clear(); _loops.Clear(); _points.Clear(); _off.Clear();
+        _corners.Clear(); _loops.Clear(); _points.Clear();
         var face = work.Body.Faces[f];
         _surface.Bind(face.Surface);
         foreach (var loop in face.Loops)
@@ -43,13 +35,10 @@ internal sealed class FaceMesher(double tolerance)
             for (var i = 0; i < loop.Length; i++) if (_grid.Flat) AddFlat(work, loop[i]); else AddCurved(work, face.Surface, loop, i);
             _loops.Add(first); _loops.Add(_points.Count - first);
         }
-        // The plane's own work has no end that can be promised for very many corners.
-        if (_points.Count > 30_000) throw new BadGeometry("a face has too many corners");
-        if (!_plane.Build(CollectionsMarshal.AsSpan(_corners), CollectionsMarshal.AsSpan(_loops)))
-            return Thin() ? new([], []) : throw new BadGeometry(_plane.Failure ?? "no triangles");
-        _boundary = _plane.PointCount;
-        for (var i = _points.Count; i < _boundary; i++) { _points.Add(Crossing(i)); _off.Add(0); }
-        if (!_grid.Flat) { Fill(); Refine(token); }
+        // A boundary that encloses nothing is no failure: it gives no triangles.
+        if (!_plane.Build(CollectionsMarshal.AsSpan(_corners), CollectionsMarshal.AsSpan(_loops), effort.Spend)) throw new BadGeometry(_plane.Failure!);
+        for (var i = _points.Count; i < _plane.PointCount; i++) _points.Add(Crossing(i));
+        if (!_grid.Flat) { Fill(); Refine(); }
 
         var triangles = _plane.Triangles(); var kept = 0;
         for (var i = 0; i < triangles.Length; i += 3)
@@ -64,19 +53,10 @@ internal sealed class FaceMesher(double tolerance)
         return new(points, triangles);
     }
 
-    private void Add(double x, double y, Vec point, double off, Vec surface)
-    {
-        _corners.Add(0); _corners.Add(0); _points.Add(default); _off.Add(0);
-        Set(_points.Count - 1, x, y, point, off, surface);
-    }
+    private void Add(double x, double y, Vec point) { effort.Spend(4); _corners.Add(x); _corners.Add(y); _points.Add(point); }
 
-    private void Set(int i, double x, double y, Vec point, double off, Vec surface)
-    {
-        var loose = IsLoose(off, tolerance);
-        _corners[2 * i] = x; _corners[2 * i + 1] = y; _points[i] = loose ? surface : point; _off[i] = loose ? 0 : off;
-    }
-
-    /// <summary>Every trim adds all its points but the last, which the next one starts with.</summary>
+    /// <summary>Every trim adds all its points but the last, which the next one starts with. A flat face ends at its edges, also where the
+    /// model has them beside the trims within the plane: the neighbour and the drawn line end there too.</summary>
     private void AddFlat(BodyWork work, TrimData trim)
     {
         if (trim.Edge < 0) return;
@@ -86,41 +66,46 @@ internal sealed class FaceMesher(double tolerance)
             var p = points[trim.Reversed ? n - i : i]; var d = p - _grid.Origin;
             double x = Vec.Dot(d, _grid.Right), y = Vec.Dot(d, _grid.Up);
             var flat = Lift(x, y);
-            Add(x, y, p, (p - flat).Length, flat);
+            Add(x, y, TrimFollower.IsLoose((p - flat).Length, work.Body.Edges[trim.Edge].Tolerance, tolerance) ? flat : p);
         }
     }
 
-    private void AddCurved(BodyWork work, SurfaceData surface, TrimData[] loop, int index)
+    private void AddCurved(BodyWork work, SurfaceData face, TrimData[] loop, int index)
     {
         var trim = loop[index];
         _trim.Bind(trim.Curve);
         _trim.At(_trim.Start, 0);
-        double x = X(_trim.P.X), y = Y(_trim.P.Y);
-        if (trim.Edge < 0) { AddPole(work, loop, index, x, y); return; }
+        double u = _trim.P.X, v = _trim.P.Y;
+        if (trim.Edge < 0) { AddPole(work, loop, index, X(u), Y(v)); return; }
+        var edge = work.Body.Edges[trim.Edge];
         var points = work.Points[trim.Edge]; var cuts = work.Cuts[trim.Edge]; var n = cuts.Length - 1;
         // The first point belongs to the start of the trim, where the loop must close.
         var start = points[trim.Reversed ? n : 0];
-        At(_trim.P.X, _trim.P.Y, 0);
-        var off = (_surface.P - start).Length;
+        At(u, v, 0);
+        var surface = _surface.P; var off = (surface - start).Length;
         // Some trims begin a little before their edge does.
         var late = off > .1 * tolerance;
         var first = _points.Count;
-        Add(x, y, start, off, _surface.P);
-        if (n == 1 && !late) return;
-        // The follower goes along the edge, the loop along the trim.
-        _follower.Begin(surface, trim, cuts[0], cuts[n]);
-        if (late && !trim.Reversed) Move();
-        for (var i = 1; i < n; i++) { _follower.Find(cuts[i], points[i]); Add(X(_follower.U), Y(_follower.V), points[i], _follower.Off, _follower.Surface); }
-        if (late && trim.Reversed) Move();
+        Add(X(u), Y(v), start);
+        if (n > 1 || late)
+        {
+            // The follower goes along the edge, the loop along the trim.
+            _follower.Begin(face, trim, edge);
+            if (late && !trim.Reversed) Move();
+            for (var i = 1; i < n; i++) { _follower.Find(cuts[i], points[i]); Add(X(_follower.U), Y(_follower.V), _follower.Loose ? _follower.Surface : points[i]); }
+            if (late && trim.Reversed) Move();
+        }
+        if (TrimFollower.IsLoose(off, edge.Tolerance, tolerance)) _points[first] = surface;
         if (!trim.Reversed) return;
         first++;
-        _points.Reverse(first, n - 1); _off.Reverse(first, n - 1); _corners.Reverse(2 * first, 2 * n - 2);
+        _points.Reverse(first, n - 1); _corners.Reverse(2 * first, 2 * n - 2);
         for (var i = 2 * first; i < _corners.Count; i += 2) (_corners[i], _corners[i + 1]) = (_corners[i + 1], _corners[i]);
 
         void Move()
         {
             _follower.Find(trim.Reversed ? cuts[n] : cuts[0], start);
-            if (_follower.Off < off) Set(first, X(_follower.U), Y(_follower.V), start, _follower.Off, _follower.Surface);
+            if (_follower.Off >= off) return;
+            off = _follower.Off; surface = _follower.Surface; _corners[2 * first] = X(_follower.U); _corners[2 * first + 1] = Y(_follower.V);
         }
     }
 
@@ -130,16 +115,25 @@ internal sealed class FaceMesher(double tolerance)
         var k = index;
         do k = (k + loop.Length - 1) % loop.Length; while (loop[k].Edge < 0);
         var place = work.Ends[2 * loop[k].Edge + (loop[k].Reversed ? 0 : 1)];
+        var c = loop[index].Curve;
+        for (var i = 0; i < c.Points.Length; i += 3) Check(c.Points[i] / c.Points[i + 2], c.Points[i + 1] / c.Points[i + 2]);
         _trim.At(_trim.End, 0);
         double x1 = X(_trim.P.X), y1 = Y(_trim.P.Y);
-        Add(x, y, place, 0, place);
+        Add(x, y, place);
         var inX = Math.Abs(x1 - x) > Math.Abs(y1 - y);
         double from = inX ? x : y, to = inX ? x1 : y1;
-        int step = from < to ? 1 : -1, i = step > 0 ? (int)Math.Floor(from + .1) + 1 : (int)Math.Ceiling(from - .1) - 1;
-        for (; (to - i) * step > .1; i += step)
+        int step = from < to ? 1 : -1, i0 = step > 0 ? (int)Math.Floor(from + .1) + 1 : (int)Math.Ceiling(from - .1) - 1;
+        for (var i = i0; (to - i) * step > .1; i += step)
         {
             var t = (i - from) / (to - from);
-            Add(x + t * (x1 - x), y + t * (y1 - y), place, 0, place);
+            double px = x + t * (x1 - x), py = y + t * (y1 - y);
+            Check(U(px), V(py)); Add(px, py, place);
+        }
+
+        void Check(double u, double v)
+        {
+            At(u, v, 0);
+            if (!((_surface.P - place).Length <= .75 * tolerance)) throw new BadGeometry("a trim without an edge is not at a pole");
         }
     }
 
@@ -167,6 +161,7 @@ internal sealed class FaceMesher(double tolerance)
         for (var l = 0; l < _loops.Count; l += 2)
             for (int i = 0, n = _loops[l + 1], first = _loops[l]; i < n; i++)
             {
+                effort.Spend(1);
                 int from = first + i, to = first + (i + 1) % n;
                 double ax = _corners[2 * from], ay = _corners[2 * from + 1], dx = _corners[2 * to] - ax, dy = _corners[2 * to + 1] - ay, square = dx * dx + dy * dy;
                 if (square == 0) continue;
@@ -177,19 +172,6 @@ internal sealed class FaceMesher(double tolerance)
                 if (d < near) { next = near; b = a; near = d; a = p; } else { next = d; b = p; }
             }
         return (a + b) * .5;
-    }
-
-    /// <summary>Less wide than the tolerance everywhere.</summary>
-    private bool Thin()
-    {
-        Vec area = default; double length = 0;
-        for (var l = 0; l < _loops.Count; l += 2)
-            for (int i = 0, n = _loops[l + 1], first = _loops[l]; i < n; i++)
-            {
-                Vec a = _points[first + i] - _points[0], b = _points[first + (i + 1) % n] - _points[0];
-                area += Vec.Cross(a, b); length += (b - a).Length;
-            }
-        return area.Length / 2 <= tolerance * length / 2;
     }
 
     /// <summary>Adds the grid points inside the face.</summary>
@@ -205,6 +187,7 @@ internal sealed class FaceMesher(double tolerance)
                 double ax = _corners[a], ay = _corners[a + 1], dx = _corners[b] - ax, dy = _corners[b + 1] - ay, square = dx * dx + dy * dy;
                 int x0 = Math.Max(1, (int)Math.Ceiling(Math.Min(ax, ax + dx) - Clear)), x1 = Math.Min(nu - 2, (int)Math.Floor(Math.Max(ax, ax + dx) + Clear));
                 int y0 = Math.Max(1, (int)Math.Ceiling(Math.Min(ay, ay + dy) - Clear)), y1 = Math.Min(nv - 2, (int)Math.Floor(Math.Max(ay, ay + dy) + Clear));
+                effort.Spend(1 + Math.Max(0, x1 - x0 + 1L) * Math.Max(0, y1 - y0 + 1));
                 for (var x = x0; x <= x1; x++)
                     for (var y = y0; y <= y1; y++)
                     {
@@ -231,23 +214,20 @@ internal sealed class FaceMesher(double tolerance)
     }
 
     /// <summary>Adds points where a triangle is too far from the surface.</summary>
-    private void Refine(CancellationToken token)
+    private void Refine()
     {
         var most = 20L * _points.Count + 5000;
-        for (var taken = 0; _plane.TryTake(out var a, out var b, out var c); taken++)
+        while (_plane.TryTake(out var a, out var b, out var c))
         {
-            if ((taken & 1023) == 1023) token.ThrowIfCancellationRequested();
+            effort.Spend(4);
             Vec pa = _points[a], pb = _points[b], pc = _points[c];
             if (pa == pb || pb == pc || pc == pa) continue;
             double ab = Square(pb - pa), bc = Square(pc - pb), ca = Square(pa - pc), longest = Math.Max(ab, Math.Max(bc, ca));
             if (longest <= 2 * tolerance * tolerance) continue; // no place inside is further than this from a corner
-            var off = Math.Max(Off(a), Math.Max(Off(b), Off(c)));
-            var allowed = Math.Max(_allowed, 1.01 * off + .1 * tolerance);
-
             var (ax, ay) = _plane.Point(a); var (bx, by) = _plane.Point(b); var (cx, cy) = _plane.Point(c);
             if (_points.Count > most) throw new BadGeometry("a face needs too many points");
             if (Fold(_grid.FoldU, ax, ay, bx, by, cx, cy, false) || Fold(_grid.FoldV, ay, ax, by, bx, cy, cx, true)) continue;
-            double worst = allowed, x = 0, y = 0; var found = false;
+            double worst = _allowed, x = 0, y = 0; var found = false;
             void Look(double atX, double atY, Vec flat)
             {
                 var d = Distance(atX, atY, flat, longest);
@@ -267,7 +247,7 @@ internal sealed class FaceMesher(double tolerance)
             if (Insert(x, y)) continue;
             // That was the middle of a boundary side, which stays. A point inside may still help the rest of the triangle.
             double midX = (ax + bx + cx) / 3, midY = (ay + by + cy) / 3;
-            if ((Distance(midX, midY, (pa + pb + pc) * (1 / 3d), longest) > allowed || Turned(pa, pb, pc, longest, midX, midY)) && !Insert(midX, midY))
+            if ((Distance(midX, midY, (pa + pb + pc) * (1 / 3d), longest) > _allowed || Turned(pa, pb, pc, longest, midX, midY)) && !Insert(midX, midY))
                 throw new BadGeometry("a triangle stays too far from its surface");
         }
     }
@@ -286,6 +266,7 @@ internal sealed class FaceMesher(double tolerance)
     private bool Fold(bool[] folds, double a, double a1, double b, double b1, double c, double c1, bool swapped)
     {
         double low = Math.Min(a, Math.Min(b, c)), high = Math.Max(a, Math.Max(b, c)), margin = .01 * (high - low);
+        effort.Spend((long)(high - low));
         for (var line = Math.Max(1, (int)low); line < folds.Length - 1 && line < high - margin; line++)
         {
             if (!folds[line] || line <= low + margin) continue;
@@ -301,26 +282,26 @@ internal sealed class FaceMesher(double tolerance)
         return false;
     }
 
-    private double Off(int i) => i < _boundary ? _off[i] : 0;
     private static double Square(Vec a) => Vec.Dot(a, a);
 
     /// <summary>From a place on a flat triangle to the surface, given about where that is in parameters.</summary>
     private double Distance(double x, double y, Vec flat, double longest)
     {
-        double u = U(x), v = V(y);
+        double u = U(x), v = V(y), best = double.MaxValue;
         for (var round = 0; ; round++)
         {
             At(u, v, 1);
             Vec d = flat - _surface.P; var square = Square(d);
             if (square <= _allowed * _allowed) return 0;
+            best = Math.Min(best, square);
             Vec du = _surface.Du, dv = _surface.Dv, n = Vec.Cross(du, dv); var area = Square(n);
             double e = Square(du), g = Square(dv);
-            if (area <= 1e-18 * e * g) return Math.Sqrt(square);
+            if (area <= 1e-18 * e * g || round == 5) return Math.Sqrt(best);
             var across = Vec.Dot(d, n); across *= across / area; // squared distance to the tangent plane
             var along = square - across;
             // Parameters this uneven say little about where the closest place is.
             if (round == 0 && along > .16 * longest) return Math.Sqrt(square);
-            if (round == 3 || along <= .01 * across) return Math.Sqrt(across);
+            if (along <= .01 * across) return Math.Sqrt(across);
             double f = Vec.Dot(du, dv), p = Vec.Dot(d, du), q = Vec.Dot(d, dv);
             u += (p * g - q * f) / area; v += (q * e - p * f) / area;
         }
