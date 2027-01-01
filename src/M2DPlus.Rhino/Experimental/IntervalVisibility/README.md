@@ -74,7 +74,7 @@ house, 848 mm were the rims and outlines of round parts, hidden by their own fac
   a free curve 0.15 mm from the face shows although it is 15 mm behind it in the view.
 - **Outlines** get half the facet's height more, because their face goes on below that corner in a facet about as tall. Without it, an
   outline just below a row of the mesh was hidden: a ring (major radius 330, minor 110) tilted by 1 degree lost 7 % of its outline, and
-  owner-2 Top 1.9 m that HLD draws. Edges and free curves do not get it: a curve 500 mm below a wall 3 m high and 0.6 mm out of plumb
+  owner-2 Top 1.8 m that HLD draws. Edges and free curves do not get it: a curve 500 mm below a wall 3 m high and 0.6 mm out of plumb
   would show.
 - **Own faces keep the whole flush tolerance**, at any angle, because a facet's angle is not that of the true face.
 - **Free curves:** a curve object, or a line left by clear glass, names no face, but is often drawn on one. Any face may
@@ -200,6 +200,18 @@ Peak memory of the process in the first drawing, in GiB, of which Rhino and the 
 
 In Rhino's process the largest part is now Rhino's silhouettes, one body after another: 4.1 of 9.7 s for owner-2 Top. Meshing takes 1.7 s, before 26.3.
 In a section it is the cutting, which all engines share.
+
+**What a user waits for** is longer than the drawing. On Windows all but small scenes go to a worker, because the estimate that decides it
+(`RasterPolicy`, `SceneCost`) still expects the triangles of Rhino's usual mesh and the memory HLD would need. Starting the worker, sending the scene
+and taking the drawing back then weigh more than the engine. From reading the document to the finished drawing, in seconds, in brackets before:
+
+| View | First, worker | First, Rhino | One object moved, worker | One object moved, Rhino |
+| --- | --- | --- | --- | --- |
+| jh-iso | 7.5 (10.6) | 2.4 (3.5) | 3.5 (3.5) | 1.1 (1.1) |
+| owner-2 Top | 16.9 (19.4) | 10.3 (29.8) | 8.9 (11.4) | 7.1 (16.4) |
+
+One round on a quiet PC; two more on a busy one gave the same order. Drawing in Rhino's process was forced here. Through the worker, long facets
+with Rhino's mesher are as good as our mesher. Before, owner-2 Top came close to the worker's memory limit and sometimes had to start over in a larger one.
 
 The drawings of 2027-01-01 against HLD, in metres of line, in brackets before long facets, the rule for free curves and our own
 mesher. HLD makes mistakes too, and its own result moves by a metre or two from run to run, so this is a difference and not an error:
