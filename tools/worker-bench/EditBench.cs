@@ -10,7 +10,8 @@ internal static class EditBench
     internal static void Run(PreparedScene scene, ViewRequest view, string folder, int repeats)
     {
         if (view.Cut is not null) throw new ArgumentException("Use an uncut view");
-        var frame = view.Resolve(scene.Bounds, scene.Tolerance);
+        var tolerance = view.Settings?.Tolerance ?? scene.Tolerance; // as the component draws, not the document's own
+        var frame = view.Resolve(scene.Bounds, tolerance);
         var inputs = scene.Prepare(default).Select(p => new VisibilityInput(p.Geometry, p)).ToArray();
         var bodies = inputs.Select((p, i) => (p, i)).Where(x => x.p.Geometry is Brep).ToArray();
         var index = bodies[bodies.Length / 2].i;
@@ -23,7 +24,7 @@ internal static class EditBench
             var hits = cache?.Hits ?? 0;
             var phases = new PhaseTimings();
             var timer = Stopwatch.StartNew();
-            using var result = IntervalProjection.Solve(inputs, view, frame, scene.Tolerance, scene.AngleTolerance,
+            using var result = IntervalProjection.Solve(inputs, view, frame, tolerance, scene.AngleTolerance,
                 scene.MillimetresPerUnit, 16, false, budget, phases, default, cache);
             var ms = timer.Elapsed.TotalMilliseconds;
             var reused = (cache?.Hits ?? 0) - hits;

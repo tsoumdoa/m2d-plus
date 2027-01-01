@@ -146,6 +146,7 @@ internal static class IntervalBench
     private static void Picture(string path, List<(string Engine, ViewDrawing Drawing)> drawings, bool hidden)
     {
         const int Width = 2400, Height = 1900, Margin = 60, Title = 90;
+        if (drawings.Count == 0) return; // only in-process runs were asked for
         var toFrame = Transform.PlaneToPlane(drawings[0].Drawing.Frame.Plane, Plane.WorldXY);
         var curves = drawings.Select(d => d.Drawing.Items.Where(p => hidden || p.Class != LineClass.Hidden).OrderByDescending(p => p.Class == LineClass.Hidden)
             .Select(p => (Geometry: p.CopyGeometry(), Hidden: p.Class == LineClass.Hidden)).ToArray()).ToArray();
