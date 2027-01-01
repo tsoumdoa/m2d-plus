@@ -265,7 +265,9 @@ Stage every fresh owner/lease before atomically transferring a miss batch via
 hit slots hold separate leases on one owner. Oversize results remain pinned as
 part of the latest completed set, preserving presentation-only reuse.
 
-`ApplySnapshot` builds independent output copies for the whole set. Successful
+`ApplySnapshot` builds independent output copies for the whole set. A cut region that
+is not merged keeps the loops, edges and area it was cut with, and only its hatch is
+made again. Its planar face is made when a merge or an overlap report needs it. Successful
 presentation and a current cancellation token commit the new set. Clear's epoch
 is captured when the request starts, preventing queued/running jobs refilling a
 cleared cache. Exceptions clean up fresh owners, borrowed leases and copies.

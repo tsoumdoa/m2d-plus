@@ -7,7 +7,8 @@ namespace M2DPlus.Rhino.Sections;
 /// <summary>Detached compute only. No RhinoDoc, scene, scheduler, GH, or visibility calls.</summary>
 public static class SectionRegionEngine
 {
-    /// <summary>Rebuild fill/merge from certified cut regions. Visibility is unaffected by either policy.</summary>
+    /// <summary>Gives certified cut regions their style, and merges them where asked. A region that is not merged keeps the loops, edges
+    /// and area it was cut with, and only its hatch is new. Visibility is unaffected by either policy.</summary>
     internal static SectionResult Restyle(IReadOnlyList<SectionRegion> regions, SectionRequest request,
         Func<Curve[], Plane, double, CurveBooleanRegions?>? arrangement = null, bool reportOverlaps = false,
         IReadOnlyList<SectionRegion>? overlapOnly = null)
@@ -24,7 +25,6 @@ public static class SectionRegionEngine
             foreach (var region in regions.Concat(overlapOnly ?? []))
             {
                 var withheld = withheldRegions?.Contains(region) == true;
-                var start = candidates.Count;
                 try
                 {
                     var style = SectionPolicy.EffectiveStyle(region.Style, request.Hatch);
@@ -36,30 +36,12 @@ public static class SectionRegionEngine
                     }
                     if (region.Status == SectionStatus.Uncertain || region.Loops.Any(l => !l.Curve.IsClosed))
                         throw new SectionFailure("Restyle requires certified closed material loops.", reusable: true);
-                    var faces = Brep.CreatePlanarBreps(region.Loops.Select(l => l.Curve), request.Tolerance);
-                    if (faces is null || faces.Length == 0) throw new SectionFailure("Restyle region failed.", reusable: false);
-                    try
-                    {
-                        if (faces.Sum(f => f.Loops.Count) != region.Loops.Count ||
-                            faces.Sum(f => f.Loops.Count(l => l.LoopType == BrepLoopType.Inner)) != region.Loops.Count(l => l.IsHole) ||
-                            Math.Abs(faces.Sum(SectionGeometry.Area) - region.Area) > SectionGeometry.AreaError(region.Area, request.Tolerance))
-                            throw new SectionFailure("Restyle changed certified material area or loop topology.", reusable: false);
-                        foreach (var face in faces)
-                            candidates.Add(new(face, region.SourceIds.ToArray(), style,
-                                region.Loops.SelectMany(l => l.Edges).Where(e => (e.Origin & EdgeOrigin.PhysicalCut) != 0).Select(e => e.Curve.DuplicateCurve()).ToArray())
-                            { OverlapStyle = reportOverlaps ? SectionPolicy.EffectiveStyle(region.Style, HatchMode.Styles) : null, OverlapOnly = withheld });
-                    }
-                    finally
-                    {
-                        foreach (var face in faces)
-                            if (!candidates.Skip(start).Any(c => ReferenceEquals(c.Face, face))) face.Dispose();
-                    }
+                    candidates.Add(new(region, style, request.Tolerance)
+                        { OverlapStyle = reportOverlaps ? SectionPolicy.EffectiveStyle(region.Style, HatchMode.Styles) : null, OverlapOnly = withheld });
                 }
                 catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
                 {
                     Services.ReuseScope.Caught(ex);
-                    foreach (var candidate in candidates.Skip(start)) candidate.Dispose();
-                    candidates.RemoveRange(start, candidates.Count - start);
                     if (!withheld) RefuseRestyle(result, region, ex.Message);
                     else
                     {
@@ -84,8 +66,7 @@ public static class SectionRegionEngine
                     Services.ReuseScope.Caught(ex);
                     // These are uncertainty markers, never material regions. The
                     // presenter routes their loops to '?' and publishes no hatch.
-                    var loops = candidate.Face.Loops.Select(l => new SectionLoop(l.To3dCurve(), l.LoopType == BrepLoopType.Inner, [])).ToArray();
-                    using var refused = new SectionRegion($"presentation/{ordinal++}", loops, null, candidate.Sources,
+                    using var refused = new SectionRegion($"presentation/{ordinal++}", candidate.Boundary(), null, candidate.Sources,
                         candidate.Style, SectionStatus.Uncertain, 0, ex.Message);
                     RefuseRestyle(result, refused, ex.Message);
                 }
@@ -102,11 +83,42 @@ public static class SectionRegionEngine
         result.Regions.Add(SectionCoordinates.CopyRegion(region, Transform.Identity) with { Status = SectionStatus.Uncertain, Area = 0, Uncertainty = message });
         result.Diagnostics.Add(new(SectionPolicy.MembershipKey(region.SourceIds), SectionStatus.Uncertain, message));
     }
-    private sealed record Candidate(Brep Face, string[] Sources, SectionStyleSnapshot Style, Curve[] Physical) : IDisposable
+    /// <summary>One fill to publish. It is a face that was just cut or merged, or a region that was cut before. Such a region is only borrowed,
+    /// and its face is made again when a merge or an overlap report asks for it.</summary>
+    private sealed class Candidate : IDisposable
     {
+        private readonly double _tolerance; private readonly Curve[] _physical = []; private Brep? _face; private double? _area;
+        internal Candidate(Brep face, string[] sources, SectionStyleSnapshot style, Curve[] physical) { _face = face; Sources = sources; Style = style; _physical = physical; }
+        internal Candidate(SectionRegion cut, SectionStyleSnapshot style, double tolerance) { Cut = cut; Sources = cut.SourceIds.ToArray(); Style = style; _tolerance = tolerance; }
+        internal SectionRegion? Cut { get; }
+        internal string[] Sources { get; }
+        internal SectionStyleSnapshot Style { get; }
         internal SectionStyleSnapshot? OverlapStyle { get; init; }
         internal bool OverlapOnly { get; init; }
-        public void Dispose() { Face.Dispose(); foreach (var curve in Physical) curve.Dispose(); }
+        internal Brep Face => _face ??= Planar(Cut!, _tolerance);
+        internal double Area => _area ??= Cut?.Area ?? SectionGeometry.Area(Face);
+        internal IEnumerable<Curve> Physical => Cut is null ? _physical : Cut.Loops.SelectMany(l => l.Edges).Where(e => (e.Origin & EdgeOrigin.PhysicalCut) != 0).Select(e => e.Curve);
+        /// <summary>Copies of the loops, without their edges.</summary>
+        internal SectionLoop[] Boundary() => Cut is null ? Face.Loops.Select(l => new SectionLoop(l.To3dCurve(), l.LoopType == BrepLoopType.Inner, [])).ToArray()
+            : Cut.Loops.Select(l => new SectionLoop(l.Curve.DuplicateCurve(), l.IsHole, [])).ToArray();
+        internal BoundingBox Bounds(Transform toPlane)
+        {
+            if (Cut is null) return Face.GetBoundingBox(toPlane);
+            var bounds = BoundingBox.Empty; foreach (var loop in Cut.Loops) bounds.Union(loop.Curve.GetBoundingBox(toPlane));
+            return bounds;
+        }
+        public void Dispose() { _face?.Dispose(); foreach (var curve in _physical) curve.Dispose(); }
+
+        private static Brep Planar(SectionRegion region, double tolerance)
+        {
+            var faces = Brep.CreatePlanarBreps(region.Loops.Select(l => l.Curve), tolerance);
+            if (faces is null || faces.Length == 0) throw new SectionFailure("Restyle region failed.", reusable: false);
+            if (faces.Length == 1 && faces[0].Loops.Count == region.Loops.Count &&
+                faces[0].Loops.Count(l => l.LoopType == BrepLoopType.Inner) == region.Loops.Count(l => l.IsHole) &&
+                Math.Abs(SectionGeometry.Area(faces[0]) - region.Area) <= SectionGeometry.AreaError(region.Area, tolerance)) return faces[0];
+            foreach (var face in faces) face.Dispose();
+            throw new SectionFailure("Restyle changed certified material area or loop topology.", reusable: false);
+        }
     }
 
     /// <summary>Worker threads for per-source cutting. Never used for native visibility or for validation. Tests set 1 for a serial run.</summary>
@@ -308,7 +320,7 @@ public static class SectionRegionEngine
             foreach (var candidate in candidates.OrderBy(c => SectionPolicy.MembershipKey(c.Sources), StringComparer.Ordinal)
                 .ThenBy(c => c.Face.GetBoundingBox(Transform.PlaneToPlane(request.Plane, Plane.WorldXY)).Min.X)
                 .ThenBy(c => c.Face.GetBoundingBox(Transform.PlaneToPlane(request.Plane, Plane.WorldXY)).Min.Y)
-                .ThenBy(c => SectionGeometry.Area(c.Face)))
+                .ThenBy(c => c.Area))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var key = SectionPolicy.MembershipKey(candidate.Sources);
@@ -410,6 +422,12 @@ public static class SectionRegionEngine
 
     private static SectionRegion Build(Candidate candidate, string id, SectionRequest request)
     {
+        if (candidate.Cut is { } cut)
+        {
+            var hatch = SectionHatches.Build(cut.Loops, candidate.Style, request.Plane, request.PatternPlane);
+            try { return SectionCoordinates.CopyRegion(cut, Transform.Identity) with { Id = id, Hatch = hatch, Style = candidate.Style, Status = SectionStatus.Crossing, Uncertainty = null }; }
+            catch { hatch?.Dispose(); throw; }
+        }
         var loops = new List<SectionLoop>();
         using var crop = request.Crop?.ToNurbsCurve();
         var references = candidate.Physical.Select(c => (c, EdgeOrigin.PhysicalCut)).ToList();
@@ -435,8 +453,8 @@ public static class SectionRegionEngine
                 }
                 catch { curve.Dispose(); foreach (var edge in edges) edge.Dispose(); throw; }
             }
-            return new(id, loops, SectionHatches.Build(candidate.Face, candidate.Style, request.Plane, request.PatternPlane), candidate.Sources,
-                candidate.Style, SectionStatus.Crossing, SectionGeometry.Area(candidate.Face), null);
+            return new(id, loops, SectionHatches.Build(loops, candidate.Style, request.Plane, request.PatternPlane), candidate.Sources,
+                candidate.Style, SectionStatus.Crossing, candidate.Area, null);
         }
         catch { foreach (var loop in loops) loop.Dispose(); throw; }
     }
@@ -483,15 +501,14 @@ public static class SectionRegionEngine
             var group = groups.FirstOrDefault(g => SectionPolicy.Compatible(g[0].Style, candidate.Style));
             if (group is null) groups.Add(new() { candidate }); else group.Add(candidate);
         }
-        var merged = new List<Candidate>();
+        var merged = new List<Candidate>(); var spent = new List<Candidate>();
         try
         {
             foreach (var group in groups)
             {
-                if (group.Count == 1)
-                { var c = group[0]; merged.Add(new(c.Face.DuplicateBrep(), c.Sources, c.Style, c.Physical.Select(p => p.DuplicateCurve()).ToArray())); continue; }
+                if (group.Count == 1) { merged.Add(group[0]); continue; }
                 var groupStart = merged.Count;
-                var boundaries = group.SelectMany(c => c.Face.Loops.Select(l => l.To3dCurve())).ToArray();
+                var boundaries = group.SelectMany(c => c.Boundary()).Select(l => l.Curve).ToArray();
                 try
                 {
                     using var atomic = arrangement is null ? Curve.CreateBooleanRegions(boundaries, request.Plane, false, request.Tolerance) :
@@ -527,24 +544,25 @@ public static class SectionRegionEngine
                         }
                         finally { foreach (var curve in loops) curve.Dispose(); }
                     }
-                    var area = merged.Skip(groupStart).Sum(c => SectionGeometry.Area(c.Face));
-                    var inputArea = group.Sum(c => SectionGeometry.Area(c.Face));
+                    var area = merged.Skip(groupStart).Sum(c => c.Area);
+                    var inputArea = group.Sum(c => c.Area);
                     if (area > inputArea + SectionGeometry.AreaError(inputArea, request.Tolerance) ||
-                        area < group.Max(c => SectionGeometry.Area(c.Face)) - SectionGeometry.AreaError(inputArea, request.Tolerance))
+                        area < group.Max(c => c.Area) - SectionGeometry.AreaError(inputArea, request.Tolerance))
                         throw new SectionFailure("Union area bounds failed.", reusable: false);
+                    spent.AddRange(group);
                 }
                 catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
                 {
                     Services.ReuseScope.Caught(ex);
                     foreach (var candidate in merged.Skip(groupStart)) candidate.Dispose();
                     merged.RemoveRange(groupStart, merged.Count-groupStart);
-                    foreach (var c in group) merged.Add(new(c.Face.DuplicateBrep(), c.Sources, c.Style, c.Physical.Select(p => p.DuplicateCurve()).ToArray()));
+                    merged.AddRange(group);
                     result.Diagnostics.Add(new(SectionPolicy.MembershipKey(group.SelectMany(c => c.Sources).Distinct().Order().ToArray()), SectionStatus.Crossing,
                         $"Style-compatible merge refused: {ex.Message}; this style group keeps its separate certified faces."));
                 }
                 finally { foreach (var curve in boundaries) curve.Dispose(); }
             }
-            foreach (var candidate in candidates) candidate.Dispose();
+            foreach (var candidate in spent) candidate.Dispose();
             return merged;
         }
         catch
@@ -564,7 +582,7 @@ public static class SectionRegionEngine
         Interlocked.Increment(ref _overlapPasses);
         // Regions whose bounds on the cut plane are more than tolerance apart cannot overlap.
         var toPlane = Transform.PlaneToPlane(request.Plane, Plane.WorldXY);
-        var bounds = candidates.Select(c => c.Face.GetBoundingBox(toPlane)).ToArray();
+        var bounds = candidates.Select(c => c.Bounds(toPlane)).ToArray();
         for (var i = 0; i < candidates.Count; i++)
         for (var j = i + 1; j < candidates.Count; j++)
         {
@@ -572,8 +590,8 @@ public static class SectionRegionEngine
             if (bounds[i].Min.X > bounds[j].Max.X + request.Tolerance || bounds[j].Min.X > bounds[i].Max.X + request.Tolerance ||
                 bounds[i].Min.Y > bounds[j].Max.Y + request.Tolerance || bounds[j].Min.Y > bounds[i].Max.Y + request.Tolerance) continue;
             if (SectionPolicy.Compatible(a.OverlapStyle ?? a.Style, b.OverlapStyle ?? b.Style)) continue;
-            var aLoops = a.Face.Loops.Select(l => l.To3dCurve()).ToArray();
-            var bLoops = b.Face.Loops.Select(l => l.To3dCurve()).ToArray();
+            var aLoops = a.Boundary().Select(l => l.Curve).ToArray();
+            var bLoops = b.Boundary().Select(l => l.Curve).ToArray();
             try
             {
                 var overlap = false;
@@ -611,12 +629,8 @@ public static class SectionRegionEngine
 
     private static SectionRegion OverlapRegion(Candidate candidate, string id)
     {
-        var loops = new List<SectionLoop>();
-        try
-        {
-            foreach (var loop in candidate.Face.Loops) loops.Add(new(loop.To3dCurve(), loop.LoopType == BrepLoopType.Inner, []));
-            return new(id, loops, null, candidate.Sources, candidate.Style, SectionStatus.Crossing, SectionGeometry.Area(candidate.Face), null);
-        }
+        var loops = candidate.Boundary();
+        try { return new(id, loops, null, candidate.Sources, candidate.Style, SectionStatus.Crossing, candidate.Area, null); }
         catch { foreach (var loop in loops) loop.Dispose(); throw; }
     }
 }
