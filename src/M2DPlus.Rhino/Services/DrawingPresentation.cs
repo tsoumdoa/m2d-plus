@@ -258,13 +258,17 @@ public static class DrawingPresentation
                     {
                         var interval = new Interval(ends[j - 1], ends[j]);
                         if (CurveIntervals.Trim(curve, interval) is { } part) Add(part, (depth as Curve)?.Trim(interval) ?? depth.Duplicate());
-                        // Floating-point interpolation can collapse an interval of an
-                        // already sub-tolerance projected candidate to one point.
-                        // It has no drawable extent; retain failures on real curves.
-                        else if (curve.GetBoundingBox(true).Diagonal.Length <= original.Tolerance) Interlocked.Increment(ref collapsed);
+                        // Nothing to draw: a line that ends exactly where Beyond begins can cross it a rounding error before its end,
+                        // and a line shorter than the tolerance can collapse to one point. Retain failures on real curves.
+                        else if (Extent(curve, interval) <= original.Tolerance) Interlocked.Increment(ref collapsed);
                         else throw new InvalidOperationException(FormattableString.Invariant($"Range split failed: {curve.GetType().Name} domain={curve.Domain}; interval={interval}; endpoints={curve.PointAt(interval.Min)}/{curve.PointAt(interval.Max)}; len={curve.GetLength():R}"));
                     }
 
+                    static double Extent(Curve curve, Interval interval)
+                    {
+                        var start = curve.PointAt(interval.Min);
+                        return Math.Max(start.DistanceTo(curve.PointAt(interval.Mid)), start.DistanceTo(curve.PointAt(interval.Max)));
+                    }
                     void Add(GeometryBase part, GeometryBase depthPart)
                     {
                         try
