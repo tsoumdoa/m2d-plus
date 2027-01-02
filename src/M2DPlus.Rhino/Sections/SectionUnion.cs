@@ -18,26 +18,26 @@ internal static class SectionUnion
         var (plane, tolerance) = (request.Plane, request.Tolerance); var boxes = areas.Select(a => { var box = a.GetBoundingBox(false); box.Inflate(tolerance); return box; }).ToArray();
         int[] Covering(Point3d p) => [.. Enumerable.Range(0, areas.Count).Where(k => boxes[k].Contains(p) && SectionGeometry.Contains(areas[k], p, tolerance))];
         // Areas that are a tolerance apart must stay apart, so it begins with half of it.
-        var fine = .5 * tolerance; var missing = new List<Point3d>();
-        for (var turn = 0; turn < 4; turn++, fine *= .5)
+        var fine = .5 * tolerance; var missing = new List<Point3d>(); var own = borders.SelectMany(b => Sides(b, plane)).ToArray();
+        for (var turn = 0; turn < 6; turn++)
         {
-            var (cells, sides) = (new List<Cell>(), new List<(Point3d At, Vector3d Aside, double Length)>());
+            var (cells, sides) = (new List<Cell>(), own.ToList());
             using (var divided = arrangement is null ? Curve.CreateBooleanRegions(borders, plane, false, fine) : arrangement(borders, plane, fine))
             for (var i = 0; i < (divided?.RegionCount ?? 0); i++)
             {
                 var loops = divided!.RegionCurves(i); var made = Brep.CreatePlanarBreps(loops, fine) ?? []; sides.AddRange(loops.SelectMany(l => Sides(l, plane)));
-                foreach (var face in made) { var (inside, room) = Inside(face, loops, plane, fine); if (room > 0) cells.Add(new(inside, room, Covering(inside))); face.Dispose(); }
+                foreach (var face in made) { var (inside, away) = Inside(face, loops, plane, fine); if (away > 0) cells.Add(new(inside, away, Covering(inside))); face.Dispose(); }
                 foreach (var loop in loops) loop.Dispose();
             }
-            var cut = cells.Where(c => c.Areas.Length > 0).ToArray(); if (cut.Length == 0) continue;
-            // Rhino ignores a place that is closer to a border than the tolerance it gets.
-            var finer = Math.Min(fine, .5 * cut.Min(c => c.Room)); var apart = 1.25 * finer;
+            // Rhino ignores a place that is closer to a border than the tolerance it gets. It must get the same one both times, or it sees other cells the second time.
+            var cut = cells.Where(c => c.Areas.Length > 0).ToArray(); var room = cut.Length > 0 ? cut.Min(c => c.Room) : fine; if (room < 2 * fine) { fine = .4 * room; continue; }
+            var apart = 1.25 * fine;
             var places = cells.Select(c => c.Inside).Concat(sides.Where(s => s.Length > 4 * apart).SelectMany(s => new[] { s.At + apart * s.Aside, s.At - apart * s.Aside })).ToArray();
             var given = cut.Select(c => c.Inside).Concat(missing).ToArray(); var faces = new List<Brep>(); var sound = true;
-            using (var joined = Curve.CreateBooleanRegions(borders, plane, given, true, finer))
+            using (var joined = Curve.CreateBooleanRegions(borders, plane, given, true, fine))
             for (var i = 0; i < (joined?.RegionCount ?? 0); i++)
             {
-                var loops = joined!.RegionCurves(i); var made = loops.All(l => IsSound(l, tolerance)) ? Brep.CreatePlanarBreps(loops, tolerance) ?? [] : [];
+                var loops = joined!.RegionCurves(i); var made = loops.All(l => IsSound(l, fine)) ? Brep.CreatePlanarBreps(loops, fine) ?? [] : [];
                 faces.AddRange(made); sound &= made.Length == 1 && made[0].Loops.Count == loops.Length; foreach (var loop in loops) loop.Dispose();
             }
             var result = faces.ConvertAll(f => (Face: f, Areas: given.Where(p => SectionGeometry.Contains(f, p, tolerance)).SelectMany(Covering).Distinct().Order().ToArray()));
@@ -45,7 +45,7 @@ internal static class SectionUnion
             bool IsRight(Point3d p) => faces.Any(f => SectionGeometry.Contains(f, p, tolerance)) ? Enumerable.Range(0, areas.Count).Any(k => boxes[k].Contains(p) && areas[k].ClosestPoint(p).DistanceTo(p) <= fine) : Covering(p).Length == 0;
             var wrong = places.Where(p => !IsRight(p)).ToArray(); if (sound && wrong.Length == 0 && result.SelectMany(r => r.Areas).Distinct().Count() == areas.Count) return result;
             // Where something is missing, Rhino left out a cell. It gets that place as well next time.
-            missing.AddRange(wrong.Where(p => Covering(p).Length > 0)); foreach (var face in faces) face.Dispose();
+            missing.AddRange(wrong.Where(p => Covering(p).Length > 0)); foreach (var face in faces) face.Dispose(); fine *= .5;
         }
         throw new SectionFailure("Style-compatible region union failed.", reusable: false);
     }

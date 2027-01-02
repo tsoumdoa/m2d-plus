@@ -113,6 +113,15 @@ public sealed class ShapeCutTests
         var region = Assert.Single(Cut(Solid(Along(outline)), Across(new(0, 1, 0), new(0, 15, 0))).InView!.Regions); Assert.Equal(4000, region.Area, 1e-2); Assert.InRange(Assert.Single(region.Loops).Faces.Length, 4, 5);
     }
 
+    /// <summary>Each of its sides lies close to what is left of the side across, but the taper is half a millimetre wide.</summary>
+    [Theory, InlineData(1), InlineData(1200)]
+    public void ALongTaperOfManySidesStays(int sides)
+    {
+        (double X, double Z)[] outline = [(0, 0), (100, 0), (100, 50), .. Enumerable.Range(0, sides + 1).Select(k => (1300 - 1200d * k / sides, 50 + .6 * k / sides)), (100, 100), (0, 100)];
+        var region = Assert.Single(Cut(Solid(Along(outline)), Across(new(0, 1, 0), new(0, 15, 0))).InView!.Regions); Assert.Equal(10360, region.Area, .01);
+        var x = Assert.Single(region.Loops).Points.Where((_, i) => i % 2 == 1).ToArray(); Assert.InRange(x.Max() - x.Min(), 1290, 1300.001);
+    }
+
     [Fact]
     public void EachPartIsJudgedByItself()
     {

@@ -167,6 +167,24 @@ public sealed class SectionRegionTests(RhinoHost host)
         Healthy(wall); var region = Assert.Single(wall.Regions); Assert.Equal(new[] { "a", "b" }, region.SourceIds); Assert.InRange(region.Area - 2000 * 200, -1, 1);
     });
 
+    /// <summary>The thicker overlap must not decide how finely Rhino looks for the thinner one.</summary>
+    [RhinoTheory, Trait("Category", "RhinoIntegration"), InlineData(0), InlineData(.41)]
+    public void LayersThatOverlapUnequallyLeaveNoSeam(double angle) => host.Run(() => {
+        Curve Layer(double y0, double y1) { var layer = Rectangle(0, 6000, y0, y1).ToNurbsCurve(); layer.Rotate(angle, Vector3d.ZAxis, Point3d.Origin); return layer; }
+        double[] overlaps = [.05, .1, .15, .2, .24, .26, .3, .4, .5, .6, .72, .9, 1.2];
+        foreach (var first in overlaps) foreach (var second in overlaps)
+        {
+            using var wall = Merged([Cut("a", Layer(-100, 0)), Cut("b", Layer(-first, 32)), Cut("c", Layer(32 - second, 45))]);
+            Healthy(wall); Assert.True(wall.Regions.Count == 1 && Math.Abs(wall.Regions[0].Area - 6000 * 145) < 1, FormattableString.Invariant($"{first} and {second}: {wall.Regions.Count} areas, {wall.Regions.Sum(r => r.Area)}"));
+        }
+    });
+
+    [RhinoTheory, Trait("Category", "RhinoIntegration"), InlineData(.1), InlineData(.24), InlineData(.26), InlineData(.3), InlineData(.4), InlineData(.5), InlineData(.7)]
+    public void TwoThatAlmostCoincideBecomeOne(double off) => host.Run(() => {
+        using var walls = Merged([Plate("a", 0, 3000, 0, 100), Plate("b", off, 3000 + off, off, 100 + off)]);
+        Healthy(walls); Assert.InRange(Assert.Single(walls.Regions).Area - 3000 * 100, -1, 3100 * off + 1);
+    });
+
     [RhinoFact, Trait("Category", "RhinoIntegration")]
     public void AThinOverlapFarAwayLeavesNoSeam() => host.Run(() => {
         // The square is a kilometre away, and the origin lies between them.
@@ -197,10 +215,10 @@ public sealed class SectionRegionTests(RhinoHost host)
     });
 
     /// <summary>Here Rhino divides along the border of the first area only. What it leaves out shows beside that border, and is asked for again.</summary>
-    [RhinoTheory, Trait("Category", "RhinoIntegration"), InlineData(100, 50, 150), InlineData(6000, 0, 6020)]
-    public void WhatRhinoLeavesOutIsFoundAgain(double a, double b0, double b1) => host.Run(() => {
-        var asked = 0; using var result = Merged([Plate("a", 0, a, 0, 100), Plate("b", b0, b1, 0, 100)], (curves, plane, tolerance) => { asked++; return Curve.CreateBooleanRegions(curves.Take(1), plane, false, tolerance); });
-        Healthy(result); var region = Assert.Single(result.Regions); Assert.Equal(new[] { "a", "b" }, region.SourceIds); Assert.Equal(100 * b1, region.Area, 1e-3); Assert.Equal(2, asked);
+    [RhinoTheory, Trait("Category", "RhinoIntegration"), InlineData(100, 50, 150, 0, 100, 15000), InlineData(6000, 0, 6020, 0, 100, 602000), InlineData(1000, 470, 530, -200, 300, 124000)]
+    public void WhatRhinoLeavesOutIsFoundAgain(double a, double x0, double x1, double y0, double y1, double area) => host.Run(() => {
+        var asked = 0; using var result = Merged([Plate("a", 0, a, 0, 100), Plate("b", x0, x1, y0, y1)], (curves, plane, tolerance) => { asked++; return Curve.CreateBooleanRegions(curves.Take(1), plane, false, tolerance); });
+        Healthy(result); var region = Assert.Single(result.Regions); Assert.Equal(new[] { "a", "b" }, region.SourceIds); Assert.Equal(area, region.Area, 1e-3); Assert.Equal(2, asked);
     });
 
     /// <summary>Everything that is cut is in the result, and nothing else.</summary>

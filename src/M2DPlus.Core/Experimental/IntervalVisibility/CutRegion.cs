@@ -150,7 +150,9 @@ public sealed record CutRegion(CutLoop[] Loops, double Area)
             int before = (i + points.Count - 2) % points.Count, after = (i + 2) % points.Count; if (round(faces[before / 2]) >= 0 || round(faces[i / 2]) >= 0) continue;
             double ax = points[before] - points[i], ay = points[before + 1] - points[i + 1], bx = points[after] - points[i], by = points[after + 1] - points[i + 1], a = ax * ax + ay * ay, b = bx * bx + by * by, beside = ax * by - ay * bx;
             if (ax * bx + ay * by <= 0 || beside * beside >= shortest * shortest * Math.Max(a, b)) continue;
-            // The longer side stays, up to where the shorter one ended. When both ended in one place, one corner is enough there.
+            // The longer side stays, up to beside the end of the shorter one. That end moves onto it, or step by step a taper of many sides would be lost as well.
+            // When both ended in one place, one corner is enough there.
+            var (end, t, dx, dy) = a < b ? (before, (ax * bx + ay * by) / b, bx, by) : (after, (ax * bx + ay * by) / a, ax, ay); (points[end], points[end + 1]) = (points[i] + t * dx, points[i + 1] + t * dy);
             if (a < b) faces[before / 2] = faces[i / 2]; points.RemoveRange(i, 2); faces.RemoveAt(i / 2); (before, after) = ((i + points.Count - 2) % points.Count, i % points.Count);
             if (Near(points[after], points[after + 1], before)) { faces[before / 2] = faces[after / 2]; points.RemoveRange(after, 2); faces.RemoveAt(after / 2); }
             if (points.Count < 6) return null; i = -2;
