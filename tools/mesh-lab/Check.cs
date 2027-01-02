@@ -62,6 +62,22 @@ internal static class Check
         return (missing, extra);
     }
 
+    /// <summary>Places along a curve, both ends of each piece included.</summary>
+    internal static IEnumerable<V3> Places(CurveData c, int parts)
+    {
+        for (var s = c.Degree - 1; s < c.Count - 1; s++)
+            for (var k = 0; k <= parts && c.Knots[s + 1] > c.Knots[s]; k++)
+            {
+                var d = c.Points[(4 * (s - c.Degree + 1))..(4 * (s + 2))]; var t = c.Knots[s] + (c.Knots[s + 1] - c.Knots[s]) * k / parts;
+                for (var r = 1; r <= c.Degree; r++) for (var j = c.Degree; j >= r; j--)
+                {
+                    double low = c.Knots[s - c.Degree + j], high = c.Knots[s + j - r + 1], x = (t - low) / (high - low);
+                    for (var i = 0; i < 4; i++) d[4 * j + i] = (1 - x) * d[4 * j - 4 + i] + x * d[4 * j + i];
+                }
+                yield return new V3(d[^4], d[^3], d[^2]) * (1 / d[^1]);
+            }
+    }
+
     private static double ToLine(V3 p, V3 a, V3 b)
     {
         V3 d = b - a, o = p - a; var square = V3.Dot(d, d);
@@ -147,10 +163,12 @@ internal static class Check
         public int CompareTo(V3 o) => (X, Y, Z).CompareTo((o.X, o.Y, o.Z));
     }
 
-    private sealed class Surface
+    /// <summary>The exact surface of one face. For one thread.</summary>
+    internal sealed class Surface
     {
         private readonly SurfaceData _s; private readonly FaceData _face;
         private readonly double _u0, _u1, _v0, _v1, _tolerance; // the part inside the trims
+        private readonly bool _isRoundU, _isRoundV; // it ends where it starts
         private readonly (double U, double V, V3 P)[] _seeds;
         private readonly double[] _us, _vs;
         private List<(double U, double V, double U1, double V1, V3 P, V3 P1)>? _sides; // the trims as straight pieces
@@ -173,6 +191,7 @@ internal static class Check
             _seeds = new (double, double, V3)[us.Length * vs.Length]; var k = 0;
             foreach (var u in us) foreach (var v in vs) { At(u, v, out var p, out var du, out var dv); if (V3.Cross(du, dv).Length > 1e-9 * du.Length * dv.Length) _seeds[k++] = (u, v, p); } // not at a pole
             Array.Resize(ref _seeds, k);
+            double u0 = (_u0 + _u1) / 2, v0 = (_v0 + _v1) / 2; _isRoundU = (P(_u1, v0) - P(_u0, v0)).Length < .01 * tolerance; _isRoundV = (P(u0, _v1) - P(u0, _v0)).Length < .01 * tolerance;
         }
 
         private static double[] Places(double[] knots, int degree, double from, double to, int times = 1)
@@ -379,11 +398,95 @@ internal static class Check
             for (i = i < 0 ? ~i : i + 1; i < places.Length && places[i] < Math.Max(from, to); i++) yield return (places[i] - from) / (to - from);
         }
 
-        private bool IsInside(double u, double v)
+        private bool IsInside(double u, double v) => IsInside(u, Row(v));
+        private static bool IsInside(double u, double[] row) => row.Count(at => u < at) % 2 == 1;
+
+        /// <summary>Where a row across the parameters crosses the trims.</summary>
+        private double[] Row(double v) => [.. Sides.Where(s => s.V > v != s.V1 > v).Select(s => s.U + (s.U1 - s.U) * (v - s.V) / (s.V1 - s.V))];
+
+        /// <summary>The furthest that a curve is from the surface, and with a view in the drawing from the true outline.</summary>
+        internal (double Off, double Beside) Follows(CurveData curve, V3? view = null)
         {
-            var inside = false;
-            foreach (var (a, b, a1, b1, _, _) in Sides) if (b > v != b1 > v && u < a + (a1 - a) * (v - b) / (b1 - b)) inside = !inside;
-            return inside;
+            double off = 0, beside = 0; (double U, double V)? last = null;
+            foreach (var p in Check.Places(curve, 7))
+            {
+                var d = double.MaxValue; (double U, double V) at = default;
+                if (last is { } l) d = Near(p, l.U, l.V, out at);
+                if (d > _tolerance) at = Search(p, out d);
+                off = Math.Max(off, d); last = at;
+                if (view is { } d1) beside = Math.Max(beside, Beside(at.U, at.V, d1));
+            }
+            return (off, beside);
+        }
+
+        /// <summary>Places on the true outline inside the face: between any two neighbours of a fine grid that show different sides.</summary>
+        internal IEnumerable<V3> Outline(V3 view) => Changes((_, n) => V3.Dot(n, view), 1e-5);
+
+        /// <summary>Places inside the face on the true cut with a plane.</summary>
+        internal IEnumerable<V3> Cut(V3 origin, V3 normal) => Changes((p, _) => V3.Dot(p - origin, normal), .01 * _tolerance);
+
+        private V3 P(double u, double v) { At(u, v, out var p, out _, out _); return p; }
+
+        /// <summary>The cosine between the normal and a view. There is none at a pole.</summary>
+        private double Cosine(double u, double v, V3 view) { At(Math.Clamp(u, _u0, _u1), Math.Clamp(v, _v0, _v1), out _, out var du, out var dv); var n = V3.Cross(du, dv); return V3.Dot(n, view) / n.Length; }
+
+        /// <summary>How far a place is from the outline in the drawing. The outline goes through a circle around it when the surface shows both
+        /// its sides there. Along the view that may be a wide circle and still no distance in the drawing. Where the surface is seen edge-on
+        /// within 0.0001, it is on the outline within 0.005 mm for any radius up to a kilometre.</summary>
+        private double Beside(double u, double v, V3 view)
+        {
+            At(u, v, out var p, out var du, out var dv); double e = V3.Dot(du, du), f = V3.Dot(du, dv), g = V3.Dot(dv, dv), square = e * g - f * f, half = (_u1 - _u0) / 2;
+            double x = V3.Dot(view, du), y = V3.Dot(view, dv), least = double.PositiveInfinity, here = Cosine(u, v, view); if (Math.Abs(here) <= 1e-4) return 0;
+            // The first one is along the view, and mostly it is enough. A pole shows no side of its own, so there it must be both sides.
+            for (var i = 0; i < 16 && least > .1 * _tolerance; i++)
+            {
+                double inside = 0;
+                for (var circle = .001 * _tolerance; circle < 100 * least && circle < 1e4 * _tolerance; circle *= 1.25)
+                {
+                    if (double.IsNaN(here) ? Enumerable.Range(0, 16).Select(k => Look(k, circle).Side).Distinct().Count() == 1 : Look(i, circle).Side == Math.Sign(here)) { inside = circle; continue; }
+                    for (var round = 0; round < 12 && !double.IsNaN(here); round++) { var middle = (inside + circle) / 2; if (Look(i, middle).Side == Math.Sign(here)) inside = middle; else circle = middle; }
+                    least = Math.Min(least, Look(i, circle).Far); break;
+                }
+            }
+            return least;
+
+            (int Side, double Far) Look(int i, double circle)
+            {
+                var (sin, cos) = Math.SinCos(Math.PI * i / 8); double turn = sin / Math.Sqrt(square), a = circle * (cos * (x * g - y * f) / square - turn * y), b = circle * (cos * (y * e - x * f) / square + turn * x);
+                // At a pole, or this close to it, the circle goes all the way around.
+                if (!(circle < half * Math.Sqrt(e))) (a, b) = (cos * half, sin * circle / Math.Max(du.Length, dv.Length));
+                double u1 = Within(u + a, _u0, _u1, _isRoundU), v1 = Within(v + b, _v0, _v1, _isRoundV), side = Cosine(u1, v1, view); var d = P(u1, v1) - p;
+                return (double.IsNaN(side) || Math.Abs(side) <= 2e-6 ? 0 : Math.Sign(side), (d - view * V3.Dot(d, view)).Length);
+            }
+            static double Within(double x, double low, double high, bool isRound) => isRound && x < low ? Math.Max(low, x + high - low) : isRound && x > high ? Math.Min(high, x + low - high) : Math.Clamp(x, low, high);
+        }
+
+        private (double U, double V, V3 P, V3 N, bool IsInside)[,]? _grid;
+
+        /// <summary>Where a value of place and normal goes from above zero to below it. So near to zero its sign says nothing.</summary>
+        private IEnumerable<V3> Changes(Func<V3, V3, double> value, double nothing)
+        {
+            if (_grid is null)
+            {
+                // Not at the same places as the triangles.
+                double[] us = [.. Places(_s.KnotsU, _s.DegreeU, _u0, _u1, 6).Skip(1).SkipLast(1).Select(u => u + 1e-4 * (_u1 - _u0))], vs = [.. Places(_s.KnotsV, _s.DegreeV, _v0, _v1, 6).Skip(1).SkipLast(1).Select(v => v + 1e-4 * (_v1 - _v0))];
+                _grid = new (double, double, V3, V3, bool)[us.Length, vs.Length];
+                for (var j = 0; j < vs.Length; j++) { var row = Row(vs[j]); for (var i = 0; i < us.Length; i++) { var (p, n) = Of(us[i], vs[j]); _grid[i, j] = (us[i], vs[j], p, n, IsInside(us[i], row)); } }
+            }
+            int Side(int i, int j) => i < _grid.GetLength(0) && j < _grid.GetLength(1) && _grid[i, j] is { IsInside: true } at && value(at.P, at.N) is var x && Math.Abs(x) > nothing ? Math.Sign(x) : 0;
+            for (var i = 0; i < _grid.GetLength(0); i++) for (var j = 0; j < _grid.GetLength(1); j++)
+            {
+                var side = Side(i, j); if (side == 0) continue;
+                foreach (var (i1, j1) in new[] { (i + 1, j), (i, j + 1) })
+                {
+                    if (Side(i1, j1) != -side) continue;
+                    double lo = 0, hi = 1, du = _grid[i1, j1].U - _grid[i, j].U, dv = _grid[i1, j1].V - _grid[i, j].V, u = _grid[i, j].U, v = _grid[i, j].V;
+                    for (var round = 0; round < 20; round++) { var mid = (lo + hi) / 2; var (p, n) = Of(u + du * mid, v + dv * mid); if (value(p, n) > 0 == side > 0) lo = mid; else hi = mid; }
+                    if (IsInside(u + du * lo, v + dv * lo)) yield return P(u + du * lo, v + dv * lo);
+                }
+            }
+
+            (V3, V3) Of(double u, double v) { At(u, v, out var p, out var du, out var dv); var n = V3.Cross(du, dv); return (p, n * (1 / n.Length)); }
         }
 
         internal double ToBoundary(V3 p) => Sides.Min(s => ToLine(p, s.P, s.P1));

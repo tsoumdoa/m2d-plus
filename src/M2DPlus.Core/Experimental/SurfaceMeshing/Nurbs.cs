@@ -123,6 +123,22 @@ internal sealed class CurveEvaluator(Effort effort)
         DD = (a2 - D * (2 * w1) - P * w2) * (1 / w);
     }
 
+    /// <summary>The parameter between two others where the curve comes closest to a point.</summary>
+    internal double Closest(Vec point, double lo, double hi)
+    {
+        var t = (lo + hi) / 2;
+        for (var round = 0; round < 20; round++)
+        {
+            At(t, 1);
+            var square = Vec.Dot(D, D);
+            if (square == 0) break;
+            var next = Math.Clamp(t + Vec.Dot(point - P, D) / square, lo, hi);
+            if (Math.Abs(next - t) <= 1e-12 * (End - Start)) break;
+            t = next;
+        }
+        return t;
+    }
+
     private static Vec Sum(ReadOnlySpan<double> points, int size, ReadOnlySpan<double> n, out double w)
     {
         double x = 0, y = 0, z = 0; w = 0;
