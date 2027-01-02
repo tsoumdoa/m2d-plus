@@ -187,6 +187,21 @@ public sealed class SectionRegionTests(RhinoHost host)
         }
     });
 
+    [RhinoTheory, Trait("Category", "RhinoIntegration")]
+    [InlineData(-2, 2, 2, 2 * Math.PI)] // all of it inside the crop
+    [InlineData(-2, 0, 1, Math.PI)]     // the crop halves it
+    [InlineData(3, 4, 0, 0)]            // none of it
+    public void OpenGeometryIsCutWhereItLiesInTheCrop(double from, double to, double sheetLength, double cylinderLength) => host.Run(() => {
+        using var surface = new PlaneSurface(Plane.WorldZX, new Interval(-1, 1), new Interval(-1, 1)); using var sheet = surface.ToBrep();
+        using var cylinder = new Cylinder(new Circle(new Plane(new Point3d(0, 0, -1), Vector3d.ZAxis), 1), 2).ToBrep(false, false);
+        foreach (var (source, length) in new[] { (sheet, sheetLength), (cylinder, cylinderLength) })
+        {
+            using var result = SectionRegionEngine.Compute(new[] { Source(source) }, Request with { Crop = Rectangle(from, to, -2, 2) });
+            Healthy(result); Assert.Equal(length, result.Regions.Sum(r => Assert.Single(r.Loops).Curve.GetLength()), 6);
+            Assert.All(result.Regions, r => { Assert.Null(r.Hatch); Assert.Equal(SectionStatus.OutlineOnly, r.Status); });
+        }
+    });
+
     [RhinoFact, Trait("Category", "RhinoIntegration")]
     public void DisconnectedBrepOnOppositeSidesIsNotACut() => host.Run(() => {
         using var a = Box(z0: -2, z1: -1); using var b = Box(z0: 1, z1: 2); a.Append(b);
