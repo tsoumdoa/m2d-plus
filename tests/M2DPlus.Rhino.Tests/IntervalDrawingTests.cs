@@ -104,6 +104,27 @@ public sealed class IntervalDrawingTests(RhinoHost host)
         using var presented = DrawingPresentation.Apply(batch, batch.Identity, [view], []); Assert.Equal(200, Assert.Single(presented.Views[0].Regions).Region.Area, 6);
     });
 
+    /// <summary>Beams and slabs with two bent sides, at any place and in any direction. Rounding moves the ends of an arc whose centre is far away, or that is short
+    /// and flat, and for Rhino the border of such a cut was open.</summary>
+    [RhinoFact] public void ACutBetweenArcsIsFilled() => host.Run(() =>
+    {
+        using var doc = Document(.1); var random = new Random(3); var open = new List<string>(); double Between(double least, double most) => least * Math.Pow(most / least, random.NextDouble()); double Any(double most) => (2 * random.NextDouble() - 1) * most;
+        for (var n = 0; n < 80; n++)
+        {
+            double length = Between(5, 5000), half = length / 2, high = Math.Min(Between(.03, 30), length / 4), wide = Between(10, 1000); using var outline = new PolyCurve();
+            Curve Side(Point3d from, Point3d over, Point3d to) { var side = new ArcCurve(new Arc(from, over, to)).ToNurbsCurve(); side.SetStartPoint(from); side.SetEndPoint(to); return side; }
+            Point3d a = new(-half, 0, 0), b = new(half, 0, 0), c = new(half, wide, 0), d = new(-half, wide, 0);
+            foreach (var part in new[] { Side(a, new(0, high, 0), b), new LineCurve(b, c), Side(c, new(0, wide + high, 0), d), new LineCurve(d, a) }) { Assert.True(outline.Append(part)); part.Dispose(); }
+            using var sides = Surface.CreateExtrusion(outline, Vector3d.ZAxis * 100); using var tube = sides.ToBrep(); using var body = tube.CapPlanarHoles(.001); Assert.True(body.IsSolid);
+            var place = Transform.Translation(Any(1e5), Any(1e5), Any(1e4)) * Transform.Rotation(Any(3), new Vector3d(Any(1), Any(1), Any(1)), Point3d.Origin); body.Transform(place); var plane = new Plane(new Point3d(0, 0, 50), Vector3d.ZAxis); plane.Transform(place);
+            using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(body, [0], "body")]); var view = View(scene.Value, new Box(plane, new Interval(-6000, 6000), new Interval(-6000, 6000), new Interval(-500, 0)));
+            using var batch = Solve(scene.Value, view); using var presented = DrawingPresentation.Apply(batch, batch.Identity, [view], []); var cut = presented.Views[0].Regions.SingleOrDefault()?.Region;
+            if (cut is { Hatch: not null } && Math.Abs(cut.Area - length * wide) < .1 + 1e-4 * length * wide && Assert.Single(cut.Loops).Curve.IsClosed) continue;
+            open.Add(FormattableString.Invariant($"{length:G4} long, {wide:G4} wide, radius {(half * half + high * high) / (2 * high):G3}: {(cut is null ? "not filled" : $"area {cut.Area:G6}")}"));
+        }
+        Assert.True(open.Count == 0, string.Join("\n", open));
+    });
+
     /// <summary>Move, add, delete and back again, up to three at once.</summary>
     [RhinoTheory] [InlineData(true, true)] [InlineData(false, true)] [InlineData(false, false)]
     public void EditsEndInTheSameDrawingAsFromScratch(bool plan, bool hidden) => host.Run(() =>
