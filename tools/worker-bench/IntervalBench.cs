@@ -35,12 +35,12 @@ internal static class IntervalBench
         try { mutex.WaitOne(); } catch (AbandonedMutexException) { }
         var request = args.FirstOrDefault(a => a.StartsWith("--view-request=", StringComparison.Ordinal))?[15..];
         var only = args.Contains("--m2d-only");
-        try { Measure(model, label, viewName, request, folder, repeats, !only && !args.Contains("--no-hld"), !only, args.Contains("--proxy"), args.Contains("--edits")); }
+        try { Measure(model, label, viewName, request, folder, repeats, !only && !args.Contains("--no-hld"), !only, args.Contains("--proxy"), args.Contains("--edits"), args.Contains("--export")); }
         catch (Exception error) { Write(Path.Combine(folder, "failure.json"), new { label, viewName, Error = error.ToString() }); throw; }
         finally { mutex.ReleaseMutex(); }
     }
 
-    private static void Measure(string model, string label, string viewName, string? viewRequest, string folder, int repeats, bool withHld, bool withRaster, bool proxy, bool edits)
+    private static void Measure(string model, string label, string viewName, string? viewRequest, string folder, int repeats, bool withHld, bool withRaster, bool proxy, bool edits, bool export)
     {
         using var core = new Rhino.Runtime.InProcess.RhinoCore(["/nosplash", "/notemplate"], Rhino.Runtime.InProcess.WindowStyle.NoWindow);
         using var doc = RhinoDoc.OpenHeadless(model) ?? throw new IOException("Cannot open model label " + label);
@@ -73,6 +73,11 @@ internal static class IntervalBench
         if (edits)
         {
             EditBench.Run(scene, request, folder, repeats);
+            return;
+        }
+        if (export)
+        {
+            IntervalExport.Run(doc, request, folder, plan.CapBytes);
             return;
         }
         if (proxy)

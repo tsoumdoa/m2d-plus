@@ -30,6 +30,7 @@ internal static class Program
             if(args[0]=="mesh-check"){MeshCheck.Run(args);return 0;}
             if(args[0]=="mesh-export"){MeshCheck.Export(args);return 0;}
             if(args[0]=="m2d-bench"){IntervalBench.Bench(args);return 0;}
+            if(args[0]=="component-bench"){ComponentBench.Run(args);return 0;}
             if(args[0]=="raster-poc"){RasterBench.Run(args);return 0;}
             if(args[0]=="raster-stage2-compare"){RasterBench.CompareStage2(args[2],args[3],args[4]);return 0;}
             if(args[0]=="raster-rays"){RasterRays.Run(args[2],args[3],args[4],args.Length>5?args[5]:null);return 0;}

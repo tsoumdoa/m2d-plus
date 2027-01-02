@@ -26,6 +26,9 @@ internal static class IntervalProjection
     internal const string Meshing = IntervalPolicy.Label + " meshing", Edges = IntervalPolicy.Label + " edges",
         Outlines = IntervalPolicy.Label + " silhouettes", Lines = IntervalPolicy.Label + " classification";
 
+    /// <summary>Sees what the engine is given. Only the bench sets it.</summary>
+    internal static Action<RasterBuffer.Triangle[], IReadOnlyList<IntervalLine>, double>? Given;
+
     internal static Result Solve(IReadOnlyList<VisibilityInput> inputs, ViewRequest view, Rectangle3d frame, double tolerance, double angle,
         double millimetresPerUnit, int threads, bool parallelNative, long budgetBytes, PhaseTimings phases, CancellationToken token, DrawingGeometry? store = null)
     {
@@ -97,8 +100,9 @@ internal static class IntervalProjection
                 { var p = batch.Local(point.Location); pointLine[i] = lines.Count; lines.Add(new([p.X, p.Y, p.Z])); }
 
             var held = checked(batch.RetainedBytes + sampleBytes);
+            Given?.Invoke(batch.Triangles, lines, tolerance);
             var solved = IntervalEngine.Solve(batch.Triangles, lines, tolerance, threads,
-                budgetBytes - held - batch.CandidateBytes, token, store?.Cells);
+                budgetBytes - held - batch.CandidateBytes, token);
             batch.RetainedBytes = checked(held + solved.EstimatedBytes);
 
             var pieces = solved.Pieces; var first = new int[lines.Count + 1];
