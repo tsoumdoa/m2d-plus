@@ -208,6 +208,14 @@ public sealed class SectionRegionTests(RhinoHost host)
         Healthy(frame); var region = Assert.Single(frame.Regions); Assert.Equal(2, region.Loops.Count); Assert.False(MaterialAt(region, 500, 500)); Assert.InRange(region.Area - (1000 * 1000 - 900 * 900), -1, 1);
     });
 
+    /// <summary>In metres. Rhino makes no fill when a hole is less than 0.001 from another border, whatever the units are.</summary>
+    [RhinoTheory, Trait("Category", "RhinoIntegration"), InlineData(.40048, .0008, 0), InlineData(.4004, .0006, 0), InlineData(.40048, .0008, .5236)]
+    public void AThinDividerLeavesTheFrameItsFill(double length, double width, double angle) => host.Run(() => {
+        Curve Box(double x, double y) { var box = Rectangle(-.5 * x, .5 * x, -.5 * y, .5 * y).ToNurbsCurve(); box.Rotate(angle, Vector3d.ZAxis, Point3d.Origin); return box; }
+        using var window = Merged([Cut("frame", Box(1, 1), Box(.4, .4)), Cut("divider", Box(length, width))], tolerance: .0005);
+        Healthy(window); Assert.Equal(2, window.Regions.Count(r => r.Hatch is not null)); Assert.Contains(window.Diagnostics, d => d.Message.Contains("keeps its separate"));
+    });
+
     [RhinoTheory, Trait("Category", "RhinoIntegration"), InlineData(0), InlineData(.01)]
     public void ABrickWallBecomesOneArea(double joint) => host.Run(() => {
         using var wall = Merged([.. Enumerable.Range(0, 60).Select(i => (X: 100 * (i % 6) + 50 * (i / 6 % 2), Y: 40 * (i / 6))).Select((b, i) => Plate($"{i}", b.X, b.X + 100 - joint, b.Y, b.Y + 40 - joint))]);

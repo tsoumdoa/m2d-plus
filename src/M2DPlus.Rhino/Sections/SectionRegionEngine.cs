@@ -507,18 +507,21 @@ public static class SectionRegionEngine
             foreach (var group in groups.SelectMany(g => Touching(g, request)))
             {
                 if (group.Count == 1) { merged.Add(group[0]); continue; }
-                var borders = group.SelectMany(c => c.Boundary()).Select(l => l.Curve).ToArray();
+                var borders = group.SelectMany(c => c.Boundary()).Select(l => l.Curve).ToArray(); var first = merged.Count;
                 try
                 {
                     merged.AddRange(SectionUnion.Join(group.ConvertAll(c => c.Face), borders, request, arrangement).ConvertAll(j => new Candidate(j.Face,
                         j.Areas.SelectMany(k => group[k].Sources).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(), group[0].Style,
                         j.Areas.SelectMany(k => group[k].Physical).Select(c => c.DuplicateCurve()).ToArray())));
+                    // Rhino makes no fill when a hole is less than 0.001 from another border, whatever the units are. Left apart, the areas keep theirs.
+                    foreach (var area in merged.Skip(first)) TryFill(area, request);
                     spent.AddRange(group);
                 }
                 catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
                 {
                     Services.ReuseScope.Caught(ex);
-                    merged.AddRange(group);
+                    foreach (var area in merged.Skip(first)) area.Dispose();
+                    merged.RemoveRange(first, merged.Count - first); merged.AddRange(group);
                     result.Diagnostics.Add(new(SectionPolicy.MembershipKey(group.SelectMany(c => c.Sources).Distinct().Order().ToArray()), SectionStatus.Crossing,
                         $"Style-compatible merge refused: {ex.Message}; this style group keeps its separate certified faces."));
                 }
@@ -532,6 +535,14 @@ public static class SectionRegionEngine
             foreach (var candidate in merged) candidate.Dispose();
             throw;
         }
+    }
+
+    /// <summary>Fails where Rhino cannot make the fill of an area.</summary>
+    private static void TryFill(Candidate area, SectionRequest request)
+    {
+        var loops = area.Boundary();
+        try { SectionHatches.Build(loops, area.Style, request.Plane, request.PatternPlane)?.Dispose(); }
+        finally { foreach (var loop in loops) loop.Dispose(); }
     }
 
     /// <summary>The areas in groups whose boxes touch, directly or by way of others.</summary>
