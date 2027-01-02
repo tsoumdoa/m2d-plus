@@ -135,6 +135,70 @@ public sealed class SectionRegionTests(RhinoHost host)
         Assert.DoesNotContain(separate.Diagnostics, d => d.Message.Contains("overlapping incompatible"));
     });
 
+    private static SectionRegion Cut(string id, Curve border, params Curve[] holes)
+    {
+        using var area = AreaMassProperties.Compute(holes.Prepend(border));
+        return new(id, holes.Prepend(border).Select((c, i) => new SectionLoop(c, i > 0, [new(c.DuplicateCurve(), EdgeOrigin.PhysicalCut)])).ToArray(), null, [id], SectionStyleSnapshot.Default(), SectionStatus.Crossing, area.Area, null);
+    }
+    private static SectionRegion Plate(string id, double x0, double x1, double y0, double y1) => Cut(id, Rectangle(x0, x1, y0, y1).ToNurbsCurve());
+    private static SectionRegion Post(string id, double x, double y, double radius) => Cut(id, new ArcCurve(new Circle(new Point3d(x, y, 0), radius)));
+    private static SectionResult Merged(IReadOnlyList<SectionRegion> cuts, Func<Curve[], Plane, double, CurveBooleanRegions?>? arrangement = null)
+    {
+        try { return SectionRegionEngine.Restyle(cuts, new(Plane.WorldXY, .5, .0087, Cuts: CutMode.Merge), arrangement); } finally { foreach (var cut in cuts) cut.Dispose(); }
+    }
+
+    // In millimetres, with the tolerance of a house: half a millimetre.
+    [RhinoFact, Trait("Category", "RhinoIntegration")]
+    public void MergingKeepsWhatTouchesNothing() => host.Run(() => {
+        using var apart = Merged([Post("a", 0, 0, 68), Plate("b", 500, 620, 0, 120), Post("c", 1500, 0, 68), Post("d", 0, 900, 20), Plate("e", 1000, 1012, 400, 2400)]);
+        Healthy(apart); Assert.Equal(5, apart.Regions.Count); Assert.InRange(apart.Regions.Sum(r => r.Area) - (2 * 68 * 68 + 20 * 20) * Math.PI - 120 * 120 - 12 * 2000, -1, 1);
+        // Their boxes touch, they do not.
+        using var corner = new PolylineCurve([new(0, 0, 0), new(1000, 0, 0), new(1000, 100, 0), new(100, 100, 0), new(100, 1000, 0), new(0, 1000, 0), new(0, 0, 0)]);
+        using var near = Merged([Cut("wall", corner.DuplicateCurve()), Post("post", 500, 500, 68)]);
+        Healthy(near); Assert.Equal(new[] { "post", "wall" }, near.Regions.Select(r => r.SourceIds.Single()).Order());
+    });
+
+    [RhinoFact, Trait("Category", "RhinoIntegration")]
+    public void MergingKeepsWhatIsThinnerThanTheTolerance() => host.Run(() => {
+        // They overlap by 0.63 mm, so no place in the overlap is as far as the tolerance from its border.
+        using var boards = Merged([Plate("a", 0, 76, 0, 43.12), Plate("b", 0, 76, 42.49, 59.01)]);
+        Healthy(boards); var board = Assert.Single(boards.Regions); Assert.Equal(new[] { "a", "b" }, board.SourceIds); Assert.InRange(board.Area - 76 * 59.01, -1, 1);
+        // What is left of the post on either side of the board is thin.
+        using var through = Merged([Post("post", 0, 0, 20), Plate("board", -10, 10, -100, 100)]);
+        Healthy(through); Assert.True(MaterialAt(Assert.Single(through.Regions), 19.8, 0)); Assert.True(MaterialAt(through.Regions[0], -19.8, 0));
+    });
+
+    [RhinoFact, Trait("Category", "RhinoIntegration")]
+    public void MergingKeepsAHoleBetweenFourAreas() => host.Run(() => {
+        using var frame = Merged([Plate("a", 0, 1000, 0, 50), Plate("b", 0, 1000, 950, 1000), Plate("c", 0, 50, 50, 950), Plate("d", 950, 1000, 50, 950)]);
+        Healthy(frame); var region = Assert.Single(frame.Regions); Assert.Equal(2, region.Loops.Count); Assert.False(MaterialAt(region, 500, 500)); Assert.InRange(region.Area - (1000 * 1000 - 900 * 900), -1, 1);
+    });
+
+    [RhinoFact, Trait("Category", "RhinoIntegration")]
+    public void AreasStayApartWhenRhinoLeavesOneOut() => host.Run(() => {
+        using var result = Merged([Plate("a", 0, 100, 0, 100), Plate("b", 50, 150, 0, 100)], (curves, plane, tolerance) => Curve.CreateBooleanRegions(curves.Take(1), plane, false, tolerance));
+        Healthy(result); Assert.Equal(new[] { "a", "b" }, result.Regions.Select(r => r.SourceIds.Single()).Order()); Assert.All(result.Regions, r => Assert.Equal(10000, r.Area, 1e-6));
+        Assert.Contains(result.Diagnostics, d => d.Message.Contains("keeps its separate certified faces", StringComparison.Ordinal));
+    });
+
+    /// <summary>Everything that is cut is in the result, and nothing else.</summary>
+    [RhinoTheory, Trait("Category", "RhinoIntegration"), InlineData(1), InlineData(2), InlineData(3), InlineData(4)]
+    public void MergingLosesAndAddsNothing(int seed) => host.Run(() => {
+        var random = new Random(seed); double Any(double from, double to) => Math.Round(from + random.NextDouble() * (to - from), 1); var cuts = new List<SectionRegion>(); var isIn = new List<Func<double, double, double>>(); // How deep a place lies in each.
+        for (var i = 0; i < 40; i++)
+        {
+            double x = Any(0, 3000), y = Any(0, 3000);
+            if (i % 3 == 0) { var r = Any(5, 90); cuts.Add(Post($"{i}", x, y, r)); isIn.Add((u, v) => r - Math.Sqrt((u - x) * (u - x) + (v - y) * (v - y))); continue; }
+            double w = Any(5, 60), h = Any(100, 1500); if (i % 2 == 0) (w, h) = (h, w); cuts.Add(Plate($"{i}", x, x + w, y, y + h)); isIn.Add((u, v) => Math.Min(Math.Min(u - x, x + w - u), Math.Min(v - y, y + h - v)));
+        }
+        using var result = Merged(cuts); Healthy(result); Assert.True(result.Regions.Count < 40);
+        for (var k = 0; k < 4000; k++)
+        {
+            double u = Any(-100, 3100), v = Any(-100, 3100), deep = isIn.Max(f => f(u, v)); if (Math.Abs(deep) < 1) continue;
+            Assert.True(result.Regions.Any(r => MaterialAt(r, u, v)) == deep > 0, FormattableString.Invariant($"{u},{v} is {deep} deep"));
+        }
+    });
+
     [RhinoFact, Trait("Category", "RhinoIntegration")]
     public void OverlapUnionPreservesVoidAndIncompatibleOverlapReportsInfo() => host.Run(() => {
         using var tube = Tube(1, .7); using var box = Box(.5, 1.5, -.2, .2);

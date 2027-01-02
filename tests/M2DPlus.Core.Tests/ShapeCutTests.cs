@@ -96,6 +96,16 @@ public sealed class ShapeCutTests
         Assert.Equal([100, 9600], Cut(Solid([.. Box(0, 0, 0, 100, 100, 100), .. Box(40, 40, 40, 60, 60, 60), .. Box(45, 45, 45, 55, 55, 55)]), Level(50)).InView!.Regions.Select(r => Math.Round(r.Area, 6)).Order());
     }
 
+    /// <summary>Where the border goes out and comes back the same way, Rhino makes no hatch of it.</summary>
+    [Theory, InlineData(0), InlineData(1), InlineData(2), InlineData(3)]
+    public void ASpikeInTheBorderIsLeftOut(int first)
+    {
+        (double X, double Z)[] outline = [(0, 0), (100, 0), (100, 40), (50.000004, 40), (50.000002, 40.13), (50, 40), (0, 40)]; outline = [.. outline[first..], .. outline[..first]];
+        var region = Assert.Single(Cut(Solid(Along(outline)), Across(new(0, 1, 0), new(0, 15, 0))).InView!.Regions); Assert.Equal(4000, region.Area, 1e-3);
+        var loop = Assert.Single(region.Loops); var p = loop.Points; for (var i = 0; i < p.Length; i += 2) Assert.DoesNotContain(Enumerable.Range(0, p.Length / 2).Where(k => 2 * k != i), k => Math.Abs(p[2 * k] - p[i]) + Math.Abs(p[2 * k + 1] - p[i + 1]) < 1e-3);
+        Assert.InRange(loop.Faces.Length, 4, 5); Assert.Equal(40, p.Where((_, i) => i % 2 == 0).Max() - p.Where((_, i) => i % 2 == 0).Min(), 1e-3); // z runs to the right
+    }
+
     [Fact]
     public void EachPartIsJudgedByItself()
     {

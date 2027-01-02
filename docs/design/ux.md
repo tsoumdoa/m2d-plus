@@ -750,6 +750,7 @@ With `colour` and `black`, `SectionFillRule` no longer applies: closed solids ar
 outline, as M2D+'s cut policy says. Menu: **Hatch ▸ From section styles / Object colour / Black / None**.
 
 **Merging.** `cuts = merge` merges touching regions only when their resolved styles (or fill colours) are identical.
+Regions that Rhino cannot join stay as they were cut, with a note in Info. None gets lost.
 
 **Info** lists the styles used per view, with counts and the rule that picked them, for example:
 `Styles: "Concrete" (layer Structure::Core) 212 · "Brick" (object) 18 · object colour 976`.

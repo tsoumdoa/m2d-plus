@@ -491,8 +491,7 @@ public static class SectionRegionEngine
         }
     }
 
-    // Build all atomic cells, select those lying in source material, then combine the selected cells.
-    // This preserves holes even where another object's outer loop crosses them.
+    /// <summary>Joins the areas of one style that touch or overlap. Those that cannot be joined stay as they were cut.</summary>
     private static List<Candidate> Merge(List<Candidate> candidates, SectionRequest request, SectionResult result,
         Func<Curve[], Plane, double, CurveBooleanRegions?>? arrangement = null)
     {
@@ -505,63 +504,25 @@ public static class SectionRegionEngine
         var merged = new List<Candidate>(); var spent = new List<Candidate>();
         try
         {
-            foreach (var group in groups)
+            foreach (var group in groups.SelectMany(g => Touching(g, request)))
             {
                 if (group.Count == 1) { merged.Add(group[0]); continue; }
-                var groupStart = merged.Count;
-                var boundaries = group.SelectMany(c => c.Boundary()).Select(l => l.Curve).ToArray();
+                var borders = group.SelectMany(c => c.Boundary()).Select(l => l.Curve).ToArray();
                 try
                 {
-                    using var atomic = arrangement is null ? Curve.CreateBooleanRegions(boundaries, request.Plane, false, request.Tolerance) :
-                        arrangement(boundaries, request.Plane, request.Tolerance);
-                    if (atomic is null) throw new SectionFailure("Style-compatible union arrangement failed.", reusable: false);
-                    var seeds = new List<Point3d>();
-                    for (var i = 0; i < atomic.RegionCount; i++)
-                    {
-                        var loops = atomic.RegionCurves(i);
-                        try
-                        {
-                            var faces = SectionGeometry.PlanarRegions(loops, request);
-                            try { foreach (var face in faces) { var point = SectionGeometry.Interior(face, request.Tolerance); if (group.Any(c => SectionGeometry.Contains(c.Face, point, request.Tolerance))) seeds.Add(point); } }
-                            finally { foreach (var face in faces) face.Dispose(); }
-                        }
-                        finally { foreach (var curve in loops) curve.Dispose(); }
-                    }
-                    using var union = Curve.CreateBooleanRegions(boundaries, request.Plane, seeds, true, request.Tolerance);
-                    if (union is null || union.RegionCount == 0) throw new SectionFailure("Style-compatible region union failed.", reusable: false);
-                    for (var i = 0; i < union.RegionCount; i++)
-                    {
-                        var loops = union.RegionCurves(i);
-                        try
-                        {
-                            var faces = SectionGeometry.PlanarRegions(loops, request);
-                            foreach (var face in faces)
-                            {
-                                var members = group.Where(c => seeds.Any(p => SectionGeometry.Contains(face, p, request.Tolerance) && SectionGeometry.Contains(c.Face, p, request.Tolerance))).ToArray();
-                                var ids = members.SelectMany(c => c.Sources).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-                                if (ids.Length == 0) { face.Dispose(); throw new SectionFailure("Union lost source membership.", reusable: false); }
-                                merged.Add(new(face, ids, group[0].Style, members.SelectMany(c => c.Physical).Select(c => c.DuplicateCurve()).ToArray()));
-                            }
-                        }
-                        finally { foreach (var curve in loops) curve.Dispose(); }
-                    }
-                    var area = merged.Skip(groupStart).Sum(c => c.Area);
-                    var inputArea = group.Sum(c => c.Area);
-                    if (area > inputArea + SectionGeometry.AreaError(inputArea, request.Tolerance) ||
-                        area < group.Max(c => c.Area) - SectionGeometry.AreaError(inputArea, request.Tolerance))
-                        throw new SectionFailure("Union area bounds failed.", reusable: false);
+                    merged.AddRange(SectionUnion.Join(group.ConvertAll(c => c.Face), borders, request, arrangement).ConvertAll(j => new Candidate(j.Face,
+                        j.Areas.SelectMany(k => group[k].Sources).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray(), group[0].Style,
+                        j.Areas.SelectMany(k => group[k].Physical).Select(c => c.DuplicateCurve()).ToArray())));
                     spent.AddRange(group);
                 }
                 catch (Exception ex) when (ex is SectionFailure || ex is ArgumentException || ex is InvalidOperationException)
                 {
                     Services.ReuseScope.Caught(ex);
-                    foreach (var candidate in merged.Skip(groupStart)) candidate.Dispose();
-                    merged.RemoveRange(groupStart, merged.Count-groupStart);
                     merged.AddRange(group);
                     result.Diagnostics.Add(new(SectionPolicy.MembershipKey(group.SelectMany(c => c.Sources).Distinct().Order().ToArray()), SectionStatus.Crossing,
                         $"Style-compatible merge refused: {ex.Message}; this style group keeps its separate certified faces."));
                 }
-                finally { foreach (var curve in boundaries) curve.Dispose(); }
+                finally { foreach (var curve in borders) curve.Dispose(); }
             }
             foreach (var candidate in spent) candidate.Dispose();
             return merged;
@@ -572,6 +533,19 @@ public static class SectionRegionEngine
             throw;
         }
     }
+
+    /// <summary>The areas in groups whose boxes touch, directly or by way of others.</summary>
+    private static IEnumerable<List<Candidate>> Touching(List<Candidate> areas, SectionRequest request)
+    {
+        var toPlane = Transform.PlaneToPlane(request.Plane, Plane.WorldXY); var boxes = areas.ConvertAll(a => a.Bounds(toPlane)); var left = Enumerable.Range(0, areas.Count).ToList();
+        while (left.Count > 0)
+        {
+            var near = left.GetRange(0, 1); left.RemoveAt(0);
+            for (var i = 0; i < near.Count; i++) { var box = boxes[near[i]]; near.AddRange(left.Where(k => !AreApart(box, boxes[k], request.Tolerance))); left.RemoveAll(k => !AreApart(box, boxes[k], request.Tolerance)); }
+            near.Sort(); yield return near.ConvertAll(k => areas[k]);
+        }
+    }
+    private static bool AreApart(BoundingBox a, BoundingBox b, double tolerance) => a.Min.X > b.Max.X + tolerance || b.Min.X > a.Max.X + tolerance || a.Min.Y > b.Max.Y + tolerance || b.Min.Y > a.Max.Y + tolerance;
 
     internal const string OverlapRemark = "Info: overlapping incompatible fills retained separately in stable source order.";
     internal const string OverlapFailure = "Cannot classify incompatible fill overlap.";
@@ -588,8 +562,7 @@ public static class SectionRegionEngine
         for (var j = i + 1; j < candidates.Count; j++)
         {
             var a = candidates[i]; var b = candidates[j];
-            if (bounds[i].Min.X > bounds[j].Max.X + request.Tolerance || bounds[j].Min.X > bounds[i].Max.X + request.Tolerance ||
-                bounds[i].Min.Y > bounds[j].Max.Y + request.Tolerance || bounds[j].Min.Y > bounds[i].Max.Y + request.Tolerance) continue;
+            if (AreApart(bounds[i], bounds[j], request.Tolerance)) continue;
             if (SectionPolicy.Compatible(a.OverlapStyle ?? a.Style, b.OverlapStyle ?? b.Style)) continue;
             var aLoops = a.Boundary().Select(l => l.Curve).ToArray();
             var bLoops = b.Boundary().Select(l => l.Curve).ToArray();

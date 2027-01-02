@@ -32,7 +32,7 @@ public sealed record CutRegion(CutLoop[] Loops, double Area)
     private static List<CutLoop> Cropped(List<CutLoop> loops, Func<int, int> round, bool solid, DrawnView view)
     {
         foreach (var (a, b, c) in new[] { (1, 0, view.X0), (-1, 0, -view.X1), (0, 1, view.Y0), (0, -1, -view.Y1) }) loops = Clip(loops, round, a, b, c, view.Tolerance, solid);
-        return [.. loops.Select(l => Cleaned(l, view.Mesh / 100)).OfType<CutLoop>()];
+        return [.. loops.Select(l => Cleaned(l, round, view.Mesh / 100)).OfType<CutLoop>()];
     }
 
     /// <summary>Outlines with their holes.</summary>
@@ -132,8 +132,9 @@ public sealed record CutRegion(CutLoop[] Loops, double Area)
         return kept;
     }
 
-    /// <summary>Without the sides that are too short to matter, or null when nothing is left.</summary>
-    private static CutLoop? Cleaned(CutLoop loop, double shortest)
+    /// <summary>Without the sides that are too short to matter, and without spikes between flat faces: there the loop comes back the way it went, and Rhino makes
+    /// no hatch of it. Null when nothing is left.</summary>
+    private static CutLoop? Cleaned(CutLoop loop, Func<int, int> round, double shortest)
     {
         var p = loop.Points; var points = new List<double>(p.Length); var faces = new List<int>(loop.Faces.Length);
         bool Near(double x, double y, int i) => (points[i] - x) * (points[i] - x) + (points[i + 1] - y) * (points[i + 1] - y) < shortest * shortest;
@@ -144,6 +145,15 @@ public sealed record CutRegion(CutLoop[] Loops, double Area)
             points.Add(p[i]); points.Add(p[i + 1]); if (side) faces.Add(loop.Faces[i / 2]);
         }
         while (loop.Closed && points.Count > 2 && Near(points[^2], points[^1], 0)) { points.RemoveRange(points.Count - 2, 2); faces.RemoveAt(faces.Count - 1); }
+        for (var i = 0; loop.Closed && i < points.Count; i += 2)
+        {
+            int before = (i + points.Count - 2) % points.Count, after = (i + 2) % points.Count; if (round(faces[before / 2]) >= 0 || round(faces[i / 2]) >= 0) continue;
+            double ax = points[before] - points[i], ay = points[before + 1] - points[i + 1], bx = points[after] - points[i], by = points[after + 1] - points[i + 1], a = ax * ax + ay * ay, b = bx * bx + by * by, beside = ax * by - ay * bx;
+            if (ax * bx + ay * by <= 0 || beside * beside >= shortest * shortest * Math.Max(a, b)) continue;
+            // The longer side stays, up to where the shorter one ended.
+            if (a < b) faces[before / 2] = faces[i / 2]; points.RemoveRange(i, 2); faces.RemoveAt(i / 2);
+            return points.Count < 6 ? null : Cleaned(new([.. points], [.. faces], true), round, shortest);
+        }
         return points.Count < (loop.Closed ? 6 : 4) ? null : points.Count == p.Length ? loop : new([.. points], [.. faces], loop.Closed);
     }
 }
