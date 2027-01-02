@@ -122,7 +122,7 @@ Fake-machine unit-tested policy outputs at **75% of physical RAM available** and
 | Startup / request / idle | 45 to 120 s / 600 to 3600 s / 120 to 600 s, respectively; finite expert overrides below |
 | Child pipe connection | 30 s retained: the parent creates/listens before child bootstrap; separate from Rhino startup deadline |
 | Manual-bootstrap scheduler fallback | Server has a 4 GiB fallback only when its private budget variable is absent. Production always passes the resolved cap; this is not an additional production limit |
-| Preparation-cache retention | Existing host 128 MiB LRU retained; oversize/live scene leases stay usable, and this is not worker admission or the worker scene lifetime |
+| Preparation-cache retention | Existing host LRU retained, 128 MiB for geometry and 128 MiB for scenes; oversize/live scene leases stay usable, and this is not worker admission or the worker scene lifetime |
 | Confirm owned process death | 10 s retained; never replace a slot whose process death is unconfirmed |
 | Native scheduling | One budgeted native call per process; one shared host batch reservation; HLD always multithreaded |
 | Memory retry | Exactly once, alone, after original workers exit; larger cap only within fresh budget |

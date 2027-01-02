@@ -23,8 +23,11 @@ public enum ObjectRole
     /// <summary>Not in the drawing now but would be after this change: document mode, a visible drawable object; referenced
     /// mode, any object on a layer a layer-name Geometry item matches (added there or moved there), hidden or not.</summary>
     Candidate,
-    /// <summary>A view object the View input uses: a view box, a referenced frame surface or a clipping plane.</summary>
+    /// <summary>A view object the View input uses: a view box or a referenced frame surface.</summary>
     View,
+    /// <summary>A clipping plane the View input uses. It is a view, and objects cut by clipping plane take its section style, its own or
+    /// its layer's.</summary>
+    Plane,
 }
 
 /// <summary>Facets of one object that changed, compared on the host from the old and new state.</summary>
@@ -69,6 +72,8 @@ public enum LayerRole
     Gate = 1 << 1,
     /// <summary>A layer-name Geometry item exists, so layer names and new layers can change what is selected.</summary>
     Pattern = 1 << 2,
+    /// <summary>A clipping plane of the views is on it and may have its section style from it.</summary>
+    Plane = 1 << 3,
 }
 
 [Flags]
@@ -100,12 +105,14 @@ public static class RerunPolicy
 {
     private const ObjectChange Content = ObjectChange.Geometry | ObjectChange.Added | ObjectChange.Deleted |
         ObjectChange.Layer | ObjectChange.Colour | ObjectChange.Section | ObjectChange.Material | ObjectChange.Name | ObjectChange.M2DText;
+    private const ObjectChange Frame = ObjectChange.Geometry | ObjectChange.Added | ObjectChange.Deleted | ObjectChange.Name | ObjectChange.M2DText;
 
     /// <summary>True when this object change must re-run the drawing.</summary>
     public static bool Object(WatchMode mode, ObjectRole role, ObjectChange change) => role switch
     {
-        // Showing or hiding a view object, or any change to its colour or layer, changes nothing the drawing reads.
-        ObjectRole.View => (change & (ObjectChange.Geometry | ObjectChange.Added | ObjectChange.Deleted | ObjectChange.Name | ObjectChange.M2DText)) != 0,
+        // Showing or hiding a view object, or any change to its colour, changes nothing the drawing reads. Nor does its layer, except for the style of a clipping plane.
+        ObjectRole.View => (change & Frame) != 0,
+        ObjectRole.Plane => (change & (Frame | ObjectChange.Section | ObjectChange.Layer)) != 0,
         ObjectRole.Scene => (change & Content) != 0 || mode == WatchMode.Document && (change & ObjectChange.Visibility) != 0,
         ObjectRole.Gated => (change & (Content | ObjectChange.Visibility)) != 0,
         // Something that should now be drawn is missing from the drawing.
@@ -119,6 +126,7 @@ public static class RerunPolicy
         if ((change & LayerChange.Visibility) != 0 && (role & LayerRole.Gate) != 0) return true;
         if ((change & (LayerChange.Colour | LayerChange.Name | LayerChange.Section | LayerChange.Print | LayerChange.Material | LayerChange.Deleted)) != 0
             && (role & LayerRole.Used) != 0) return true;
+        if ((change & LayerChange.Section) != 0 && (role & LayerRole.Plane) != 0) return true;
         return (change & (LayerChange.Name | LayerChange.Added | LayerChange.Deleted)) != 0 && (role & LayerRole.Pattern) != 0;
     }
 

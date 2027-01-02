@@ -916,15 +916,17 @@ generation flag changes and visibility is recomputed.
 | Viewport camera, zoom, display mode, view changes | no (they raise no document change) | no |
 | Object locked / unlocked, selected, other user text, display-mode override | no | no |
 | Object moved to another layer (onto or off a layer-name layer included) | **re-run** | **re-run** |
+| Layer renamed, or put under another layer | **re-run** when it holds drawn objects, or when an item is a layer name | the same, and when it holds objects that it may have kept out (an off parent, a layer of M2D+) |
 | Drawn object's or its layer's colour, print colour / width | **re-run**, no HLD call (preview colours, hatch fill, bake); cut admission must remain unchanged | same |
 | Section style (object or layer), render material (glass) | **re-run** (restyle / glass) | **re-run** |
 | Drawn object's name (Key labels) | **re-run**, no HLD call | **re-run**, no HLD call |
-| An object that is not drawn (another object, an M2D+ bake, a view box's colour or visibility) | no | no, unless it is now visible and drawable: **re-run** |
+| An object that is not drawn (another object, an M2D+ bake, a view box's colour or visibility) | no, unless it was picked and left out: **re-run** | no, unless it is now visible and drawable: **re-run** |
 | Object added | no, unless it is on a layer a layer-name item matches (hidden or not): **re-run** | **re-run** if visible and drawable; hidden objects, bakes and view boxes: no |
-| View object: geometry, name or `m2d.*` user text | **re-run** | **re-run** |
+| View object: geometry, name or `m2d.*` user text, or deleted | **re-run** | **re-run** |
+| Clipping plane used as a view, also by name: its section style (its own, or its layer's when it has none), its layer | **re-run** | **re-run** |
 | Block definition of a drawn instance edited | **re-run** | **re-run** |
-| Hatch pattern table (when a drawn style uses one), tolerance or units | **re-run** | **re-run** |
-| Named views, clipping planes | **re-run** only when a View item is text (a named view, clipping plane name or direction) | same |
+| Hatch pattern table (when a drawn style uses one or a view is a clipping plane), tolerance or units | **re-run** | **re-run** |
+| Named views, other clipping planes | **re-run** only when a View item is text (a named view, clipping plane name or direction) | same |
 
 ¹ Except **parts inside a drawn block instance**: they are drawn as Rhino shows them, so a part's own visibility and its
 layer's on/off (with its parents) re-run the drawing in both modes. Everything selected directly (ids, referenced objects,
@@ -935,7 +937,8 @@ layer names, Grasshopper geometry) is drawn whatever its visibility.
   changes. M2D+ then re-reads the scene and reuses the cached solve (no HLD call) when nothing it draws changed.
 - Interactive Rhino reports changes as events; headless documents can omit them, so the watch also compares a snapshot of
   the same facets under the same policy (at most every 200 ms while reading the scene, and before publishing).
-- Tested by `RerunTests` (solves and HLD calls counted per change, both modes) and `RerunPolicyTests` (the table).
+- Tested by `RerunTests` (solves and HLD calls counted per change, both modes) and `RerunPolicyTests` (the table). `SceneFreshnessTests` makes
+  random changes, also while the scene is read, and compares the scene each time with one read from scratch.
 
 **What a re-run costs** (`RerunTests.SettingsChangesReuseTheCapturedScene`, document and referenced geometry modes):
 
@@ -988,7 +991,8 @@ While a job runs the footer (§1) shows two rows saying **what is being processe
 - **Never blocks, never storms.** Reports from the job are only stored; a 100 ms timer folds the latest into the model
   and the canvas repaints the footer at most 10 times a second (for the shimmer). Only the end of the job wakes the UI thread, so a
   finished drawing shows at once. Nothing during a job redraws Rhino's
-  viewports. Object loading runs in 16 ms slices on the UI thread; fingerprinting, normalisation and the scene build run
+  viewports. Object loading runs in slices of 40 ms on the UI thread, and the window reacts between them. That is long enough to read
+  an edited document again in one or two. Fingerprinting, normalisation and the scene build run
   on background threads (§5.4 timing).
 
 | State | Message | Progress line | Outputs | Preview | Balloon |
@@ -1049,7 +1053,7 @@ Styles: "Concrete" (layer Structure::Core) 212 · "Brick" (object) 18 · object 
 Unresolved: 12 pieces on 3 objects (orange) · Not drawn: 3 Text, 1 Point cloud
 Tolerance 0.001 m (document) · 41 short pieces dropped
 Timing: loading 0.42 s · preparing 0.21 s · drawing 6.12 s · output 0.35 s · total 7.20 s; UI thread busy 0.31 s.
-Objects read: 6,332 in 27 slices, longest 16 ms; Enumerate 33 ms, Objects 120 ms, Sections 45 ms, … Fingerprint 119 ms (background), …
+Objects read: 6,332 in 11 slices, longest 40 ms; Enumerate 33 ms, Objects 120 ms, Sections 45 ms, … Fingerprint 119 ms (background), …
 Left out of Geometry: 2 view boxes (M2D View 02, M2D View 03). View boxes and M2D+ bakes are never drawn or used to hide anything.
 ```
 

@@ -77,6 +77,19 @@ public sealed class RerunPolicyTests
         Assert.False(RerunPolicy.Object(Doc, ObjectRole.View, ObjectChange.Visibility));
         Assert.False(RerunPolicy.Object(Doc, ObjectRole.View, ObjectChange.Colour));
         Assert.False(RerunPolicy.Object(Ref, ObjectRole.View, ObjectChange.Layer));
+        Assert.False(RerunPolicy.Object(Ref, ObjectRole.View, ObjectChange.Section));
+    }
+
+    /// <summary>Objects cut "by clipping plane" take the plane's section style, and that can be its layer's.</summary>
+    [Fact]
+    public void AClippingPlaneAlsoReRunsForItsSectionStyle()
+    {
+        foreach (var change in new[] { ObjectChange.Section, ObjectChange.Layer, ObjectChange.Geometry, ObjectChange.Name, ObjectChange.M2DText, ObjectChange.Added, ObjectChange.Deleted })
+            Assert.True(RerunPolicy.Object(Ref, ObjectRole.Plane, change));
+        foreach (var change in new[] { ObjectChange.Visibility, ObjectChange.Colour, ObjectChange.Material, ObjectChange.ViewportVisibility, ObjectChange.Other })
+            Assert.False(RerunPolicy.Object(Doc, ObjectRole.Plane, change));
+        Assert.True(RerunPolicy.Layer(LayerRole.Plane, LayerChange.Section));
+        Assert.False(RerunPolicy.Layer(LayerRole.Plane, LayerChange.Visibility | LayerChange.Colour | LayerChange.Name | LayerChange.Print));
     }
 
     [Fact]
