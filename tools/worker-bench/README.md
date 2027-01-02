@@ -30,8 +30,10 @@ Current commands (see Program.cs for the complete replay/transport arguments):
   `first.bin` and `edit.bin` for `tools/interval-lab`. The files hold model geometry: keep them outside git.
 - `component-bench <resolver> <label> <view> <worker-directory> <new-file.json> [--edits=3] [--settings=visibility=m2d] [--view-request=<external-json>] [--digest=<new-file.txt>] [--judge]`
   measures what a user waits for: the real component, from a change in the document to the new output. It draws once and then moves one
-  object at a time, in a section one that is cut. It records the seconds, the longest time the UI thread was held, by garbage collection too, where the view was
-  drawn, the component's own timings and the private memory of Rhino before, at the peak and after. Build the solution in Release first;
+  object at a time, in a section one that is cut. It records the seconds, how long it takes until the engine starts and with what (Rhino's events,
+  Grasshopper's solution, the pause, reading, preparing), the longest time the UI thread was held, by garbage collection too, where the view was
+  drawn, the component's own timings and the private memory of Rhino before, at the peak and after. A headless document raises no events, so the
+  bench raises them (`tools/measurement/RhinoEvents.cs`), and the component does what it does in Rhino with a window. Build the solution in Release first;
   the worker directory is `src/M2DPlus.Worker/bin/Release/net10.0-windows`. Holds the timing mutex. `--digest` also writes what every run published.
   Several views, for one component, are joined by `+`; `--judge` takes one.
   `--judge` says for every run how many of the curves handed out are of no use, and how much line is missing, wrong, hidden although it is seen,

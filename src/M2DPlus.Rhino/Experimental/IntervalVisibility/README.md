@@ -194,8 +194,8 @@ M2D+ draws in Rhino's own process when the job fits in memory (owner, 2027-01-01
 drawing back takes longer than the drawing itself. The price: a crash in Rhino's own code closes Rhino, and Rhino itself grows while it draws, by
 about 0.9 GB for a large building.
 
-- All views of the request must be M2D+. They are drawn one after the other, and share their shapes: four sections of the house take 2.9 s, and
-  0.6 to 0.9 s after an edit. Side by side in workers they took 5.8 s, and 1.7 to 3.1 s.
+- All views of the request must be M2D+. They are drawn one after the other, and share their shapes: four sections of the house take 1.9 s, and
+  0.3 to 0.5 s after an edit. Side by side in workers they took 5.8 s, and 1.7 to 3.1 s.
 - [`IntervalMemory`](#memory) decides, with the memory that is free: before the job waits for Rhino's native slot, again when it has it, and before
   each further view, because the drawings that are done stay in memory.
 - Only the finest mesh is tried. If memory refuses it, or anything ordinary fails, the whole job is handed on to
@@ -257,12 +257,12 @@ time calls Rhino there. Cancel waits for the call that is running. Finished curv
 
 **What a user waits for**, from a change in the document to the component's new output, on 2027-01-02 in Rhino's process (.NET 10, 32 threads):
 
-| View | First drawing, s | One object moved, s | Without hidden lines, s | Longest hold of the UI, s | Rhino's memory before and at the peak, GB |
-| --- | --- | --- | --- | --- | --- |
-| jh-iso | 1.8 | 0.5 | 1.7, then 0.3 | 0.07 | 0.4, 0.6 |
-| jh-plan | 1.2 | 0.3 | 1.2, then 0.3 | 0.07 | 0.4, 0.5 |
-| owner-2 Plan A | 2.6 | 0.7 | 2.6, then 0.7 | 0.09 | 0.5, 1.0 |
-| owner-2 Top | 3.7 | 1.0 | 3.3, then 0.7 | 0.09 | 0.4, 1.3 |
+| View | First drawing, s | One object moved, s | Without hidden lines, s | With HLD, s | Longest hold of the UI, s | Rhino's memory before and at the peak, GB |
+| --- | --- | --- | --- | --- | --- | --- |
+| jh-iso | 1.6 | 0.3 | 1.5, then 0.2 | 16, then 16 | 0.05 | 0.3, 0.6 |
+| jh-plan | 1.1 | 0.1 | 1.0, then 0.1 | 4.9, then 4.0 | 0.05 | 0.4, 0.4 |
+| owner-2 Plan A | 2.4 | 0.4 | 2.2, then 0.3 | 50, then 43 | 0.05 | 0.4, 1.0 |
+| owner-2 Top | 3.5 | 0.5 | 3.0, then 0.3 | 72, then 71 | 0.05 | 0.4, 1.3 |
 
 **The judge.** `component-bench --judge` looks at the drawing that the component hands out. [`DrawingJudge`](../../../../tools/measurement/DrawingJudge.cs)
 knows the model, meshed five times as fine, and looks at every triangle at a place. It shares the mesher with the engine, and nothing of how a

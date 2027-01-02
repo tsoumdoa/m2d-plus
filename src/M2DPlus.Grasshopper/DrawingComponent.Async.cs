@@ -91,8 +91,9 @@ public sealed partial class DrawingComponent
     private Task? _running; // the latest job; it reports through the mailbox above, tests wait for it
 
     // Model Object/View values are host-only GH adapters; compute never sees a GH wrapper.
-    internal static object? Value(IGH_Goo? goo)
+    private static object? Value(IGH_Goo? goo)
     {
+        if (goo is IGH_GeometricGoo { IsReferencedGeometry: true } reference && reference.ReferenceID != Guid.Empty) return reference.ReferenceID;
         var value = goo?.ScriptVariable();
         if (value is global::Grasshopper.Rhinoceros.Model.ModelObject model)
         {
@@ -133,10 +134,10 @@ public sealed partial class DrawingComponent
         var referenced = inputViews.Select(ViewObjects.IdOf).OfType<Guid>().ToArray();
         BoundingBox? frameScene = referenced.Any(id => document.Objects.FindId(id) is { } o && !ViewBoxes.IsViewBox(o) && o is not global::Rhino.DocObjects.ClippingPlaneObject)
             ? ViewBoxes.SceneBounds(document, referenced) : null;
-        _views = inputViews.Select(v => ViewRequest.Parse(v is IGH_GeometricGoo { IsReferencedGeometry: true } reference && reference.ReferenceID != Guid.Empty
-            ? reference.ReferenceID : Value(v), document, frameScene)).ToArray();
+        var values = inputViews.Select(Value).ToArray();
+        _views = values.Select(v => ViewRequest.Parse(v, document, frameScene)).ToArray();
         _excluded = _views.Where(v => v.ObjectId != Guid.Empty && v.Kind != ViewSourceKind.ClippingPlane).Select(v => v.ObjectId).ToHashSet();
-        _textViews = inputViews.Any(v => v is GH_String);
+        _textViews = values.Any(v => v is string); // also one in a wrapper
         da.GetDataTree(0, out GH_Structure<IGH_Goo> geometry);
         _inputs = null;
         if (geometry is not null && geometry.DataCount > 0)
@@ -145,9 +146,7 @@ public sealed partial class DrawingComponent
             for (var branch = 0; branch < geometry.PathCount; branch++)
                 for (var index = 0; index < geometry.Branches[branch].Count; index++)
                 {
-                    var goo = geometry.Branches[branch][index];
-                    var value = goo is IGH_GeometricGoo { IsReferencedGeometry: true } reference && reference.ReferenceID != Guid.Empty
-                        ? reference.ReferenceID : Value(goo);
+                    var value = Value(geometry.Branches[branch][index]);
                     _inputs.Add(new(value ?? "Null input", geometry.Paths[branch].Indices,
                         $"input/{geometry.Paths[branch]}/{index}/{(value is Guid objectId ? objectId.ToString() : "local")}") { SourceItem = index });
                 }
@@ -225,8 +224,15 @@ public sealed partial class DrawingComponent
         if (engines.Contains(VisibilityMode.Interval)) AddIdentity(M2DPlus.Rhino.Experimental.IntervalVisibility.IntervalEngineIdentity.Value);
         _started = true; _uiSeconds = 0; _jobClock.Restart(); Array.Clear(_stageSeen); _reused = false; _loadingEnd = 0;
         _model = null; _state = default; _status = new("Starting…"); Message = _status.Full;
-        _timer ??= CreateTimer(); _timer.Interval = _parked is null ? Math.Max(1, _debounce) : 1; _timer.Start();
+        var wait = _parked is null ? _debounce : 0;
+        _timer ??= CreateTimer(); _timer.Interval = Math.Max(1, wait); _timer.Start();
+        if (wait == 0) Wake(_epoch);
     }
+    /// <summary>Goes on as soon as the UI thread is free. Windows brings a timer up to 16 ms late; here it is for waits that are meant, and for
+    /// letting the window react between two slices. Through Eto, because RhinoApp.InvokeOnUiThread stays on this thread when Rhino has no window.</summary>
+    /// <param name="epoch">Of the work that goes on. A change since then has its own wait.</param>
+    private void Wake(long epoch) =>
+        Eto.Forms.Application.Instance?.AsyncInvoke(() => { if (epoch == _epoch && _timer is { Enabled: true }) CaptureTick(null, EventArgs.Empty); });
     private System.Windows.Forms.Timer CreateTimer()
     {
         var timer = new System.Windows.Forms.Timer(); timer.Tick += CaptureTick; return timer;
@@ -236,10 +242,10 @@ public sealed partial class DrawingComponent
     private void CaptureTick(object? sender, EventArgs args)
     {
         var uiSince = System.Diagnostics.Stopwatch.GetTimestamp();
-        try { CaptureTickCore(); }
+        try { CaptureTickCore(uiSince); }
         finally { _uiSeconds += System.Diagnostics.Stopwatch.GetElapsedTime(uiSince).TotalSeconds; }
     }
-    private void CaptureTickCore()
+    private void CaptureTickCore(long began)
     {
         if (_removed || _watch is null || _watch.IsClosed) { _drawingCache.Clear(); Invalidate(); return; }
         try
@@ -250,11 +256,11 @@ public sealed partial class DrawingComponent
             {
                 _watch.VerifyHostState();
                 if (completed.Epoch != _epoch || _watch.IsClosed || _watch.Generation != completed.DocumentGeneration)
-                { completed.Batch?.Dispose(); return; }
+                { Discard(completed.Batch); return; }
                 if (completed.Batch is { } batch && _requests.TryPublish(completed.Identity, batch.Complete, () =>
                     { _drawing = batch; _trees = completed.Trees; _drawingSources = completed.Sources; _drawingRunKey = completed.RunKey; _drawingGeneration = completed.DocumentGeneration; }))
                 { Finish(); _timer?.Stop(); Refresh(true); return; }
-                completed.Batch?.Dispose();
+                Discard(completed.Batch);
                 if (_requests.IsCurrent(completed.Identity)) { _timer?.Stop(); _error = completed.Error ?? "Cancelled"; Refresh(true); }
                 return;
             }
@@ -298,17 +304,16 @@ public sealed partial class DrawingComponent
                 // What the drawing reads, so the watch re-runs only for changes to it (UX §5.1).
                 var scope = new WatchScope(_inputs is null ? M2DPlus.Core.Watch.WatchMode.Document : M2DPlus.Core.Watch.WatchMode.Referenced,
                     _inputs?.Select(i => i.Value).OfType<string>(), _views.Select(v => v.ObjectId), _textViews);
+                Seen(JobPhase.Reading);
                 _capture = new(document, _watch, _inputs, excluded: _excluded, scope: scope, scopeViews: ScopeViews);
                 _captureGeneration = _watch.Generation; _captureCount++;
-                _stageSeen[0] = _jobClock.Elapsed.TotalSeconds;
-                // About 16 ms of work per tick (the UI stays responsive); the timer's own granularity sets the gaps.
                 _timer!.Interval = 1;
             }
-            var done = _capture.Step(TimeSpan.FromMilliseconds(16));
+            // 40 ms for each turn, the listing included: enough to read a known scene again in one, and the window still reacts while a new one is read.
+            var done = _capture.Step(TimeSpan.FromMilliseconds(Math.Max(1, 40 - System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds)));
             Status(new(JobPhase.Reading, _capture.CapturedCount, _capture.CapturedCount + _capture.PendingCount) { Step = _capture.CaptureStep });
             if (!done) return;
-            _acceptingSources = new TreeSources(_inputKind, new Dictionary<string, SourceGroupInfo>(_capture.Groups, StringComparer.Ordinal),
-                new Dictionary<string, uint>(_capture.Colours, StringComparer.Ordinal));
+            _acceptingSources = new TreeSources(_inputKind, _capture.Groups, _capture.Colours);
             _sceneDropped = _capture.DroppedSummary; _readCount = _capture.CapturedCount;
             var profile = string.Join(", ", _capture.Profile.Where(p => p.Milliseconds >= .5)
                 .Select(p => $"{p.Phase} {p.Milliseconds:F0} ms{(SceneCapture.OnHostThread(p.Phase) ? "" : " (background)")}"));
@@ -317,6 +322,7 @@ public sealed partial class DrawingComponent
             _accepting = _capture.AcceptAsync();
             _capture.Dispose(); _capture = null; _inputs = null;
             _timer!.Interval = 15;
+            var epoch = _epoch; _accepting.ContinueWith(_ => Wake(epoch), TaskScheduler.Default);
         }
         catch (OperationCanceledException) { Invalidate(); Refresh(false); }
         catch (Exception ex) { _timer?.Stop(); _capture?.Dispose(); _capture = null; _error = ex.Message; Refresh(true); }
@@ -342,7 +348,7 @@ public sealed partial class DrawingComponent
         if (_parked is not { } parked) return false;
         _parked = null;
         if (_runKey is null || parked.RunKey != _runKey || parked.Generation != _watch!.Generation || _scene is null)
-        { parked.Batch.Dispose(); return false; }
+        { Discard(parked.Batch); return false; }
         ResolveSettings(_scene.Value.Bounds);
         _drawing = parked.Batch; _drawingSources = parked.Sources; _drawingRunKey = parked.RunKey; _drawingGeneration = parked.Generation;
         _restoreCount++; _model = null; _status = null; _state = default; _timer?.Stop();
@@ -354,13 +360,18 @@ public sealed partial class DrawingComponent
     /// (the canvas footer repaints itself at most every 100 ms while a job runs).</summary>
     private void Status(JobProgress progress)
     {
-        var elapsed = _jobClock.Elapsed.TotalSeconds;
-        var stage = progress.Phase switch { JobPhase.Reading => 0, JobPhase.Queued => 1, JobPhase.Preparing => 2, JobPhase.Drawing => 3, JobPhase.Output or JobPhase.Complete => 4, _ => -1 };
-        if (stage >= 0) _stageSeen[stage] ??= elapsed;
+        Seen(progress.Phase);
         _model ??= new JobProgressModel(null);
-        _state = _model.Update(progress, elapsed);
+        _state = _model.Update(progress, _jobClock.Elapsed.TotalSeconds);
         _status = StatusText.Of(progress, _state.RemainingSeconds);
         if (Message != _status.Full) Message = _status.Full;
+    }
+
+    /// <summary>Notes when a stage begins. The job calls it from its own thread, because the timer would see a stage late or never.</summary>
+    private void Seen(JobPhase phase)
+    {
+        var stage = phase switch { JobPhase.Reading => 0, JobPhase.Queued => 1, JobPhase.Preparing => 2, JobPhase.Drawing => 3, JobPhase.Output or JobPhase.Complete => 4, _ => -1 };
+        if (stage >= 0) lock (_progressSync) _stageSeen[stage] ??= _jobClock.Elapsed.TotalSeconds;
     }
 
     /// <summary>Stage times of the finished job: Info's timing line and the next run's progress weights.</summary>
@@ -427,7 +438,7 @@ public sealed partial class DrawingComponent
         try
         {
             batch = await _drawingCache.SolveAsync(scene, identity, views, settings, _targets, token,
-                new ProgressSink(p => _requests.TryUpdate(identity, () => { lock (_progressSync) _progress = MergeProgress(_progress, p); })), _sources).ConfigureAwait(false);
+                new ProgressSink(p => _requests.TryUpdate(identity, () => { Seen(p.Phase); lock (_progressSync) _progress = MergeProgress(_progress, p); })), _sources).ConfigureAwait(false);
             trees = new(batch, sources);
         }
         catch (OperationCanceledException) { }
@@ -439,9 +450,7 @@ public sealed partial class DrawingComponent
             _completion?.Batch?.Dispose();
             _completion = new(identity, epoch, documentGeneration, batch, trees, error, sources, runKey);
         }
-        // It is woken for it: the timer, there for the progress, looks only ten times a second. Through Eto, because
-        // RhinoApp.InvokeOnUiThread stays on this thread when Rhino has no window.
-        Eto.Forms.Application.Instance?.AsyncInvoke(() => { if (_completion is not null) CaptureTick(null, EventArgs.Empty); });
+        Wake(epoch); // The timer, there for the progress, looks only ten times a second.
     }
     /// <summary>A drawing as Grasshopper gets it: copies of its lines, regions and hatches in their trees. The job makes them,
     /// so the UI thread only hands them over. They hold no document data, so any thread may make them.</summary>
@@ -566,8 +575,10 @@ public sealed partial class DrawingComponent
         }
         Invalidate(keepParked: true);
     }
-    private void DisposeParked() { _parked?.Batch.Dispose(); _parked = null; }
-    private void DropScene() { _scene?.Dispose(); _scene = null; _sceneKey = null; _sceneSources = null; }
+    /// <summary>Deletes what nobody uses any more, without the UI thread: tens of thousands of lines take it a third of a second.</summary>
+    private static void Discard(IDisposable? old) { if (old is not null) Task.Run(old.Dispose); }
+    private void DisposeParked() { Discard(_parked?.Batch); _parked = null; }
+    private void DropScene() { Discard(_scene); _scene = null; _sceneKey = null; _sceneSources = null; }
     private void AbandonAccept()
     {
         if (_accepting is not { } accepting) return;
@@ -578,9 +589,9 @@ public sealed partial class DrawingComponent
     {
         Interlocked.Increment(ref _epoch); _requests.Cancel(); _timer?.Stop(); _capture?.Dispose(); _capture = null; AbandonAccept();
         _model = null; _status = null; _state = default;
-        lock (_completionSync) { _completion?.Batch?.Dispose(); _completion = null; }
+        lock (_completionSync) { Discard(_completion?.Batch); _completion = null; }
         if (!keepParked) DisposeParked();
-        _drawing?.Dispose(); _drawing = null; _trees = null; _drawingSources = null; _drawingRunKey = null; _inputs = null; _started = false; _error = null;
+        Discard(_drawing); _drawing = null; _trees = null; _drawingSources = null; _drawingRunKey = null; _inputs = null; _started = false; _error = null;
         lock (_progressSync) _progress = null;
         Message = "Cancelled";
     }

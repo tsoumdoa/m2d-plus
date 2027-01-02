@@ -8,6 +8,7 @@ using Grasshopper.Kernel;
 using Grasshopper.Kernel.Parameters;
 using Grasshopper.Kernel.Types;
 using M2DPlus.Core.Experimental.IntervalVisibility;
+using M2DPlus.Measurements;
 using M2DPlus.Rhino.Services;
 using Rhino;
 using Rhino.DocObjects;
@@ -78,6 +79,10 @@ internal static class ComponentBench
     [DllImport("user32.dll")] private static extern bool TranslateMessage(ref Message message);
     [DllImport("user32.dll", EntryPoint = "DispatchMessageW")] private static extern nint DispatchMessage(ref Message message);
 
+    /// <summary>Waits as Rhino's own loop does, until the next message. A sleep would add up to 16 ms to every step.</summary>
+    private static void NextMessage() => MsgWaitForMultipleObjectsEx(0, 0, 10, 0x4ff, 4);
+    [DllImport("user32.dll")] private static extern uint MsgWaitForMultipleObjectsEx(uint count, nint handles, uint milliseconds, uint kinds, uint flags);
+
     /// <summary>Makes a change and handles messages until the component has published. Returns the longest time it did not respond.</summary>
     internal static double Publish(GH_Document gh, GH_Component component, Action change)
     {
@@ -90,7 +95,7 @@ internal static class ComponentBench
             while (PeekMessage(out var message, 0, 0, 0, 1)) Hold(() => { TranslateMessage(ref message); DispatchMessage(ref message); });
             if (gh.ScheduleDelay >= 0) Hold(() => gh.NewSolution(false, GH_SolutionMode.Silent));
             if (clock.Elapsed.TotalMinutes > 10) throw new TimeoutException(component.Message);
-            Hold(() => Thread.Sleep(1)); // a garbage collection often starts here, and holds this thread too
+            Hold(NextMessage); // a garbage collection often starts here, and holds this thread too
         }
         return Field(component, "_error") is string error ? throw new InvalidOperationException(error) : longest;
     }
@@ -101,7 +106,7 @@ internal static class ComponentBench
         var root = Environment.GetEnvironmentVariable("M2D_MODELS") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".t3", "m2d-plus-models");
         using var doc = RhinoDoc.OpenHeadless(RasterBench.Model(root, label)) ?? throw new IOException("Cannot open " + label);
         RhinoDoc.ActiveDoc = doc;
-        GH_Document.EnableSolutions = true;
+        GH_Document.EnableSolutions = true; DocumentWatch.SimulateInteractive = true;
         using var gh = new GH_Document { Enabled = true };
         var component = Create(gha, gh);
         var drawn = view.Split('+').Select(v => View(doc, v, archived)).ToArray();
@@ -114,17 +119,22 @@ internal static class ComponentBench
         {
             GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
             var before = Private(); using var memory = new RasterBench.MemorySample();
-            var clock = Stopwatch.StartNew(); var pauses = GC.GetTotalPauseDuration(); var longest = Publish(gh, component, change);
-            var seconds = clock.Elapsed.TotalSeconds; var collecting = (GC.GetTotalPauseDuration() - pauses).TotalSeconds; memory.Stop();
+            var clock = Stopwatch.StartNew(); var pauses = GC.GetTotalPauseDuration(); var heard = 0.0; var longest = Publish(gh, component, () => { change(); heard = clock.Elapsed.TotalSeconds; });
+            var seconds = clock.Elapsed.TotalSeconds;
+            // From the change until the engine starts: its events, Grasshopper's solution, the pause, reading the document, everything after that.
+            var begun = seconds - ((Stopwatch)Field(component, "_jobClock")!).Elapsed.TotalSeconds; var seen = (double?[])Field(component, "_stageSeen")!; var read = (double)Field(component, "_loadingEnd")!; var engine = begun + seen[3] ?? double.NaN;
+            var start = new { events = heard, solution = begun - heard, pause = seen[0] ?? 0, reading = read - (seen[0] ?? 0), preparing = (seen[3] ?? double.NaN) - read };
+            var collecting = (GC.GetTotalPauseDuration() - pauses).TotalSeconds; memory.Stop();
             var drawings = Drawing(component)!.Views; if (drawings.FirstOrDefault(d => d.Error is not null) is { } failed) throw new InvalidOperationException(failed.Error);
             string Each(Func<ViewDrawing, string?> text) => string.Join(" and ", drawings.Select(text).Distinct()); int pieces = drawings.Sum(d => d.Items.Count), regions = drawings.Sum(d => d.Regions.Count);
             var phases = drawings.SelectMany(d => d.Phases.Seconds).GroupBy(p => p.Key).ToDictionary(p => p.Key, p => p.Sum(s => s.Value));
             var outputs = component.Params.Output.Sum(o => o.VolatileDataCount); var timing = (string)Field(component, "_timing")!;
             GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); var after = Private();
-            runs.Add(new { what, seconds, longestFreeze = longest, collecting, Realization = Each(d => d.Realization), EngineSummary = Each(d => d.EngineSummary), pieces, regions, outputs, timing,
+            runs.Add(new { what, seconds, engineStarts = engine, start, scene = (string)Field(component, "_sceneInfo")!, longestFreeze = longest, collecting, Realization = Each(d => d.Realization), EngineSummary = Each(d => d.EngineSummary), pieces, regions, outputs, timing,
                 phases, privateBefore = before, privatePeak = memory.PeakPrivate, privateAfter = after, Diagnostics = drawings.SelectMany(d => d.Diagnostics) });
-            Console.WriteLine(FormattableString.Invariant($"{label}/{view} {what}: {seconds:F2} s; longest freeze {longest:F2} s, collecting {collecting:F2} s; {Each(d => d.Realization)}; {pieces} pieces; private MB {before >> 20} -> peak {memory.PeakPrivate >> 20} -> {after >> 20}"));
-            Console.WriteLine("   " + timing);
+            Console.WriteLine(FormattableString.Invariant($"{label}/{view} {what}: {seconds:F2} s, the engine starts after {engine:F3} s; longest freeze {longest:F2} s, collecting {collecting:F2} s; {Each(d => d.Realization)}; {pieces} pieces; private MB {before >> 20} -> peak {memory.PeakPrivate >> 20} -> {after >> 20}"));
+            Console.WriteLine(FormattableString.Invariant($"   until the engine starts: events {start.events:F3}, solution {start.solution:F3}, pause {start.pause:F3}, reading {start.reading:F3}, preparing {start.preparing:F3}"));
+            Console.WriteLine("   " + timing + " " + (string)Field(component, "_sceneInfo")!);
             Console.WriteLine("   " + string.Join(", ", phases.Where(p => p.Value >= .01).Select(p => FormattableString.Invariant($"{p.Key} {p.Value:F2}"))));
             if (judge) Console.WriteLine("   " + DrawingCheck.Judge(doc, component, drawings.Single(), section));
             if (digest.Length != 0) OutputDigest.Append(digest, $"{label}/{view} {what}", component);
@@ -135,8 +145,9 @@ internal static class ComponentBench
             for (var i = 0; i < edits; i++)
                 Wait("edit", () =>
                 {
+                    var old = doc.Objects.FindId(moved);
                     if (doc.Objects.Transform(moved, step, true) == Guid.Empty) throw new InvalidOperationException("edit failed");
-                    Watch(component)!.VerifyHostState(); // headless documents raise no events
+                    RhinoEvents.Replaced(doc, old, doc.Objects.FindId(moved));
                 });
             File.WriteAllText(output, JsonSerializer.Serialize(new { label, view, settings, Fingerprint = WorkerCodec.Fingerprint(), Processors = Environment.ProcessorCount, Utc = DateTime.UtcNow, runs },
                 new JsonSerializerOptions { WriteIndented = true }));

@@ -86,4 +86,22 @@ public sealed class ViewRequestDispatchTests(RhinoHost host)
         Assert.Equal(id, request.ObjectId);
         Assert.Equal(6, AssertClipping(request).SourceDepth);
     });
+
+    /// <summary>Pick views keeps a clipping plane as its name, or as its id when it has no name of its own.</summary>
+    [RhinoFact] public void AClippingPlaneIsFoundByItsNameOrItsIdShownOrNot() => host.Run(() =>
+    {
+        using var document = RhinoDoc.CreateHeadless(null);
+        var id = document.Objects.AddClippingPlane(CutPlane, 2, 4, Guid.Empty);
+        var kind = document.Objects.FindId(id).Attributes.Duplicate(); kind.Name = "Section A"; Assert.True(document.Objects.ModifyAttributes(id, kind, true));
+        void Found()
+        {
+            AssertClipping(ViewRequest.Parse("section a", document));
+            var byId = ViewRequest.Parse(id.ToString("D"), document); AssertClipping(byId); Assert.Equal(id, byId.ObjectId);
+        }
+        Found(); Assert.True(document.Objects.Hide(id, true)); Found();
+        Assert.True(document.Objects.Delete(document.Objects.FindId(id), true, ignoreModes: true));
+        Assert.NotNull(ViewRequest.Parse("section a", document).Error); Assert.NotNull(ViewRequest.Parse(id.ToString("D"), document).Error);
+        // A name may look like an id.
+        document.Objects.AddClippingPlane(CutPlane, 2, 4, [Guid.Empty], new ObjectAttributes { Name = id.ToString("N") }); AssertClipping(ViewRequest.Parse(id.ToString("N"), document));
+    });
 }

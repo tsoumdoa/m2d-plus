@@ -170,6 +170,11 @@ and at most one worker and need no owner models. `CompletedSectionVerdictsTests`
 is managed-only and checks byte/entry bounds, LRU and concurrent Clear epochs.
 See [3B](../../docs/design/cross-edit-reuse.md#3b--validation-across-scene-revisions).
 
+`--filter FullyQualifiedName~SceneFreshnessTests` checks that a drawing is never made from something old. It changes a document at random: blocks in
+blocks, layers under layers, section styles, materials, undo, several changes at once, changes while the scene is read. After each change the scene
+the component would draw from must be the one that a first reading gives, in every detail, and so must what is watched. A headless document
+raises no events, so the test raises those that Rhino would. The sequences are the same in every run. It takes seconds.
+
 `--filter FullyQualifiedName~IntervalVisibilityRhinoTests` covers the opt-in M2D+ engine: fixtures without HLD
 calls, exact repeats across runs, threads, workers and the macOS route, unchanged HLD keys and output, points,
 hidden, tangents and seams, sections, crop and glass, a round hole with a known answer, round outlines, whole-view

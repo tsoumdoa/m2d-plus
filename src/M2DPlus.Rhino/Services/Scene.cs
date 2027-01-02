@@ -10,25 +10,35 @@ namespace M2DPlus.Rhino.Services;
 internal sealed class SceneHash : IDisposable
 {
     private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-    private readonly byte[] _buffer = new byte[16];
-    private void Bytes(ReadOnlySpan<byte> bytes) => _hash.AppendData(bytes);
+    // Handed on when full: a call for every field would cost more than the hash itself.
+    private readonly byte[] _buffer = new byte[4096];
+    private int _used;
+    private Span<byte> Next(int bytes)
+    {
+        if (_used + bytes > _buffer.Length) Flush();
+        _used += bytes;
+        return _buffer.AsSpan(_used - bytes, bytes);
+    }
+    private void Flush() { _hash.AppendData(_buffer, 0, _used); _used = 0; }
     public void Add(string? text)
     {
         text ??= "\0null";
-        BitConverter.TryWriteBytes(_buffer, text.Length); Bytes(_buffer.AsSpan(0, 4));
-        Bytes(Encoding.UTF8.GetBytes(text));
+        Add(text.Length);
+        var bytes = Encoding.UTF8.GetByteCount(text);
+        if (bytes <= _buffer.Length) Encoding.UTF8.GetBytes(text, Next(bytes));
+        else { Flush(); _hash.AppendData(Encoding.UTF8.GetBytes(text)); }
     }
-    public void Add(int value) { BitConverter.TryWriteBytes(_buffer, value); Bytes(_buffer.AsSpan(0, 4)); }
+    public void Add(int value) => BitConverter.TryWriteBytes(Next(4), value);
     public void Add(bool value) => Add(value ? 1 : 0);
-    public void Add(double value) { BitConverter.TryWriteBytes(_buffer, value); Bytes(_buffer.AsSpan(0, 8)); }
+    public void Add(double value) => BitConverter.TryWriteBytes(Next(8), value);
     public void Add(int[] values) { Add(values.Length); foreach (var v in values) Add(v); }
-    public void Add(Guid[] values) { Add(values.Length); foreach (var v in values) { v.TryWriteBytes(_buffer); Bytes(_buffer); } }
+    public void Add(Guid[] values) { Add(values.Length); foreach (var v in values) v.TryWriteBytes(Next(16)); }
     public void Add(Transform[] chain)
     {
         Add(chain.Length);
         foreach (var t in chain) for (var r = 0; r < 4; r++) for (var c = 0; c < 4; c++) Add(t[r, c]);
     }
-    public string Finish() => Convert.ToHexString(_hash.GetHashAndReset());
+    public string Finish() { Flush(); return Convert.ToHexString(_hash.GetHashAndReset()); }
     public void Dispose() => _hash.Dispose();
 }
 
@@ -65,9 +75,23 @@ internal sealed class OwnedGeometry : IDisposable
             catch { copy.Dispose(); throw; }
         }
     }
-    internal BoundingBox Bounds(Transform transform) { lock (_sync) return _geometry.GetBoundingBox(transform); }
     /// <summary>Looks at the geometry itself, one thread at a time. It must not be changed or kept.</summary>
     internal T Read<T>(Func<GeometryBase, T> read) { lock (_sync) return read(_geometry); }
+    /// <summary>The boxes of the shape where it was placed. An edit moves few of them, and measuring all again costs more than reading the document.</summary>
+    private readonly Dictionary<Transform, BoundingBox> _tight = new(), _loose = new();
+    private const int MaximumPlacements = 16384;
+    private BoundingBox Kept(Dictionary<Transform, BoundingBox> boxes, Transform placement, Func<BoundingBox> measure)
+    {
+        lock (_sync)
+        {
+            if (boxes.TryGetValue(placement, out var box)) return box;
+            if (boxes.Count >= MaximumPlacements) boxes.Clear();
+            return boxes[placement] = measure();
+        }
+    }
+    internal BoundingBox Bounds(Transform placement) => Kept(_tight, placement, () => _geometry.GetBoundingBox(placement));
+    /// <param name="measure">Places a copy and takes its box: what section classification reads from the prepared leaf.</param>
+    internal BoundingBox LooseBounds(Transform placement, Func<BoundingBox> measure) => Kept(_loose, placement, measure);
     public void Dispose() => _geometry.Dispose();
 }
 
@@ -112,13 +136,16 @@ public sealed class PreparedScene : IDisposable
     public BoundingBox Bounds { get; }
     /// <summary>World input bounds captured once with the scene, shared by all view previews without native reads.</summary>
     internal IReadOnlyList<(BoundingBox Bounds, SourceSection Section)> FrameBounds { get; }
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, BoundingBox> _loose = new();
     /// <summary>The non-tight world box section classification reads from the prepared leaf, without preparing the scene.</summary>
-    internal BoundingBox LooseBounds(int leaf) => _loose.GetOrAdd(leaf, i =>
+    internal BoundingBox LooseBounds(int leaf)
     {
-        try { using var placed = Place(_leaves[i], Combined(_leaves[i].Chain)); return placed.GetBoundingBox(false); }
-        catch (InvalidOperationException) { return BoundingBox.Unset; } // The solve reports it.
-    });
+        var source = _leaves[leaf]; var placement = Combined(source.Chain);
+        return source.Geometry.Value.LooseBounds(placement, () =>
+        {
+            try { using var placed = Place(source, placement); return placed.GetBoundingBox(false); }
+            catch (InvalidOperationException) { return BoundingBox.Unset; } // The solve reports it.
+        });
+    }
     public double Tolerance { get; }
     internal bool Millimetres { get; }
     internal double MillimetresPerUnit { get; }
@@ -160,7 +187,7 @@ public sealed class PreparedScene : IDisposable
         Revision = revision; _leaves = leaves; Unsupported = new ReadOnlyDictionary<string, int>(unsupported); Tolerance = tolerance;
         Conversions = Array.AsReadOnly(leaves.Where(l => l.Geometry.Value.Conversion is not null)
             .Select(l => $"Captured source {l.Identity}: {l.Geometry.Value.Conversion}")
-            .Concat(leaves.Where(l => Combined(l.Chain).SimilarityType == TransformSimilarityType.NotSimilarity)
+            .Concat(leaves.Where(l => l.Chain.Length > 0 && Combined(l.Chain).SimilarityType == TransformSimilarityType.NotSimilarity)
                 .Select(l => $"Captured source {l.Identity}: nonuniform transform; deformable geometry (curves to NURBS where required)")).ToArray());
         var bounds = BoundingBox.Empty;
         var frameBounds = new List<(BoundingBox Bounds, SourceSection Section)>(leaves.Count);
@@ -265,18 +292,18 @@ public sealed class SceneCache : IDisposable
     private readonly Dictionary<string, LeaseEntry<OwnedGeometry>> _geometry = new();
     private readonly Dictionary<string, LeaseEntry<PreparedScene>> _scenes = new();
     private readonly object _sync = new();
-    private readonly ByteLru<string> _retention;
+    // Apart, because a scene must not push out the geometry that the next one is made of.
+    private readonly ByteLru<string> _keptGeometry, _keptScenes;
     internal Sections.CompletedSectionVerdicts CompletedVerdicts { get; } = new(observeDocumentClose: true);
     public SceneCache(long retainedBudget = 128L * 1024 * 1024)
-    { _retention = new(retainedBudget); }
-    public long RetainedBytes { get { lock (_sync) return _retention.RetainedBytes; } }
+    { _keptGeometry = new(retainedBudget); _keptScenes = new(retainedBudget); }
+    public long RetainedBytes { get { lock (_sync) return _keptGeometry.RetainedBytes + _keptScenes.RetainedBytes; } }
     public int GeometryHits { get; private set; }
     public int SceneHits { get; private set; }
     internal static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
     private readonly Dictionary<(uint Document, uint Object), string> _fingerprints = new();
     private const int MaximumFingerprints = 1_000_000;
-    public int FingerprintsComputed { get; private set; }
     /// <summary>The content fingerprint of a document object's geometry, computed once per object instance. Rhino gives
     /// a replaced object (modified, moved, transformed) a new runtime serial number, so serial → content is stable; the
     /// fingerprint itself stays the cache identity (PLAN: content fingerprints plus stable identity).</summary>
@@ -287,7 +314,7 @@ public sealed class SceneCache : IDisposable
         lock (_sync)
         {
             if (_fingerprints.Count >= MaximumFingerprints) _fingerprints.Clear();
-            if (_fingerprints.TryAdd((document, serial), fingerprint)) FingerprintsComputed++;
+            _fingerprints.TryAdd((document, serial), fingerprint);
         }
     }
     /// <summary>A lease on cached normalised geometry, if present (no creation).</summary>
@@ -296,30 +323,19 @@ public sealed class SceneCache : IDisposable
         lock (_sync)
         {
             if (!_geometry.TryGetValue(key, out var found)) return null;
-            GeometryHits++; _retention.Touch("g/" + key); return found.Acquire();
+            GeometryHits++; _keptGeometry.Touch(key); return found.Acquire();
         }
-    }
-    internal string Fingerprint(uint document, uint serial, GeometryBase geometry)
-    {
-        lock (_sync) if (_fingerprints.TryGetValue((document, serial), out var known)) return known;
-        var computed = GeometryFingerprint.Compute(geometry);
-        lock (_sync)
-        {
-            if (_fingerprints.Count >= MaximumFingerprints) _fingerprints.Clear();
-            _fingerprints[(document, serial)] = computed; FingerprintsComputed++;
-        }
-        return computed;
     }
     internal LeaseEntry<OwnedGeometry>.Lease Geometry(string key, Func<OwnedGeometry> create)
     {
         lock (_sync)
         {
-            if (_geometry.TryGetValue(key, out var found)) { GeometryHits++; _retention.Touch("g/" + key); return found.Acquire(); }
+            if (_geometry.TryGetValue(key, out var found)) { GeometryHits++; _keptGeometry.Touch(key); return found.Acquire(); }
             var value = create();
             var bytes = value.Bytes;
             var entry = new LeaseEntry<OwnedGeometry>(value); var lease = entry.Acquire();
             _geometry.Add(key, entry);
-            _retention.Add("g/" + key, bytes, () => { _geometry.Remove(key); entry.Dispose(); });
+            _keptGeometry.Add(key, bytes, () => { _geometry.Remove(key); entry.Dispose(); });
             return lease;
         }
     }
@@ -330,12 +346,12 @@ public sealed class SceneCache : IDisposable
             var cacheKey = millimetresPerUnit == 1 ? key : key + "/units=" + millimetresPerUnit.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
             if (_scenes.TryGetValue(cacheKey, out var found))
             {
-                SceneHits++; _retention.Touch("s/" + cacheKey); foreach (var leaf in leaves) leaf.Geometry.Dispose(); return found.Acquire();
+                SceneHits++; _keptScenes.Touch(cacheKey); foreach (var leaf in leaves) leaf.Geometry.Dispose(); return found.Acquire();
             }
             var scene = new PreparedScene(key, leaves, unsupported, tolerance, millimetres, angleTolerance, millimetresPerUnit, CompletedVerdicts, documentSerial);
             var added = new LeaseEntry<PreparedScene>(scene); var lease = added.Acquire();
             _scenes.Add(cacheKey, added);
-            _retention.Add("s/" + cacheKey, scene.EstimatedBytes, () => { _scenes.Remove(cacheKey); added.Dispose(); });
+            _keptScenes.Add(cacheKey, scene.EstimatedBytes, () => { _scenes.Remove(cacheKey); added.Dispose(); });
             return lease;
         }
     }
@@ -344,7 +360,7 @@ public sealed class SceneCache : IDisposable
         lock (_sync)
         {
             CompletedVerdicts.Clear();
-            _retention.Dispose();
+            _keptScenes.Dispose(); _keptGeometry.Dispose();
             _fingerprints.Clear();
         }
     }

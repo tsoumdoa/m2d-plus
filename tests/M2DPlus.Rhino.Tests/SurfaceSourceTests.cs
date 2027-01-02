@@ -186,7 +186,7 @@ public sealed class SurfaceSourceTests(RhinoHost host, ITestOutputHelper output)
         using var geometry = doc.Objects.FindId(copyId).Geometry.Duplicate();
         using var attributes = new ObjectAttributes();
         var plainId = doc.Objects.Add(geometry, attributes);
-        Assert.True(SceneCapture.IsSelectable(doc, doc.Objects.FindId(plainId), attributes));
+        Assert.True(SceneCapture.IsSelectable(new LayerFacts(doc), doc.Objects.FindId(plainId), attributes));
     });
 
     [RhinoFact] public void FlipOfAVersionOneBoxRetainsTheLegacyLowerLeftAnchor() => host.Run(() =>
