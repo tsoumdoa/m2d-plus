@@ -48,6 +48,24 @@ public sealed class M3WiringTests(RhinoHost host, ITestOutputHelper output)
         Assert.Equal(1,result.Views[0].ProjectingSegments);
     });
 
+    // A section through the Japanese house at a round number failed on a line that starts exactly where Beyond begins.
+    [RhinoFact] public void ALineOrArcThatStartsWhereBeyondBeginsIsDrawnWhole() => host.Run(() =>
+    {
+        const double beyond = .3; var request = SettingsFor(ViewRequest.Parse(Plane.WorldXY), FormattableString.Invariant($"beyond={beyond}"));
+        // Rounding leaves the start a hair in front of it, so the crossing is a hair behind the start.
+        using Curve line = new LineCurve(new Point3d(10, 5, 0), new Point3d(11, 5, 0)) { Domain = new(0, 1) };
+        using Curve lineDepth = new LineCurve(new Point3d(10, 5, double.BitIncrement(-beyond)), new Point3d(11, 5, -beyond - 1)) { Domain = new(0, 1) };
+        using Curve arc = new Arc(new Plane(new Point3d(10, 8, 0), Vector3d.ZAxis), 1, Math.PI / 2).ToNurbsCurve(); arc.Domain = new(0, 1);
+        using Curve arcDepth = arc.DuplicateCurve(); var sink = Transform.Identity; sink.M21 = -1; sink.M23 = 8 - beyond; Assert.True(arcDepth.Transform(sink));
+        foreach (var (drawn, depth) in new[] { (line, lineDepth), (arc, arcDepth) })
+        {
+            var drawing = new ViewDrawing { Frame = new Rectangle3d(Plane.WorldXY, new Interval(-20, 20), new Interval(-20, 20)), Tolerance = .00001 };
+            drawing.Pieces.Add(new(drawn.DuplicateCurve(), new PreparedLeaf("edge", [0], drawn), LineClass.Visible, depth.DuplicateCurve()));
+            using var raw = new DrawingBatch(new("scene", "view", "range", 1), [drawing]); using var result = DrawingPresentation.ApplySnapshot(raw, raw.Identity, [request], [], null);
+            Assert.Equal(drawn.GetLength(), Length(result.Views[0], LineClass.Beyond), 9); Assert.Equal(0, Length(result.Views[0], LineClass.Visible), 9);
+        }
+    });
+
     [RhinoFact] public void BeyondUsesExactQuadraticPlaneRootsAndFadeUsesPieceDepthExtrema() => host.Run(() =>
     {
         using var doc = RhinoDoc.CreateHeadless(null); doc.ModelAbsoluteTolerance = .00001;
