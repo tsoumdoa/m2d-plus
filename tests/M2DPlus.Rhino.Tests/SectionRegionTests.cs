@@ -137,17 +137,17 @@ public sealed class SectionRegionTests(RhinoHost host)
 
     private static SectionRegion Cut(string id, Curve border, params Curve[] holes)
     {
-        using var area = AreaMassProperties.Compute(holes.Prepend(border));
-        return new(id, holes.Prepend(border).Select((c, i) => new SectionLoop(c, i > 0, [new(c.DuplicateCurve(), EdgeOrigin.PhysicalCut)])).ToArray(), null, [id], SectionStyleSnapshot.Default(), SectionStatus.Crossing, area.Area, null);
+        double Size(Curve loop) { using var mass = AreaMassProperties.Compute(loop); return mass.Area; }
+        return new(id, holes.Prepend(border).Select((c, i) => new SectionLoop(c, i > 0, [new(c.DuplicateCurve(), EdgeOrigin.PhysicalCut)])).ToArray(), null, [id], SectionStyleSnapshot.Default(), SectionStatus.Crossing, Size(border) - holes.Sum(Size), null);
     }
     private static SectionRegion Plate(string id, double x0, double x1, double y0, double y1) => Cut(id, Rectangle(x0, x1, y0, y1).ToNurbsCurve());
     private static SectionRegion Post(string id, double x, double y, double radius) => Cut(id, new ArcCurve(new Circle(new Point3d(x, y, 0), radius)));
-    private static SectionResult Merged(IReadOnlyList<SectionRegion> cuts, Func<Curve[], Plane, double, CurveBooleanRegions?>? arrangement = null)
+    // In millimetres, with the tolerance of a house: half a millimetre.
+    private static SectionResult Merged(IReadOnlyList<SectionRegion> cuts, Func<Curve[], Plane, double, CurveBooleanRegions?>? arrangement = null, double tolerance = .5)
     {
-        try { return SectionRegionEngine.Restyle(cuts, new(Plane.WorldXY, .5, .0087, Cuts: CutMode.Merge), arrangement); } finally { foreach (var cut in cuts) cut.Dispose(); }
+        try { return SectionRegionEngine.Restyle(cuts, new(Plane.WorldXY, tolerance, .0087, Cuts: CutMode.Merge), arrangement); } finally { foreach (var cut in cuts) cut.Dispose(); }
     }
 
-    // In millimetres, with the tolerance of a house: half a millimetre.
     [RhinoFact, Trait("Category", "RhinoIntegration")]
     public void MergingKeepsWhatTouchesNothing() => host.Run(() => {
         using var apart = Merged([Post("a", 0, 0, 68), Plate("b", 500, 620, 0, 120), Post("c", 1500, 0, 68), Post("d", 0, 900, 20), Plate("e", 1000, 1012, 400, 2400)]);
@@ -156,6 +156,22 @@ public sealed class SectionRegionTests(RhinoHost host)
         using var corner = new PolylineCurve([new(0, 0, 0), new(1000, 0, 0), new(1000, 100, 0), new(100, 100, 0), new(100, 1000, 0), new(0, 1000, 0), new(0, 0, 0)]);
         using var near = Merged([Cut("wall", corner.DuplicateCurve()), Post("post", 500, 500, 68)]);
         Healthy(near); Assert.Equal(new[] { "post", "wall" }, near.Regions.Select(r => r.SourceIds.Single()).Order());
+        using var shaft = Merged([Cut("slab", Rectangle(0, 1000, 0, 1000).ToNurbsCurve(), Rectangle(300, 700, 300, 700).ToNurbsCurve()), Post("post", 500, 500, 68)]);
+        Healthy(shaft); Assert.Equal(new[] { "post", "slab" }, shaft.Regions.Select(r => r.SourceIds.Single()).Order()); Assert.Equal(2, shaft.Regions.Single(r => r.SourceIds[0] == "slab").Loops.Count);
+    });
+
+    /// <summary>Rhino sees such an overlap at one tolerance and not at the next.</summary>
+    [RhinoTheory, Trait("Category", "RhinoIntegration"), InlineData(.1), InlineData(.26), InlineData(.3), InlineData(.4), InlineData(.5)]
+    public void AThinOverlapLeavesNoSeam(double overlap) => host.Run(() => {
+        using var wall = Merged([Plate("a", -1000, 0, -100, 100), Plate("b", -overlap, 1000, -100, 100)]);
+        Healthy(wall); var region = Assert.Single(wall.Regions); Assert.Equal(new[] { "a", "b" }, region.SourceIds); Assert.InRange(region.Area - 2000 * 200, -1, 1);
+    });
+
+    [RhinoFact, Trait("Category", "RhinoIntegration")]
+    public void AThinOverlapFarAwayLeavesNoSeam() => host.Run(() => {
+        // The square is a kilometre away, and the origin lies between them.
+        using var far = Merged([Plate("a", -5e5, -494000, 0, 100), Plate("b", -494000.02, -492000, 0, 100), Plate("c", 5e5, 500100, 0, 100)], tolerance: .01);
+        Healthy(far); Assert.Equal(new[] { 10000d, 800000 }, far.Regions.Select(r => Math.Round(r.Area, 1)).Order());
     });
 
     [RhinoFact, Trait("Category", "RhinoIntegration")]
@@ -174,11 +190,17 @@ public sealed class SectionRegionTests(RhinoHost host)
         Healthy(frame); var region = Assert.Single(frame.Regions); Assert.Equal(2, region.Loops.Count); Assert.False(MaterialAt(region, 500, 500)); Assert.InRange(region.Area - (1000 * 1000 - 900 * 900), -1, 1);
     });
 
-    [RhinoFact, Trait("Category", "RhinoIntegration")]
-    public void AreasStayApartWhenRhinoLeavesOneOut() => host.Run(() => {
-        using var result = Merged([Plate("a", 0, 100, 0, 100), Plate("b", 50, 150, 0, 100)], (curves, plane, tolerance) => Curve.CreateBooleanRegions(curves.Take(1), plane, false, tolerance));
-        Healthy(result); Assert.Equal(new[] { "a", "b" }, result.Regions.Select(r => r.SourceIds.Single()).Order()); Assert.All(result.Regions, r => Assert.Equal(10000, r.Area, 1e-6));
-        Assert.Contains(result.Diagnostics, d => d.Message.Contains("keeps its separate certified faces", StringComparison.Ordinal));
+    [RhinoTheory, Trait("Category", "RhinoIntegration"), InlineData(0), InlineData(.01)]
+    public void ABrickWallBecomesOneArea(double joint) => host.Run(() => {
+        using var wall = Merged([.. Enumerable.Range(0, 60).Select(i => (X: 100 * (i % 6) + 50 * (i / 6 % 2), Y: 40 * (i / 6))).Select((b, i) => Plate($"{i}", b.X, b.X + 100 - joint, b.Y, b.Y + 40 - joint))]);
+        Healthy(wall); var region = Assert.Single(wall.Regions); Assert.Single(region.Loops); Assert.Equal(60, region.SourceIds.Count); Assert.InRange(region.Area - 60 * 100 * 40, -60, 1);
+    });
+
+    /// <summary>Here Rhino divides along the border of the first area only. What it leaves out shows beside that border, and is asked for again.</summary>
+    [RhinoTheory, Trait("Category", "RhinoIntegration"), InlineData(100, 50, 150), InlineData(6000, 0, 6020)]
+    public void WhatRhinoLeavesOutIsFoundAgain(double a, double b0, double b1) => host.Run(() => {
+        var asked = 0; using var result = Merged([Plate("a", 0, a, 0, 100), Plate("b", b0, b1, 0, 100)], (curves, plane, tolerance) => { asked++; return Curve.CreateBooleanRegions(curves.Take(1), plane, false, tolerance); });
+        Healthy(result); var region = Assert.Single(result.Regions); Assert.Equal(new[] { "a", "b" }, region.SourceIds); Assert.Equal(100 * b1, region.Area, 1e-3); Assert.Equal(2, asked);
     });
 
     /// <summary>Everything that is cut is in the result, and nothing else.</summary>

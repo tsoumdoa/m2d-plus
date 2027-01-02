@@ -107,6 +107,13 @@ public sealed class ShapeCutTests
     }
 
     [Fact]
+    public void ASpikeOfManySidesIsLeftOut()
+    {
+        (double X, double Z)[] outline = [(0, 0), (100, 0), (100, 40), .. Enumerable.Range(0, 300).Select(k => (50.000004 - k * 1e-9, 40 + k * .1)), (50, 40), (0, 40)];
+        var region = Assert.Single(Cut(Solid(Along(outline)), Across(new(0, 1, 0), new(0, 15, 0))).InView!.Regions); Assert.Equal(4000, region.Area, 1e-2); Assert.InRange(Assert.Single(region.Loops).Faces.Length, 4, 5);
+    }
+
+    [Fact]
     public void EachPartIsJudgedByItself()
     {
         // One is cut, one ends at the plane, one stands on it, one is above and one below.

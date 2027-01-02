@@ -64,7 +64,7 @@ public sealed class ReviewBeta4Tests(RhinoHost host)
                 if (curves.Min(v => v.GetBoundingBox(true).Min.X)<0) { failed++; return null; }
                 succeeded++; return Curve.CreateBooleanRegions(curves,plane,false,tol);
             });
-        Assert.Equal(1,failed); Assert.Equal(1,succeeded); Assert.Equal(3,result.Regions.Count);
+        Assert.InRange(failed,1,4); Assert.Equal(1,succeeded); Assert.Equal(3,result.Regions.Count);
         Assert.All(result.Regions,r=>{ Assert.Equal(SectionStatus.Crossing,r.Status);Assert.NotNull(r.Hatch); });
         Assert.Equal(2,result.Regions.Count(r=>r.SourceIds.Count==1));
         var union = Assert.Single(result.Regions,r=>r.SourceIds.Count==2);
