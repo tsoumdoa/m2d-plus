@@ -44,6 +44,15 @@ public sealed class ProgressModelTests
         Assert.Equal(last, model.Update(new(JobPhase.Drawing, 1, 8), time).Fraction);
     }
 
+    [Theory]
+    [InlineData(.2, 0)]
+    [InlineData(.5, 0)]
+    [InlineData(1.5, 100)]
+    [InlineData(3, 250)]
+    [InlineData(40, 250)]
+    public void AChangeWaitsForTheNextOneOnlyAfterASlowDrawing(double seconds, int milliseconds) =>
+        Assert.Equal(milliseconds, new StageTimes(seconds / 4, seconds / 4, seconds / 4, seconds / 4).Debounce);
+
     [Fact]
     public void DefaultWeightsGiveEachStageItsShare()
     {
@@ -99,6 +108,9 @@ public sealed class ProgressModelTests
         Assert.False(exact.Indeterminate);
         var checking = model.Update(new(JobPhase.Drawing, 0, 1) { Step = ViewSteps.Output, StepFraction = .5 }, 2);
         Assert.True(checking.Fraction > exact.Fraction);
+        // The steps of M2D+ have no fraction of their own, but each starts further on.
+        var steps = new JobProgressModel(null, loading: false); var at = -1d;
+        foreach (var step in new[] { null, ViewSteps.Meshing, ViewSteps.Lines, ViewSteps.Output }) { var now = steps.Update(new(JobPhase.Drawing, 0, 1) { Step = step }, 1).Fraction; Assert.True(now > at); at = now; }
         // One worker forwards its one view's steps: determinate too. Parallel workers keep whole views.
         var single = new JobProgressModel(null, loading: false);
         var one = single.Update(new(JobPhase.Drawing, 0, 1) { Workers = 1, Step = ViewSteps.Native, StepFraction = .5 }, 1);
@@ -146,6 +158,9 @@ public sealed class ProgressModelTests
         Assert.Null(ViewSteps.Of("native ray verification"));
         Assert.Null(ViewSteps.Of("exact curved"));
         Assert.Equal(ViewSteps.Output, ViewSteps.Of("output construction"));
+        Assert.Equal(ViewSteps.Meshing, ViewSteps.Of("M2D+ reading"));
+        Assert.Equal(ViewSteps.Meshing, ViewSteps.Of("M2D+ meshing"));
+        Assert.Equal(ViewSteps.Lines, ViewSteps.Of("M2D+ classification"));
         Assert.Null(ViewSteps.Of("normalisation"));
     }
 

@@ -201,7 +201,6 @@ internal static class SectionDrawing
                 result.RasterTriangles = routed.RasterTriangles; result.RasterCandidates = routed.RasterCandidates;
                 result.RasterEstimatedBytes = routed.RasterEstimatedBytes;
                 if (routed.RasterRan) route = "raster (experimental)";
-                if (routed.IntervalRan) route = IntervalPolicy.Name;
                 result.NativeEdges = routed.NativeEdges; result.NativeCalls = routed.NativeCalls;
                 result.MultipleThreads = routed.MultipleThreads;
                 result.CurvedCandidateEdges = routed.CurvedCandidateEdges; result.NativeFragments = routed.NativeFragments;
@@ -255,7 +254,7 @@ internal static class SectionDrawing
 
         }
         catch (OperationCanceledException) { result.Reuse = DrawingReuse.NonReusable; result.Dispose(); throw; }
-        catch (Exception ex) when (view.Settings?.Visibility.UsesMeshes() != true || ProjectionRoute.CanFallback(ex))
+        catch (Exception ex) when (view.Settings?.Visibility.UsesMeshes() != true || ProjectionRoute.Handles(ex, settings))
         { result.Reuse = DrawingReuse.NonReusable; result.Dispose(); result.Error = ex.Message; }
         catch { result.Dispose(); throw; }
         finally
@@ -278,9 +277,9 @@ internal static class SectionDrawing
                 foreach(var piece in result.Pieces.Where(p=>p.Class==LineClass.Hidden).ToArray())
                 { result.Pieces.Remove(piece);piece.Dispose(); }
             result._diagnostics.Add($"Compute: {HldProjection.Policy}; fingerprint={WorkerCodec.Fingerprint()}; processors={System.Environment.ProcessorCount}.");
-            result.Pieces.Sort(NativeDrawing.ComparePieces);
+            DrawingPiece.Sort(result.Pieces);
             result.Report = new("Route C physical section + " + route, result.Items.Count(p => p.Class == LineClass.Unresolved),
-                invalid, scene.Unsupported, scene.Conversions, quarantine) { ValidationDomain = route == IntervalPolicy.Name ? "certified material sections; " + IntervalPolicy.Label + " visibility, curved faces approximated, not certified" : result.RasterRan ? "certified material sections; Raster approximate visibility not certified" : "certified material sections; Rhino HLD visibility not certified" };
+                invalid, scene.Unsupported, scene.Conversions, quarantine) { ValidationDomain = result.RasterRan ? "certified material sections; Raster approximate visibility not certified" : "certified material sections; Rhino HLD visibility not certified" };
             result.Seconds = timer.Elapsed.TotalSeconds;
             }
             catch { result.Dispose(); throw; }

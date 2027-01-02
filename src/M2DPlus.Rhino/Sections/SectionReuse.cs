@@ -47,8 +47,8 @@ internal sealed class SectionVerdictCache : IDisposable
     internal int Computations => Volatile.Read(ref _computations);
     internal int LocalComputations => Volatile.Read(ref _localComputations);
     internal bool IsDisposed => _disposed;
-    internal Experimental.IntervalVisibility.DrawingGeometry? GeometryStore => _completed?.GeometryStore(_document, _captureEpoch);
-    internal void ReleaseGeometry() => _completed?.ReleaseGeometry(_captureEpoch);
+    internal Experimental.IntervalVisibility.KeptDrawings? KeptDrawings => _completed?.KeptDrawings(_document, _captureEpoch);
+    internal void ForgetDrawings() => _completed?.ForgetDrawings(_captureEpoch);
     internal bool DocumentClosed => _completed?.IsDocumentClosed(_document) == true;
     /// <summary>Completed-store retrievals, including repeated reads within one scene; not a cross-revision-only count.</summary>
     internal int CompletedStoreHits { get; private set; }

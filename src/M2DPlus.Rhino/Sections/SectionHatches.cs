@@ -23,10 +23,10 @@ public static class SectionHatches
         return pattern;
     }
 
-    internal static Hatch? Build(Brep region, SectionStyleSnapshot style, Plane plane, Plane? patternPlane = null)
+    internal static Hatch? Build(IReadOnlyList<SectionLoop> loops, SectionStyleSnapshot style, Plane plane, Plane? patternPlane = null)
     {
         if (style.Pattern is null && style.Background == BackgroundMode.None) return null;
-        var curves = region.Loops.OrderBy(l => l.LoopType == BrepLoopType.Outer ? 0 : 1).Select(l => l.To3dCurve()).ToArray();
+        var curves = loops.OrderBy(l => l.IsHole).Select(l => l.Curve.DuplicateCurve()).ToArray();
         Hatch? hatch;
         try
         {

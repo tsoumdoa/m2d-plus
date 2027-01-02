@@ -26,6 +26,8 @@ public sealed record ViewRequest(string Name, Vector3d Direction, string? Error 
     /// document when needed and not given.</param>
     public static ViewRequest Parse(object? value, RhinoDoc? document = null, BoundingBox? scene = null)
     {
+        // Pick views keeps a clipping plane without a name of its own as its id. A name may look like one.
+        if (value is string text && Guid.TryParse(text, out var parsed) && document?.Objects.FindId(parsed) is not null) value = parsed;
         if (value is Guid id && document is not null) value = (object?)document.Objects.FindId(id) ?? $"Object {id:D}";
         if (value is ClippingPlaneObject clippingObject) return FromClippingPlane(clippingObject.ClippingPlaneGeometry, clippingObject.Name, document ?? clippingObject.Document, clippingObject)
             with { ObjectId = clippingObject.Id };
@@ -60,8 +62,7 @@ public sealed record ViewRequest(string Name, Vector3d Direction, string? Error 
         {
             var named = document.NamedViews.FirstOrDefault(v => string.Equals(v.Name, name, StringComparison.OrdinalIgnoreCase));
             if (named is not null) return FromViewport(named.Name, named.Viewport);
-            var clipping = document.Objects.GetObjectList(ObjectType.ClipPlane)
-                .OfType<ClippingPlaneObject>().FirstOrDefault(o => string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase));
+            var clipping = ClippingPlanes(document).FirstOrDefault(o => string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase));
             if (clipping is not null) return FromClippingPlane(clipping.ClippingPlaneGeometry, name, document, clipping);
         }
         var direction = name.ToUpperInvariant() switch
@@ -75,6 +76,9 @@ public sealed record ViewRequest(string Name, Vector3d Direction, string? Error 
         if (!direction.IsValid) return new(name, default, $"View '{name}': no supported parallel named view or direction found.");
         direction.Unitize(); return new(name, direction);
     }
+    /// <summary>Every clipping plane, also one that is hidden: showing it or not changes no drawing.</summary>
+    internal static IEnumerable<ClippingPlaneObject> ClippingPlanes(RhinoDoc document) => document.Objects.GetObjectList(new ObjectEnumeratorSettings
+        { ObjectTypeFilter = ObjectType.ClipPlane, NormalObjects = true, LockedObjects = true, HiddenObjects = true, ReferenceObjects = true }).OfType<ClippingPlaneObject>();
     /// <summary>A referenced Rhino object: an M2D+ view box (resolves exactly like a Box: cut at the front face,
     /// crop to the profile, far limit at the back), or a planar rectangle surface/curve that is not converted yet
     /// (untrimmed surfaces keep centre + U/V/normal; other rectangles face the model, with a remark).</summary>

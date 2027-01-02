@@ -18,6 +18,8 @@ internal sealed class FaceMesher(double tolerance, Effort effort)
     private readonly List<double> _corners = []; // x, y of the loops
     private readonly List<int> _loops = [];
     private readonly List<Vec> _points = [];
+    private readonly List<double> _parameters = [], _onTrim = []; // of a curved face
+    private readonly List<int> _trims = [];
     private bool[] _near = [];
     private FaceGrid _grid = null!;
 
@@ -25,7 +27,7 @@ internal sealed class FaceMesher(double tolerance, Effort effort)
     {
         _grid = work.Grids[f];
         if (_grid.Nothing) return new([], []);
-        _corners.Clear(); _loops.Clear(); _points.Clear();
+        _corners.Clear(); _loops.Clear(); _points.Clear(); _parameters.Clear(); _onTrim.Clear(); _trims.Clear();
         var face = work.Body.Faces[f];
         _surface.Bind(face.Surface);
         var number = work.FirstTrim[f];
@@ -36,34 +38,41 @@ internal sealed class FaceMesher(double tolerance, Effort effort)
             foreach (var trim in loop)
             {
                 // Every trim adds all its corners but the last, which the next one starts with.
+                _trims.Add(_points.Count);
                 if (trim.Edge < 0) { if (!_grid.Flat) AddPole(trim, work.Ends[2 * before.Edge + (before.Reversed ? 0 : 1)]); }
                 else if (_grid.Flat) AddFlat(work, trim);
-                else foreach (var corner in work.Corners[number].AsSpan()[..^1]) Add(corner.X, corner.Y, corner.Point);
+                else foreach (var corner in work.Corners[number].AsSpan()[..^1]) Add(corner.X, corner.Y, corner.Point, corner.At);
                 if (trim.Edge >= 0) before = trim;
                 number++;
             }
             _loops.Add(first); _loops.Add(_points.Count - first);
         }
+        _trims.Add(_points.Count);
         // A boundary that encloses nothing is no failure: it gives no triangles.
         if (!_plane.Build(CollectionsMarshal.AsSpan(_corners), CollectionsMarshal.AsSpan(_loops), effort.Spend)) throw new BadGeometry(_plane.Failure!);
         if (!(_plane.Cell * LongestStep() <= tolerance)) throw new BadGeometry("a face is too long for its narrow parts");
-        for (var i = _points.Count; i < _plane.PointCount; i++) _points.Add(Crossing(i));
+        for (var i = _points.Count; i < _plane.PointCount; i++) { _points.Add(Crossing(i)); var (x, y) = _plane.Point(i); Parameters(x, y); }
         if (!_grid.Flat) { Fill(); Refine(); }
 
-        var triangles = _plane.Triangles(); var kept = 0;
+        var triangles = _plane.Triangles(); var kept = 0; List<int>? atPoles = null;
         for (var i = 0; i < triangles.Length; i += 3)
         {
             int a = triangles[i], b = triangles[i + 1], c = triangles[i + 2];
-            if (_points[a] == _points[b] || _points[b] == _points[c] || _points[c] == _points[a]) continue; // at a pole
+            if (_points[a] == _points[b] || _points[b] == _points[c] || _points[c] == _points[a]) { if (!_grid.Flat) (atPoles ??= []).AddRange([a, b, c]); continue; }
             triangles[kept++] = a; triangles[kept++] = b; triangles[kept++] = c;
         }
         Array.Resize(ref triangles, kept);
         var points = new double[3 * _points.Count];
         for (var i = 0; i < _points.Count; i++) { points[3 * i] = _points[i].X; points[3 * i + 1] = _points[i].Y; points[3 * i + 2] = _points[i].Z; }
-        return new(points, triangles);
+        return new(points, triangles) { Parameters = [.. _parameters], Trims = [.. _trims], OnTrim = [.. _onTrim], AtPoles = atPoles is null ? [] : [.. atPoles] };
     }
 
-    private void Add(double x, double y, Vec point) { effort.Spend(4); _corners.Add(x); _corners.Add(y); _points.Add(point); }
+    private void Add(double x, double y, Vec point, double onTrim = 0)
+    {
+        effort.Spend(4); _corners.Add(x); _corners.Add(y); _points.Add(point);
+        if (!_grid.Flat) { Parameters(x, y); _onTrim.Add(onTrim); }
+    }
+    private void Parameters(double x, double y) { if (!_grid.Flat) { _parameters.Add(U(x)); _parameters.Add(V(y)); } }
 
     /// <summary>The length in space of a step along the boundary. Only steps in a straight direction are long, and those are along it too.</summary>
     private double LongestStep()
@@ -102,7 +111,7 @@ internal sealed class FaceMesher(double tolerance, Effort effort)
         double x = X(_trim.P.X), y = Y(_trim.P.Y);
         _trim.At(_trim.End, 0);
         double x1 = X(_trim.P.X), y1 = Y(_trim.P.Y);
-        Add(x, y, place);
+        Add(x, y, place, _trim.Start);
         var inX = Math.Abs(x1 - x) > Math.Abs(y1 - y);
         double from = inX ? x : y, to = inX ? x1 : y1;
         int step = from < to ? 1 : -1, i0 = step > 0 ? (int)Math.Floor(from + .1) + 1 : (int)Math.Ceiling(from - .1) - 1;
@@ -110,7 +119,7 @@ internal sealed class FaceMesher(double tolerance, Effort effort)
         {
             var t = (i - from) / (to - from);
             double px = x + t * (x1 - x), py = y + t * (y1 - y);
-            Check(U(px), V(py)); Add(px, py, place);
+            Check(U(px), V(py)); Add(px, py, place, _trim.Start + t * (_trim.End - _trim.Start));
         }
 
         void Check(double u, double v)
@@ -192,7 +201,7 @@ internal sealed class FaceMesher(double tolerance, Effort effort)
         var i = _plane.Add(x, y);
         if (i < 0) return false;
         if (i != _points.Count) throw new InvalidOperationException();
-        _points.Add(Lift(x, y));
+        _points.Add(Lift(x, y)); Parameters(x, y);
         return true;
     }
 

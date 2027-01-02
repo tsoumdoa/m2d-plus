@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using M2DPlus.Rhino.Experimental.IntervalVisibility;
 using M2DPlus.Rhino.Experimental.PipeVisibility;
 using M2DPlus.Rhino.Experimental.Shared;
 using M2DPlus.Core;
@@ -18,11 +19,17 @@ public sealed record NativeSettings
     // Set only while holding the scheduler reservation for this batch. Zero refuses Raster and M2D+ before allocation.
     internal long MeshEngineBudgetBytes { get; init; }
     internal Action? MeshEngineStarting { get; init; }
+    /// <summary>Who asks. M2D+ keeps one drawing of each view for each of them.</summary>
+    internal Guid Component { get; init; }
     internal int AdmissionViewCount { get; init; }
     internal bool AdmissionMeshEngine { get; init; }
     /// <summary>In-process-only hosts (macOS): re-admits with live memory once the native slot is held, before any
     /// preparation, because a queued job may start long after its first check. Null on Windows.</summary>
     internal Func<string?>? AdmitInSlot { get; init; }
+    /// <summary>M2D+ in Rhino's process (<see cref="DrawingExecution"/>): what the engine may count, asked once the native slot is held and
+    /// again for each further view, because the drawings that are done stay in memory.
+    /// A failure is then not dealt with here, by HLD or a coarser mesh: it leaves, and the caller hands the whole job on.</summary>
+    internal Func<long>? InsideRhino { get; init; }
     // Internal research controls only; production always uses threaded HLD and scene bounds.
     internal bool MultipleThreads { get; init; } = true;
     internal BoundingBox? CameraBounds { get; init; }
@@ -30,9 +37,11 @@ public sealed record NativeSettings
     internal Action<IReadOnlyList<VisibilityInput>>? ObserveNativeInputs { get; init; }
     internal Action<NativeHldOptions>? ObserveHldOptions { get; init; }
 }
+/// <summary>One line or point of a drawing. It alone owns its geometry, so several threads may each work on a piece of their own.</summary>
 public sealed class DrawingPiece : IDisposable
 {
-    private readonly GeometryBase _geometry;
+    /// <summary>Only to be read. <see cref="CopyGeometry"/> gives a copy to keep or to change.</summary>
+    internal GeometryBase Geometry { get; }
     internal GeometryBase? DepthGeometry { get; }
     internal bool FarCandidate { get; init; }
     internal SourceSection Source { get; }
@@ -51,24 +60,51 @@ public sealed class DrawingPiece : IDisposable
     /// <summary>The class the solve gave this piece, before any later quarantine to Unresolved. Presentation drops
     /// solved-hidden pieces when <c>hidden = off</c>, exactly as the solve used to.</summary>
     internal LineClass SolvedClass { get; }
-    internal string GeometricKey { get; }
+    /// <summary>The bounds and then the content of the geometry. It puts the pieces of one source in order.</summary>
+    internal string GeometricKey
+    {
+        get
+        {
+            var bounds = Geometry.GetBoundingBox(true);
+            return FormattableString.Invariant($"{bounds.Min.X:R},{bounds.Min.Y:R},{bounds.Min.Z:R},{bounds.Max.X:R},{bounds.Max.Y:R},{bounds.Max.Z:R}/") +
+                GeometryFingerprint.Compute(Geometry);
+        }
+    }
     internal DrawingPiece(GeometryBase geometry, PreparedLeaf source, LineClass classification, GeometryBase? depthGeometry = null, LineClass? solvedClass = null)
     {
-        DepthGeometry = depthGeometry; Source = source.Section; SourceItem = source.SourceItem; SolvedClass = solvedClass ?? classification;
-        _geometry = geometry; SourceIdentity = source.Identity; _path = (int[])source.Path.Clone(); Class = classification;
-        var bounds = geometry.GetBoundingBox(true);
-        GeometricKey = FormattableString.Invariant($"{bounds.Min.X:R},{bounds.Min.Y:R},{bounds.Min.Z:R},{bounds.Max.X:R},{bounds.Max.Y:R},{bounds.Max.Z:R}/") +
-            GeometryFingerprint.Compute(geometry);
+        Geometry = geometry; DepthGeometry = depthGeometry; Source = source.Section; SourceItem = source.SourceItem; SolvedClass = solvedClass ?? classification;
+        SourceIdentity = source.Identity; _path = (int[])source.Path.Clone(); Class = classification;
+    }
+    /// <summary>A part of another piece, in a placed drawing.</summary>
+    internal DrawingPiece(DrawingPiece piece, GeometryBase geometry, GeometryBase depthGeometry, LineClass classification, SourceSection source, int sourceItem)
+    {
+        Geometry = geometry; DepthGeometry = depthGeometry; Source = source; SourceItem = sourceItem; SolvedClass = Class = classification;
+        SourceIdentity = piece.SourceIdentity; _path = piece._path; Profile = piece.Profile;
     }
     public GeometryBase CopyGeometry()
     {
-        var copy = _geometry.Duplicate();
+        var copy = Geometry.Duplicate();
         try { copy.EnsurePrivateCopy(); return copy; }
         catch { copy.Dispose(); throw; }
     }
-    internal long EstimatedBytes => checked(2048 + (long)_geometry.MemoryEstimate() + (long)(DepthGeometry?.MemoryEstimate() ?? 0) +
-        _path.LongLength * 4 + SourceIdentity.Length * 2L + GeometricKey.Length * 2L);
-    public void Dispose() { _geometry.Dispose(); DepthGeometry?.Dispose(); }
+    internal long EstimatedBytes => checked(2048 + (long)Geometry.MemoryEstimate() + (long)(DepthGeometry?.MemoryEstimate() ?? 0) +
+        _path.LongLength * 4 + SourceIdentity.Length * 2L);
+    public void Dispose() { Geometry.Dispose(); DepthGeometry?.Dispose(); }
+
+    /// <summary>Puts pieces in the order of their paths, sources and content, whatever order an engine made them in.</summary>
+    internal static void Sort(List<DrawingPiece> pieces)
+    {
+        // The top and the bottom edge of a body have the same bounds in plan: too many pieces need their content compared to do it one by one.
+        var keyed = new (DrawingPiece Piece, string Key)[pieces.Count];
+        DrawingPresentation.Each(keyed.Length, i => keyed[i] = (pieces[i], pieces[i].GeometricKey));
+        Array.Sort(keyed, (a, b) =>
+        {
+            var result = NativeDrawing.CompareSources(a.Piece._path, a.Piece.SourceIdentity, b.Piece._path, b.Piece.SourceIdentity);
+            if (result == 0) result = StringComparer.Ordinal.Compare(a.Key, b.Key);
+            return result == 0 ? a.Piece.Class.CompareTo(b.Piece.Class) : result;
+        });
+        for (var i = 0; i < keyed.Length; i++) pieces[i] = keyed[i].Piece;
+    }
 }
 public sealed class ViewDrawing : IDisposable
 {
@@ -223,40 +259,60 @@ public static class NativeDrawing
     internal static async Task<DrawingBatch> SolveBorrowedAsync(PreparedScene scene, RequestIdentity identity,
         IReadOnlyList<ViewRequest> views, NativeSettings settings, CancellationToken token, IProgress<JobProgress>? progress)
     {
-            views = views.ToArray();
-            var admissionCount = Math.Max(views.Count, settings.AdmissionViewCount);
-            if (settings.IsWorker ? scene.Cost.Estimate(admissionCount) > settings.Scheduler.BudgetBytes : !HostPlatform.Admitted(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes))
-                throw new InvalidOperationException($"{SceneCost.Refusal} (estimate {scene.Cost.Estimate(admissionCount):N0} bytes; {scene.Cost.BrepFaces} Brep faces; {scene.Cost.MeshTriangles} triangles; {views.Count} views).");
-            var meshBytes = settings.AdmissionMeshEngine || views.Any(v => v.Settings is { CutOnly: false } s && s.Visibility.UsesMeshes())
-                ? RasterPolicy.ProjectionReservation(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes) : 0;
-            settings = settings with { MeshEngineBudgetBytes = meshBytes };
-            return await settings.Scheduler.RunAsync(checked(scene.Cost.Estimate(admissionCount) + RasterPolicy.AdditionalReservation(scene.Cost, meshBytes)), ct =>
+            views = views.ToArray(); long reserved = 0;
+            if (settings.InsideRhino is null)
+            {
+                var admissionCount = Math.Max(views.Count, settings.AdmissionViewCount);
+                if (settings.IsWorker ? scene.Cost.Estimate(admissionCount) > settings.Scheduler.BudgetBytes : !HostPlatform.Admitted(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes))
+                    throw new InvalidOperationException($"{SceneCost.Refusal} (estimate {scene.Cost.Estimate(admissionCount):N0} bytes; {scene.Cost.BrepFaces} Brep faces; {scene.Cost.MeshTriangles} triangles; {views.Count} views).");
+                var meshBytes = settings.AdmissionMeshEngine || views.Any(ProjectionRoute.UsesMeshes)
+                    ? RasterPolicy.ProjectionReservation(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes) : 0;
+                settings = settings with { MeshEngineBudgetBytes = meshBytes };
+                reserved = checked(scene.Cost.Estimate(admissionCount) + RasterPolicy.AdditionalReservation(scene.Cost, meshBytes));
+            }
+            return await settings.Scheduler.RunAsync(reserved, ct =>
             {
                 var results = new List<ViewDrawing>();
                 try
                 {
                     if (settings.AdmitInSlot?.Invoke() is { } refusal) throw new InvalidOperationException(refusal);
-                    bool CanRetain(ViewRequest v) => v.Settings is { CutOnly: false, Visibility: VisibilityMode.Interval } effective &&
-                        ViewSourceCull.ResolveView(v, scene.Bounds, effective.Tolerance).Cut is null;
-                    // Depth can introduce a cut even for a view with no authored section.
-                    if (meshBytes < RasterPolicy.ProjectionEstimate(scene.Cost) || views.Any(v => !CanRetain(v)))
-                        scene.SectionVerdicts.ReleaseGeometry();
-                    progress?.Report(new(JobPhase.Preparing, 0, scene.SourceCount));
-                    var prepareTimer = Stopwatch.StartNew();
-                    var prepared = scene.Prepare(ct, (done, total) => progress?.Report(new(JobPhase.Preparing, done, total)));
-                    progress?.Report(new(JobPhase.Preparing, scene.SourceCount, scene.SourceCount));
-                    double preparationSeconds = prepareTimer.Elapsed.TotalSeconds;
+                    void AskMemory() { if (settings.InsideRhino is { } budget) settings = settings with { MeshEngineBudgetBytes = budget() }; }
+                    AskMemory();
+                    // What M2D+ keeps is in the way of the other engines.
+                    if (views.Any(v => !IntervalDrawing.IsFor(v))) scene.SectionVerdicts.ForgetDrawings();
+                    double preparationSeconds = 0;
+                    IReadOnlyList<PreparedLeaf> Prepare()
+                    {
+                        progress?.Report(new(JobPhase.Preparing, 0, scene.SourceCount));
+                        var prepareTimer = Stopwatch.StartNew();
+                        var leaves = scene.Prepare(ct, (done, total) => progress?.Report(new(JobPhase.Preparing, done, total)));
+                        progress?.Report(new(JobPhase.Preparing, scene.SourceCount, scene.SourceCount));
+                        preparationSeconds = prepareTimer.Elapsed.TotalSeconds;
+                        return leaves;
+                    }
+                    // M2D+ reads the objects as they are. Every other engine needs its own copies, in place.
+                    var prepared = views.All(IntervalDrawing.IsFor) ? null : Prepare();
                     var edgeCensus = new Dictionary<(double, string), int>(); // per drawing tolerance (overrides may differ per view) and source
                     for (var index = 0; index < views.Count; index++)
                     {
                         ct.ThrowIfCancellationRequested();
-                        if (index > 0 && !CanRetain(views[index]))
-                            scene.SectionVerdicts.ReleaseGeometry();
+                        if (index > 0) AskMemory();
+                        if (index > 0 && !IntervalDrawing.IsFor(views[index])) scene.SectionVerdicts.ForgetDrawings();
                         var name = views[index].Name; var at = index;
                         progress?.Report(new(JobPhase.Drawing, index, views.Count) { View = name });
                         Steps.Value = progress is null ? null : new StepStatus((step, fraction) => progress.Report(new(JobPhase.Drawing, at, views.Count) { View = name, Step = step, StepFraction = fraction }));
                         ViewDrawing drawing; IReadOnlyList<PreparedLeaf> drawn;
-                        try { drawing = SolveView(scene, prepared, views[index], settings, ct, out drawn); }
+                        try
+                        {
+                            if (IntervalDrawing.Solve(scene, views[index], settings, ct, out var failure) is { } whole) { Interlocked.Increment(ref _visibilitySolves); results.Add(whole); continue; }
+                            if (failure is not null) scene.SectionVerdicts.ForgetDrawings();
+                            drawing = SolveView(scene, prepared ??= Prepare(), views[index], settings, ct, out drawn);
+                            if (failure is not null)
+                            {
+                                drawing._diagnostics.Add(ProjectionRoute.Remark(IntervalPolicy.Label, failure));
+                                if (!ProjectionRoute.ReusableRefusal(failure)) drawing.Reuse = DrawingReuse.NonReusable;
+                            }
+                        }
                         finally { Steps.Value = null; }
                         drawing.Phases.Add("normalisation", preparationSeconds / views.Count);
                         results.Add(drawing);
@@ -363,31 +419,22 @@ public static class NativeDrawing
             HldProjection.ApplyFailure(result, quarantine, [], tolerance, token);
         }
         catch (OperationCanceledException) { result.Reuse = DrawingReuse.NonReusable; result.Dispose(); throw; }
-        catch (Exception ex) when (view.Settings?.Visibility.UsesMeshes() != true || ProjectionRoute.CanFallback(ex))
+        catch (Exception ex) when (view.Settings?.Visibility.UsesMeshes() != true || ProjectionRoute.Handles(ex, settings))
         { result.Reuse = DrawingReuse.NonReusable; result.Dispose(); result.Error = ex.Message; }
         catch { result.Dispose(); throw; }
         finally
         {
             result._diagnostics.Add($"Compute: {HldProjection.Policy}; fingerprint={WorkerCodec.Fingerprint()}; processors={System.Environment.ProcessorCount}.");
-            result.Pieces.Sort(ComparePieces);
-            var interval = result.IntervalRan;
-            result.Report = new(interval ? IntervalPolicy.Name : result.RasterRan ? "raster (experimental)" : "Rhino HLD", result.Items.Count(p => p.Class == LineClass.Unresolved), result.RoutingInvalid,
-                scene.Unsupported, scene.Conversions, quarantine) { ValidationDomain = interval ? IntervalPolicy.Label + " visibility, curved faces approximated; not certified" : result.RasterRan ? "Raster approximate visibility; not certified" : "Rhino HLD; visibility not certified" };
+            DrawingPiece.Sort(result.Pieces);
+            result.Report = new(result.RasterRan ? "raster (experimental)" : "Rhino HLD", result.Items.Count(p => p.Class == LineClass.Unresolved), result.RoutingInvalid,
+                scene.Unsupported, scene.Conversions, quarantine) { ValidationDomain = result.RasterRan ? "Raster approximate visibility; not certified" : "Rhino HLD; visibility not certified" };
             result.Seconds = timer.Elapsed.TotalSeconds;
         }
         return result;
     }
 
-    internal static int ComparePieces(DrawingPiece a, DrawingPiece b)
-    {
-        var x = a.Path; var y = b.Path;
-        for (var i = 0; i < Math.Min(x.Length, y.Length); i++) { var c = x[i].CompareTo(y[i]); if (c != 0) return c; }
-        var result = x.Length.CompareTo(y.Length);
-        if (result == 0) result = StringComparer.Ordinal.Compare(a.SourceIdentity, b.SourceIdentity);
-        if (result == 0) result = StringComparer.Ordinal.Compare(a.GeometricKey, b.GeometricKey);
-        if (result == 0) result = a.Class.CompareTo(b.Class);
-        return result;
-    }
+    internal static int CompareSources(ReadOnlySpan<int> path, string identity, ReadOnlySpan<int> otherPath, string other)
+    { var order = path.SequenceCompareTo(otherPath); return order != 0 ? order : StringComparer.Ordinal.Compare(identity, other); }
     internal static bool Inside(Point3d p, Rectangle3d frame, double tolerance)
     {
         frame.Plane.ClosestParameter(p, out var x, out var y);

@@ -4,6 +4,7 @@ using System.Reflection;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Parameters;
 using Grasshopper.Kernel.Types;
+using M2DPlus.Core;
 using M2DPlus.Rhino.Services;
 using M2DPlus.Rhino.Views;
 using Rhino;
@@ -37,7 +38,9 @@ public sealed class RerunTests(RhinoHost host, ITestOutputHelper output)
         public required int Walls, OtherLayer, Empty, Building;
         public DocumentWatch Watch => (DocumentWatch)Field("_watch")!;
         public int Solves => (int)Field("_solveCount")!;
-        private object? Field(string name) => Component.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Component);
+        private FieldInfo Info(string name) => Component.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!;
+        public object? Field(string name) => Info(name).GetValue(Component);
+        public void Set(string name, object? value) => Info(name).SetValue(Component, value);
         public int Infos => Component.Params.Output[8].VolatileDataCount;
         public void Dispose()
         {
@@ -262,6 +265,39 @@ public sealed class RerunTests(RhinoHost host, ITestOutputHelper output)
         Expect(rig, "add a visible object", () => AddSphere(doc, new Point3d(8, 4, 1), new ObjectAttributes { LayerIndex = rig.Walls }), rerun: true, solved: true);
     });
 
+    /// <summary>A clipping plane that a text names gives the drawing its place and, to objects set to "by clipping plane", its section style.</summary>
+    /// <param name="wrapped">The text comes inside a wrapper, as from some scripts.</param>
+    [RhinoTheory] [InlineData(false)] [InlineData(true)] public void ANamedClippingPlaneReRunsForItsPlaceItsStyleAndItsEnd(bool wrapped) => host.Run(() =>
+    {
+        Assert.True(global::Rhino.PlugIns.PlugIn.LoadPlugIn(GrasshopperId));
+        using var rig = Build(documentMode: false); var doc = rig.Rhino; var solves = rig.Solves;
+        var pattern = doc.HatchPatterns.Add(new HatchPattern { Name = "Grey", FillType = HatchPatternFillType.Solid });
+        SectionStyle Style(bool boundary) => new() { HatchIndex = pattern, BoundaryVisible = boundary };
+        bool Boundary() => Assert.Single(Assert.Single(((DrawingBatch)rig.Field("_drawing")!).Views).Regions).Region.Style.Boundary.Visible;
+        var plane = doc.Objects.AddClippingPlane(new Plane(new Point3d(0, 0, 1), Vector3d.ZAxis), 10, 10, Guid.Empty);
+        Attributes(doc, plane, a => { a.Name = "Plan"; a.LayerIndex = rig.Empty; a.SectionAttributesSource = ObjectSectionAttributesSource.FromLayer; });
+        Attributes(doc, rig.Drawn, a => a.SectionAttributesSource = ObjectSectionAttributesSource.FromSectioner);
+        var view = (Param_GenericObject)rig.Component.Params.Input[1]; view.PersistentData.Clear(); view.PersistentData.Append(wrapped ? new GH_ObjectWrapper("Plan") : new GH_String("Plan")); view.ExpireSolution(true);
+        Pump(rig, () => rig.Solves >= solves + 2 && rig.Infos == 1);
+
+        void LayerStyle(bool boundary) { var layer = doc.Layers[rig.Empty]; layer.SetCustomSectionStyle(Style(boundary)); doc.Layers.Modify(layer, rig.Empty, true); }
+        Expect(rig, "a style for the plane's layer", () => LayerStyle(false), rerun: true); Assert.False(Boundary());
+        Expect(rig, "another style for the plane's layer", () => LayerStyle(true), rerun: true); Assert.True(Boundary());
+        Expect(rig, "edit the hatch pattern", () => doc.HatchPatterns.Rename(pattern, "Dark"), rerun: true);
+        var captures = SceneCapture.Captures;
+        Expect(rig, "a style of the plane's own", () => Attributes(doc, plane, a => { a.SectionAttributesSource = ObjectSectionAttributesSource.FromObject; a.SetCustomSectionStyle(Style(false)); }), rerun: true);
+        Assert.False(Boundary());
+        Expect(rig, "the plane back to its layer's style", () => Attributes(doc, plane, a => a.SectionAttributesSource = ObjectSectionAttributesSource.FromLayer), rerun: true);
+        Assert.True(Boundary());
+        Expect(rig, "the plane on a layer without a style", () => Attributes(doc, plane, a => a.LayerIndex = rig.OtherLayer), rerun: true);
+        Assert.Equal(captures, SceneCapture.Captures); // only the view is read again
+        Expect(rig, "the plane's colour", () => Attributes(doc, plane, a => { a.ColorSource = ObjectColorSource.ColorFromObject; a.ObjectColor = Color.Red; }), rerun: false);
+        Expect(rig, "turn the plane's layer off", () => LayerVisible(doc, rig.OtherLayer, false), rerun: false);
+        Expect(rig, "hide the plane", () => Assert.True(doc.Objects.Hide(plane, true)), rerun: false);
+        Expect(rig, "delete the plane", () => Assert.True(doc.Objects.Delete(doc.Objects.FindId(plane), true, ignoreModes: true)), rerun: true);
+        Assert.NotNull(Assert.Single(((DrawingBatch)rig.Field("_drawing")!).Views).Error);
+    });
+
     [RhinoFact] public void PreviewColoursAreCapturedPerSourceWithoutASolve() => host.Run(() =>
     {
         Assert.True(global::Rhino.PlugIns.PlugIn.LoadPlugIn(GrasshopperId));
@@ -373,6 +409,41 @@ public sealed class RerunTests(RhinoHost host, ITestOutputHelper output)
                     geometry.PersistentData.Append(reference); geometry.ExpireSolution(true);
                 }, capture: true, solved: true);
         }
+    });
+
+    /// <summary>The end of a job wakes the UI thread: its drawing comes without the timer, which is there for the progress. How long the next
+    /// change waits follows from what a drawing takes, not from how quickly a kept one is presented again.</summary>
+    [RhinoFact] public void AFinishedDrawingShowsWithoutTheTimerAndSetsTheWaitOfTheNextChange() => host.Run(() =>
+    {
+        Assert.True(global::Rhino.PlugIns.PlugIn.LoadPlugIn(GrasshopperId));
+        using var rig = Build(documentMode: false);
+        void Change(Action edit)
+        {
+            var solves = rig.Solves; var job = rig.Field("_running");
+            edit(); rig.Watch.VerifyHostState();
+            Pump(rig, () => rig.Field("_running") != job); ((System.Windows.Forms.Timer)rig.Field("_timer")!).Interval = 600_000;
+            Pump(rig, () => rig.Solves >= solves + 2 && rig.Infos == 1);
+        }
+        rig.Set("_debounce", StageTimes.LongestDebounce);
+        Change(() => Attributes(rig.Rhino, rig.ViewBox, a => a.SetUserString("m2d.fade", "on"))); Assert.Equal(StageTimes.LongestDebounce, rig.Field("_debounce"));
+        Change(() => rig.Rhino.Objects.Transform(rig.Drawn, Transform.Translation(0, .5, 0), true)); Assert.InRange((int)rig.Field("_debounce")!, 0, StageTimes.LongestDebounce - 1);
+
+        // A wake-up that was still on its way, or that comes from work which a later change made useless, does not cut the wait of that change short.
+        var captures = SceneCapture.Captures; rig.Set("_debounce", 600_000); var epoch = rig.Field("_epoch");
+        void Wake() => rig.Component.GetType().GetMethod("Wake", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(rig.Component, [epoch]);
+        Wake(); rig.Rhino.Objects.Transform(rig.Drawn, Transform.Translation(0, .5, 0), true); rig.Watch.VerifyHostState(); rig.Gh.NewSolution(false, GH_SolutionMode.Silent); Wake();
+        Assert.True(((System.Windows.Forms.Timer)rig.Field("_timer")!).Enabled);
+        var waiting = Stopwatch.StartNew(); while (waiting.ElapsedMilliseconds < 300) { RhinoApp.Wait(); System.Windows.Forms.Application.DoEvents(); Thread.Sleep(5); }
+        Assert.Equal(captures, SceneCapture.Captures);
+    });
+
+    [RhinoFact] public void ARemovedComponentTakesWhatM2DPlusKeptWithIt() => host.Run(() =>
+    {
+        Assert.True(global::Rhino.PlugIns.PlugIn.LoadPlugIn(GrasshopperId)); using var rig = Build(documentMode: true); var solves = rig.Solves;
+        var settings = (Param_String)rig.Component.Params.Input[3]; settings.PersistentData.Append(new GH_String("visibility=m2d")); settings.ExpireSolution(true);
+        Pump(rig, () => rig.Solves >= solves + 2 && rig.Infos == 1);
+        var store = SceneCache.Shared.CompletedVerdicts; var kept = store.KeptDrawings(rig.Rhino.RuntimeSerialNumber, store.Epoch)!; Assert.Equal(1, kept.Views);
+        rig.Component.RemovedFromDocument(rig.Gh); Assert.Equal(0, kept.Views);
     });
 
     [RhinoFact] public void MovingAnOutsideObjectIntoACropRerunsTheActualComponent() => host.Run(() =>

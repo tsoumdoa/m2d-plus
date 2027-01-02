@@ -499,8 +499,9 @@ public static class ViewBoxes
         var bounds = BoundingBox.Empty;
         var settings = new ObjectEnumeratorSettings { NormalObjects = true, LockedObjects = true, HiddenObjects = false,
             ReferenceObjects = true, IncludeLights = false, IncludeGrips = false };
+        var layers = new LayerFacts(document);
         foreach (var obj in document.Objects.GetObjectList(settings))
-            if (!excluded.Contains(obj.Id) && SceneCapture.IsDrawable(document, obj)) bounds.Union(obj.Geometry.GetBoundingBox(false));
+            if (!excluded.Contains(obj.Id) && SceneCapture.IsDrawable(layers, obj, obj.Attributes)) bounds.Union(obj.Geometry.GetBoundingBox(false));
         return bounds;
     }
 

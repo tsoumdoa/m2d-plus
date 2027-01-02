@@ -2,9 +2,10 @@ using M2DPlus.Core;
 
 namespace M2DPlus.Rhino.Services;
 
-/// <summary>Which drawing route this host has (docs/design/macos.md). Windows: unchanged, with contained workers for
+/// <summary>Which drawing route this host has (docs/design/macos.md). Windows: contained workers for
 /// sets and heavy views and the fixed 512 MiB in-process budget. Elsewhere (Rhino 8 for Mac): no worker route, because
-/// Rhino.Inside runs only on Windows; every drawing runs in Rhino's process under <see cref="InProcessPolicy"/>.</summary>
+/// Rhino.Inside runs only on Windows; every drawing runs in Rhino's process under <see cref="InProcessPolicy"/>.
+/// On either, M2D+ tries Rhino's process first (<see cref="DrawingExecution"/>).</summary>
 public static class HostPlatform
 {
     private static readonly HostOs Detected = OperatingSystem.IsWindows() ? HostOs.Windows : OperatingSystem.IsMacOS() ? HostOs.MacOS : HostOs.Other;

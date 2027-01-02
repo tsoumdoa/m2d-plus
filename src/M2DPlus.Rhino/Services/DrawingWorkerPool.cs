@@ -1,5 +1,7 @@
 using M2DPlus.Core;
+using M2DPlus.Core.Experimental.IntervalVisibility;
 using M2DPlus.Core.Experimental.RasterVisibility;
+using M2DPlus.Rhino.Experimental.Shared;
 
 namespace M2DPlus.Rhino.Services;
 
@@ -384,11 +386,40 @@ public sealed class DrawingWorkerPool : IDisposable
 
 public static class DrawingExecution
 {
+    /// <summary>M2D+ draws in Rhino's own process when the job fits the memory that is free. What it hands on, and every
+    /// other engine, takes the route that HLD's memory estimate decides.</summary>
     internal static async Task<DrawingBatch> SolveBorrowedAsync(PreparedScene scene,RequestIdentity identity,IReadOnlyList<ViewRequest> views,
-        NativeSettings settings,CancellationToken token,IProgress<JobProgress>? progress,DrawingWorkerPool? workers=null,IReadOnlyList<ViewRequest>? fullRequest=null)
+        NativeSettings settings,CancellationToken token,IProgress<JobProgress>? progress,DrawingWorkerPool? workers=null,IReadOnlyList<ViewRequest>? fullRequest=null,
+        Func<MachineMemory>? readMemory=null)
     {
         fullRequest ??= views;
-        settings = settings with { AdmissionViewCount = fullRequest.Count, AdmissionMeshEngine = fullRequest.Any(v => v.Settings is { CutOnly: false } s && s.Visibility.UsesMeshes()) };
+        string? handedOn=null;
+        try
+        {
+            if(fullRequest.All(v=>v.Settings?.Visibility==VisibilityMode.Interval))
+                return await SolveInsideRhinoAsync(scene,identity,views,settings,token,progress,fullRequest.Count,readMemory??HostPlatform.SafeMemory).ConfigureAwait(false);
+        }
+        // The kept meshes go, to free their memory. How many triangles they had stays known, and can end the next try at once.
+        catch(Exception ex) when(ProjectionRoute.CanFallback(ex)){handedOn=ProjectionRoute.Reason(ex);scene.KeptDrawings?.Clear();}
+        var batch=await SolveByEstimateAsync(scene,identity,views,settings,token,progress,workers,fullRequest).ConfigureAwait(false);
+        if(handedOn is not null)foreach(var view in batch.Views)view._diagnostics.Add("Route: handed on after a try in Rhino's process: "+handedOn);
+        return batch;
+    }
+    private static async Task<DrawingBatch> SolveInsideRhinoAsync(PreparedScene scene,RequestIdentity identity,IReadOnlyList<ViewRequest> views,
+        NativeSettings settings,CancellationToken token,IProgress<JobProgress>? progress,int count,Func<MachineMemory> readMemory)
+    {
+        MachineMemory memory=default;
+        long Budget()=>IntervalMemory.Budget(scene.Cost,count,memory=readMemory());
+        // Refuse at once without queueing, then again with live memory once the native slot is held.
+        Budget();
+        var batch=await NativeDrawing.SolveBorrowedAsync(scene,identity,views,settings with{InsideRhino=Budget},token,progress).ConfigureAwait(false);
+        foreach(var view in batch.Views)view._diagnostics.Add(IntervalMemory.Disclosure(memory));
+        return batch;
+    }
+    private static async Task<DrawingBatch> SolveByEstimateAsync(PreparedScene scene,RequestIdentity identity,IReadOnlyList<ViewRequest> views,
+        NativeSettings settings,CancellationToken token,IProgress<JobProgress>? progress,DrawingWorkerPool? workers,IReadOnlyList<ViewRequest> fullRequest)
+    {
+        settings = settings with { AdmissionViewCount = fullRequest.Count, AdmissionMeshEngine = fullRequest.Any(ProjectionRoute.UsesMeshes) };
         if(!HostPlatform.IsolatedWorkers)return await SolveInProcessOnlyAsync(scene,identity,views,settings,token,progress).ConfigureAwait(false);
         var pool=workers??DrawingWorkerPool.Shared;
         var meshExtra=settings.AdmissionMeshEngine ? RasterPolicy.MinimumReservation(scene.Cost) : 0;

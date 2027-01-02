@@ -16,18 +16,35 @@ Current commands (see Program.cs for the complete replay/transport arguments):
   It asks at most 150 triangles per face, so a single bad one on a large face can be missed. `--ours` leaves out the baseline. Holds the timing mutex.
 - `mesh-export <resolver> <label> <file>` writes the Breps the engine sees for `tools/mesh-lab`, after checking what was read against
   Rhino. The files hold model geometry: keep them outside git. Both commands use `jh-iso` for the public house and Top for other models.
+- `outline-export <resolver> <label> <bodies file> <new file>` writes what Rhino finds as the outlines of those bodies, asked as the engine asks,
+  in five directions. `tools/mesh-lab <bodies file> outlines=<new file>` compares our own outlines with them without Rhino. Keep this file outside git too.
 - `m2d-bench <resolver> <label> <view> <new-output-folder> [--repeats=3] [--no-hld] [--view-request=<external-json>]` draws one view with
-  M2D+ (in a worker's settings and as in-process), Raster and HLD through the product route. It records projection
-  time split into meshing, edges, silhouettes and classification, whole-drawing time, peak memory, the difference
+  M2D+ (with a worker's settings, and in Rhino's process as the product does it), Raster and HLD. It records projection
+  time split into reading, meshing and classification, whole-drawing time, peak memory, the difference
   from HLD, and the drawings side by side as pictures. `Run-M2DBench.ps1 -Resolver <resolver> -Output <new-folder>
   -PlanARequest <request.json>` runs jh-iso, jh-top, jh-plan, owner-2 Plan A and owner-2 Top, one process each.
   Set `DOTNET_ROLL_FORWARD=LatestMajor` for .NET 10. Plan A comes from an archived request, as in Raster's bench.
   Use `--m2d-only` to skip both comparison engines. The two M2D+ modes each write a SHA-256 digest
   of the ordered class, source and geometry keys to compare between builds. The digest excludes metadata and hatches.
-  Use `--edits --repeats=3` on uncut views to compare fresh and incremental projections after moving one Brep.
-  This writes `edits.json` only after ordered class, source and geometry keys match for every pair.
-  For the separate uncut mesh experiment, use `--proxy --repeats=4` with `japanese-house-v2 jh-iso`.
-  This runs the Top, Front and SW frames and writes `proxy.json`.
+  Use `--export` to write what the engine is given for the view, and again after moving the object that `component-bench` moves, as
+  `first.bin` and `edit.bin` for `tools/interval-lab`. The files hold model geometry: keep them outside git.
+- `component-bench <resolver> <label> <view> <worker-directory> <new-file.json> [--edits=3] [--settings=visibility=m2d] [--view-request=<external-json>] [--digest=<new-file.txt>] [--judge]`
+  measures what a user waits for: the real component, from a change in the document to the new output. It draws once and then moves one
+  object at a time, in a section one that is cut. It records the seconds, how long it takes until the engine starts and with what (Rhino's events,
+  Grasshopper's solution, the pause, reading, preparing), the longest time the UI thread was held, by garbage collection too, where the view was
+  drawn, the component's own timings and the private memory of Rhino before, at the peak and after. A headless document raises no events, so the
+  bench raises them (`tools/measurement/RhinoEvents.cs`), and the component does what it does in Rhino with a window. Build the solution in Release first;
+  the worker directory is `src/M2DPlus.Worker/bin/Release/net10.0-windows`. Holds the timing mutex. `--digest` also writes what every run published.
+  Several views, for one component, are joined by `+`; `--judge` takes one.
+  `--judge` says for every run how many of the curves handed out are of no use, and how much line is missing, wrong, hidden although it is seen,
+  and drawn twice, and where the worst of it is:
+  `tools/measurement/DrawingJudge.cs` looks at the model itself, meshed five times as fine. It works for every engine, and takes up to half a minute per run.
+- `output-digest <resolver> <worker-directory> <new-folder> [--engines=hld,raster,m2d,pipes]` draws the small fixtures with the real component and writes
+  what it published, in order: every piece with its source, key, depth curve, depths and intensity, every cut region with its loops, edges, area,
+  hatch and style, and every Grasshopper output with its path. The settings cover `tree`, `beyond`, `fade`, `min visible`, `cuts = merge`, `hidden = off`,
+  a turned Target and a moved object. Two builds publish the same when the printed digests are equal; the files say where they differ. Run it from
+  the repository root. Times, the build and where a view was drawn are left out, and so are a region's edges and area (the lines that start with `cut`):
+  they are evidence of the solve, and nothing published reads them. HLD runs on one thread here, because on several it does not repeat.
 - `engine <resolver> <model> <new-output-folder>` profiles threaded HLD, hidden on/off.
 - `hld <resolver> <model> <new-output-folder> <variant>` retains raw native controls;
   native audit is removed and native compute remains threaded.

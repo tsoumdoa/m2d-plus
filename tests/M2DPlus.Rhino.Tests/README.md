@@ -170,11 +170,29 @@ and at most one worker and need no owner models. `CompletedSectionVerdictsTests`
 is managed-only and checks byte/entry bounds, LRU and concurrent Clear epochs.
 See [3B](../../docs/design/cross-edit-reuse.md#3b--validation-across-scene-revisions).
 
+`--filter FullyQualifiedName~SceneFreshnessTests` checks that a drawing is never made from something old. It changes a document at random: blocks in
+blocks, layers under layers, section styles, materials, undo, several changes at once, changes while the scene is read. After each change the scene
+the component would draw from must be the one that a first reading gives, in every detail, and so must what is watched. A headless document
+raises no events, so the test raises those that Rhino would. The sequences are the same in every run. It takes seconds.
+
 `--filter FullyQualifiedName~IntervalVisibilityRhinoTests` covers the opt-in M2D+ engine: fixtures without HLD
 calls, exact repeats across runs, threads, workers and the macOS route, unchanged HLD keys and output, points,
 hidden, tangents and seams, sections, crop and glass, a round hole with a known answer, round outlines, whole-view
 fallback, coarser meshes and their reuse, curves drawn on a pipe, and cancellation. First run 2026-12-22 on Rhino 8.36: all pass on .NET 8 and .NET 10.
 Run `~RasterVisibilityTests` with it: Raster's extraction code moved to `Experimental/Shared` at the same time.
+
+`--filter FullyQualifiedName~IntervalDrawingTests` compares whole M2D+ views with Rhino's way, line by line and fill by fill: plans and 3D views, mesh
+objects, SubDs, parts of blocks, points, clear glass, far-end lines and what the clipping plane leaves alone. It also checks that random edits end in the
+drawing one gets from scratch, that each component keeps its own, and that every curve is valid, has a length and can be divided. It takes about
+a minute.
+
+`--filter FullyQualifiedName~IntervalVisibilityCurveTests` looks at every curve that M2D+ draws of round things, outlines and cuts, also in a turned and
+mirrored block, behind a wall, at the crop and far from the origin: what kind of curve it is, and how far it lies from its surface. The border of a cut
+has to be closed and to enclose the area it says.
+
+`--filter FullyQualifiedName~IntervalVisibilityRouteTests` covers where M2D+ draws: in Rhino's process with the lines a worker draws,
+handed on with a reason and without HLD in this process when memory or a failure stops it. Cancelling half-way, and the kept geometry
+of the next drawing, are checked on that route too.
 
 `--filter FullyQualifiedName~SurfaceMeshingRhinoTests` covers the Breps read for M2D+'s own mesher: round, turned, extruded, lofted,
 trimmed and united shapes against Rhino's own evaluation, bodies that cannot be read, those that go to Rhino's mesher, and equal

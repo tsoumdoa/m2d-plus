@@ -77,7 +77,7 @@ public sealed partial class SurfaceMeshingTests
         var body = Odd[name].Make(); var mesh = BodyMesher.Mesh([body], Tolerance, new())[0];
         Assert.Equal(Odd[name].Refused, mesh.Failure);
         if (mesh.Failure is not null) { Assert.Empty(mesh.Faces); return; }
-        Assert.NotEmpty(mesh.Faces.SelectMany(f => f.Triangles)); IsRight(body, mesh, Tolerance); KeepsTheTrims(body, mesh, Tolerance);
+        Assert.NotEmpty(mesh.Faces.SelectMany(f => f.Triangles)); IsRight(body, mesh, Tolerance); KeepsTheTrims(body, mesh, Tolerance); SaysWhereCornersAre(body, mesh, Tolerance);
     }
 
     /// <summary>Work is counted, so these end everywhere alike, and well within a second on one thread.</summary>
@@ -132,6 +132,39 @@ public sealed partial class SurfaceMeshingTests
             var (missing, extra) = Check.BothWays(body.Faces[f], mesh.Faces[f], tolerance);
             Assert.InRange(missing, 0, 1.02 * tolerance);
             Assert.InRange(extra, 0, 1.02 * tolerance);
+        }
+    }
+
+    /// <summary>Every corner is where its parameters say, and the boundary is made of the points of the edges, trim after trim.</summary>
+    private static void SaysWhereCornersAre(BodyData body, BodyMesh mesh, double tolerance)
+    {
+        Assert.Equal(body.Edges.Length, mesh.Edges.Length);
+        for (var f = 0; f < body.Faces.Length; f++)
+        {
+            var (face, made) = (body.Faces[f], mesh.Faces[f]);
+            if (made.Points.Length == 0) continue;
+            Vector3 P(double[] points, int i) => new(points[3 * i], points[3 * i + 1], points[3 * i + 2]);
+            var flat = made.Parameters.Length == 0; Assert.True(flat || made.Parameters.Length == made.Points.Length / 3 * 2);
+            double Off(int i) => Long(At(face.Surface, made.Parameters[2 * i], made.Parameters[2 * i + 1]) - P(made.Points, i));
+            for (var i = 0; i < made.Parameters.Length / 2; i++) Assert.InRange(Off(i), 0, .751 * tolerance);
+            var trims = face.Loops.SelectMany(loop => loop.Select((trim, i) => (Trim: trim, Last: i == loop.Length - 1, Before: i))).ToArray();
+            Assert.Equal(trims.Length + 1, made.Trims.Length); Assert.Equal(flat ? 0 : made.Trims[^1], made.OnTrim.Length);
+            for (var t = 0; t < trims.Length; t++)
+            {
+                var (trim, last, before) = trims[t]; int from = made.Trims[t], count = made.Trims[t + 1] - from;
+                if (trim.Edge < 0) continue;
+                var edge = mesh.Edges[trim.Edge]; var n = edge.At.Length - 1; Assert.Equal(n, count);
+                for (var i = 0; i <= n; i++)
+                {
+                    var corner = i < n ? from + i : last ? made.Trims[t - before] : from + n;
+                    // An edge too far from its face has other points than the face.
+                    var away = Long(P(made.Points, corner) - P(edge.Points, trim.Reversed ? n - i : i));
+                    Assert.True(away == 0 || away <= 2 * body.Edges[trim.Edge].Tolerance + tolerance || !flat && Off(corner) < 1e-3 * tolerance);
+                    if (i == n || flat || trim.Curve is not { Degree: 1, Count: 2 }) continue;
+                    var c = trim.Curve; var s = (made.OnTrim[corner] - c.Knots[0]) / (c.Knots[^1] - c.Knots[0]);
+                    Assert.Equal(c.Points[0] + s * (c.Points[3] - c.Points[0]), made.Parameters[2 * corner], 6); Assert.Equal(c.Points[1] + s * (c.Points[4] - c.Points[1]), made.Parameters[2 * corner + 1], 6);
+                }
+            }
         }
     }
 

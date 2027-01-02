@@ -9,8 +9,8 @@ Rhino HLD remains the default visibility engine. Since beta.12 (PR #69),
 **Raster (experimental)** (`visibility = raster`) on 2026-11-28: an approximate,
 pixel-limited whole-view engine, never an HLD hybrid. See its [README](../../src/M2DPlus.Rhino/Experimental/RasterVisibility/README.md).
 On 2026-12-22 the owner added our own engine as a third option, **M2D+ (experimental)**
-(`visibility = m2d`): it computes hidden stretches directly from triangles, without pixels, and
-approximates curved faces. It also draws the whole view or hands it to HLD. See its
+(`visibility = m2d`): its cuts and outlines run on the surfaces, and what is hidden is computed directly from
+triangles, without pixels. It also draws the whole view or hands it to HLD. See its
 [README](../../src/M2DPlus.Rhino/Experimental/IntervalVisibility/README.md).
 Pipes has known wrong-visible junction errors and falls back to HLD for views it
 cannot admit. See the [Pipes engine README](../../src/M2DPlus.Rhino/Experimental/PipeVisibility/README.md)

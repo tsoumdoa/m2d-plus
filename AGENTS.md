@@ -84,8 +84,9 @@ M0 headless Rhino/GH load-and-solve checks passed on Rhino 8.36.26296.17001 unde
 Yak warns that assembly name `M2D+` differs from package name `m2d-plus`; both
 names are intentional and package inventory/restore-GUID validation still passes.
 
-Drawing sets (two or more views) and jobs too large for in-process run in a pool of
-persistent headless workers, one whole view per worker ([design](docs/design/drawing-workers.md)):
+The M2D+ engine draws in Rhino's process when the job fits in memory (`IntervalMemory`; owner, 2027-01-01). Drawing sets
+(two or more views) of the other engines and jobs too large for in-process run in a pool of persistent headless workers,
+one whole view per worker ([design](docs/design/drawing-workers.md)):
 named pipes, Job Object memory caps sized from machine RAM, hard cancel, crash and
 stale-reply isolation, same inputs/settings/fingerprints as in-process; threaded HLD realizations may differ.
 Transport of one result remains lossless (schema 7). The codec must carry
@@ -94,7 +95,7 @@ every `ViewDrawing`/`DrawingPiece` field; `WorkerCodecStateTests` enforces it. S
 must match actual host runtime/architecture and exact Rhino build/revision,
 RhinoCommon and engine fingerprints/schema before accepting scene data. A .NET 8
 worker is unavailable to a .NET 10 host under that contract. Don't silently change
-the owner's runtime or fall back to a heavy in-process solve.
+the owner's runtime or fall back to a heavy in-process HLD solve: what the M2D+ engine cannot draw there is handed on to the workers.
 
 [PLAN ownership contracts](docs/PLAN.md#contracts-decided-before-engine-code):
 the UI thread resolves live docs/objects/definitions/styles; compute gets owned
@@ -121,10 +122,9 @@ Info. **Raster (experimental)** (owner, 2026-11-28), `visibility = raster`, live
 plain raster logic may live in Core. It is approximate and pixel-limited, never certified.
 It consumes the complete prepared HLD registration batch and never calls HLD for any part
 of an admitted view. Whole-view HLD fallback with a remark is required on refusal/failure.
-**M2D+ (experimental)** (owner, 2026-12-22), `visibility = m2d`, is our own engine: hidden stretches
-computed from triangles, in Core's and Rhino's `Experimental/IntervalVisibility`
-([README](src/M2DPlus.Rhino/Experimental/IntervalVisibility/README.md)). It approximates curved
-faces, is never certified, and has Raster's boundary and whole-view fallback. It meshes Breps with our own code, Core's
+**M2D+ (experimental)** (owner, 2026-12-22), `visibility = m2d`, is our own engine, in Core's and Rhino's
+`Experimental/IntervalVisibility` ([README](src/M2DPlus.Rhino/Experimental/IntervalVisibility/README.md)). Its cuts and outlines run on
+the surfaces, and what is hidden is computed from triangles. It is never certified, and has Raster's whole-view fallback. It meshes Breps with our own code, Core's
 `Experimental/SurfaceMeshing`; `BrepReader` is the only part that asks Rhino. A body our mesher refuses goes to
 Rhino's mesher, whole. Raster keeps Rhino's mesher for everything. The code both share
 is in `src/M2DPlus.Rhino/Experimental/Shared`. The engine's name lives only in `IntervalPolicy`.

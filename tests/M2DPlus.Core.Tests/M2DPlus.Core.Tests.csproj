@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../tools/mesh-lab/Check.cs" Link="MeshCheck.cs" />
+    <Compile Include="../../tools/measurement/DrawingJudge.cs" Link="DrawingJudge.cs" />
     <None Include="../fixtures/il/*.json" Link="fixtures/il/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../src/M2DPlus.Core/M2DPlus.Core.csproj" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" PrivateAssets="all" />

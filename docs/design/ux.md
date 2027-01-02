@@ -873,8 +873,9 @@ share the Z = 0 line" working.
 
 - `SolveInstance` never blocks. It snapshots the request (scene references, views, effective settings), compares it
   with the cached result, and either publishes the cached result or starts or restarts a job.
-- **Changing an input, a menu setting, or a view object in Rhino cancels a stale job at once.** The new job starts after 250 ms
-  without further changes, so slider drags don't queue work.
+- **Changing an input, a menu setting, or a view object in Rhino cancels a stale job at once.** The new job starts at once
+  when the last drawing took up to half a second. After a slower one it waits until nothing has changed for a tenth of the time beyond
+  that, at most 250 ms, so slider drags don't queue work (`StageTimes.Debounce`).
 - **The captured scene is kept (beta.1 feedback: "changing settings should not reload objects").** The component keeps
   the scene it read, keyed by what it read: the document, its tolerance, every Geometry item (an id, a layer name, or the
   content fingerprint of Grasshopper geometry) and the view objects. A Settings, Depth, Target, Source or menu change, or a view
@@ -915,15 +916,17 @@ generation flag changes and visibility is recomputed.
 | Viewport camera, zoom, display mode, view changes | no (they raise no document change) | no |
 | Object locked / unlocked, selected, other user text, display-mode override | no | no |
 | Object moved to another layer (onto or off a layer-name layer included) | **re-run** | **re-run** |
+| Layer renamed, or put under another layer | **re-run** when it holds drawn objects, or when an item is a layer name | the same, and when it holds objects that it may have kept out (an off parent, a layer of M2D+) |
 | Drawn object's or its layer's colour, print colour / width | **re-run**, no HLD call (preview colours, hatch fill, bake); cut admission must remain unchanged | same |
 | Section style (object or layer), render material (glass) | **re-run** (restyle / glass) | **re-run** |
 | Drawn object's name (Key labels) | **re-run**, no HLD call | **re-run**, no HLD call |
-| An object that is not drawn (another object, an M2D+ bake, a view box's colour or visibility) | no | no, unless it is now visible and drawable: **re-run** |
+| An object that is not drawn (another object, an M2D+ bake, a view box's colour or visibility) | no, unless it was picked and left out: **re-run** | no, unless it is now visible and drawable: **re-run** |
 | Object added | no, unless it is on a layer a layer-name item matches (hidden or not): **re-run** | **re-run** if visible and drawable; hidden objects, bakes and view boxes: no |
-| View object: geometry, name or `m2d.*` user text | **re-run** | **re-run** |
+| View object: geometry, name or `m2d.*` user text, or deleted | **re-run** | **re-run** |
+| Clipping plane used as a view, also by name: its section style (its own, or its layer's when it has none), its layer | **re-run** | **re-run** |
 | Block definition of a drawn instance edited | **re-run** | **re-run** |
-| Hatch pattern table (when a drawn style uses one), tolerance or units | **re-run** | **re-run** |
-| Named views, clipping planes | **re-run** only when a View item is text (a named view, clipping plane name or direction) | same |
+| Hatch pattern table (when a drawn style uses one or a view is a clipping plane), tolerance or units | **re-run** | **re-run** |
+| Named views, other clipping planes | **re-run** only when a View item is text (a named view, clipping plane name or direction) | same |
 
 ¹ Except **parts inside a drawn block instance**: they are drawn as Rhino shows them, so a part's own visibility and its
 layer's on/off (with its parents) re-run the drawing in both modes. Everything selected directly (ids, referenced objects,
@@ -934,7 +937,8 @@ layer names, Grasshopper geometry) is drawn whatever its visibility.
   changes. M2D+ then re-reads the scene and reuses the cached solve (no HLD call) when nothing it draws changed.
 - Interactive Rhino reports changes as events; headless documents can omit them, so the watch also compares a snapshot of
   the same facets under the same policy (at most every 200 ms while reading the scene, and before publishing).
-- Tested by `RerunTests` (solves and HLD calls counted per change, both modes) and `RerunPolicyTests` (the table).
+- Tested by `RerunTests` (solves and HLD calls counted per change, both modes) and `RerunPolicyTests` (the table). `SceneFreshnessTests` makes
+  random changes, also while the scene is read, and compares the scene each time with one read from scratch.
 
 **What a re-run costs** (`RerunTests.SettingsChangesReuseTheCapturedScene`, document and referenced geometry modes):
 
@@ -970,7 +974,7 @@ While a job runs the footer (§1) shows two rows saying **what is being processe
 | Loading objects (host capture) | `Loading objects 2,400 / 6,000` | · estimate | determinate (objects read / known); skipped when the scene is reused |
 | Waiting | `Waiting for another drawing (1 ahead)` | | shimmer: only shown when the global scheduler is busy |
 | Preparing geometry | `Preparing geometry 3,100 / 6,000` | · `~20 s left` | determinate |
-| Drawing, in process | `Drawing 3 / 8 · Section A` | `native 45 %` · `~40 s left` (steps: sections, native, output) | determinate within native HLD progress |
+| Drawing, in process | `Drawing 3 / 8 · Section A` | `native 45 %` · `~40 s left` (steps: sections, native, output; M2D+ has meshing, outlines and hidden lines instead of native) | determinate within native HLD progress |
 | Drawing, on workers | `Drawing 5 / 8 · 3 workers · Section A` | `starting workers`, `sending scene`, then a worker's own step, e.g. `native 37 %` · estimate | per finished view, with a shimmer over the views in flight; one view's step is shown at a time (it keeps the row until it finishes or goes quiet); with one worker, determinate within the view as in process |
 | Building output | `Building output` | | shimmer over the last share |
 
@@ -985,8 +989,10 @@ While a job runs the footer (§1) shows two rows saying **what is being processe
   status, the fraction, the time so far and when each stage started; Info's timing line has the finished job. Renders:
   `artifacts/ui/after/footer-*-200.png` and `component-{done,running}-{100,200}.png` (`ComponentLookTests`).
 - **Never blocks, never storms.** Reports from the job are only stored; a 100 ms timer folds the latest into the model
-  and the canvas repaints the footer at most 10 times a second (for the shimmer). Nothing during a job redraws Rhino's
-  viewports. Object loading runs in 16 ms slices on the UI thread; fingerprinting, normalisation and the scene build run
+  and the canvas repaints the footer at most 10 times a second (for the shimmer). Only the end of the job wakes the UI thread, so a
+  finished drawing shows at once. Nothing during a job redraws Rhino's
+  viewports. Object loading runs in slices of 40 ms on the UI thread, and the window reacts between them. That is long enough to read
+  an edited document again in one or two. Fingerprinting, normalisation and the scene build run
   on background threads (§5.4 timing).
 
 | State | Message | Progress line | Outputs | Preview | Balloon |
@@ -1047,7 +1053,7 @@ Styles: "Concrete" (layer Structure::Core) 212 · "Brick" (object) 18 · object 
 Unresolved: 12 pieces on 3 objects (orange) · Not drawn: 3 Text, 1 Point cloud
 Tolerance 0.001 m (document) · 41 short pieces dropped
 Timing: loading 0.42 s · preparing 0.21 s · drawing 6.12 s · output 0.35 s · total 7.20 s; UI thread busy 0.31 s.
-Objects read: 6,332 in 27 slices, longest 16 ms; Enumerate 33 ms, Objects 120 ms, Sections 45 ms, … Fingerprint 119 ms (background), …
+Objects read: 6,332 in 11 slices, longest 40 ms; Enumerate 33 ms, Objects 120 ms, Sections 45 ms, … Fingerprint 119 ms (background), …
 Left out of Geometry: 2 view boxes (M2D View 02, M2D View 03). View boxes and M2D+ bakes are never drawn or used to hide anything.
 ```
 
@@ -1221,7 +1227,7 @@ next worker batch without restarting Rhino or expiring a solution; an active bat
 
 The tooltip explains: more views run at once **if memory allows**, and the memory check may start fewer. Each view
 uses its own background Rhino with a full copy of the scene. Each view gets somewhat slower, but the whole set
-finishes sooner. It helps only drawing sets of **2+ views**. Measured on 32 threads, four plans took **217 s with
+finishes sooner. It helps only drawing sets of **2+ views**, and not what M2D+ draws inside Rhino. Measured on 32 threads, four plans took **217 s with
 2 workers** and **131 s with 4** (one measured run; see [worker design](drawing-workers.md)). CPU and memory
 ceilings, per-worker caps and Job Objects still apply.
 
@@ -1575,8 +1581,8 @@ versioned adaptive policy with a memory cap; there is no new precision control.
 ### M2D+ experimental visibility (owner, 2026-12-22)
 
 The menu adds **M2D+ (experimental)** after Raster, and settings accept `visibility = m2d`.
-HLD remains the default. The engine is ours, approximates curved faces with flat facets
+HLD remains the default. The engine is ours, finds what is hidden with flat facets in place of curved faces
 (normally within 0.1 mm) and is never certified. Info and a grey remark say so, with the
-facet tolerance used and any whole-view HLD fallback reason. Everything after visibility is
-the ordinary path, as for Raster. There is no new input, output or precision control. The name
+facet tolerance used and any whole-view HLD fallback reason. It also makes the cuts and outlines
+itself. Everything after that is the ordinary path, as for Raster. There is no new input, output or precision control. The name
 is defined once in `IntervalPolicy`; the owner may still change it.

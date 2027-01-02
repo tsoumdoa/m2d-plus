@@ -2,8 +2,9 @@ using System.Diagnostics;
 using System.Globalization;
 using M2DPlus.Core.Experimental.SurfaceMeshing;
 
-// mesh-lab <bodies file> [tolerance in mm = 0.1] [threads = all] [check] [body=<index>] [runs=<count = 6>]
+// mesh-lab <bodies file> [tolerance in mm = 0.1] [threads = all] [check] [body=<index>] [runs=<count = 6>] [outlines=<file> [view=<name>]]
 // check looks at every triangle and every face with code that shares nothing with the mesher.
+// outlines compares our outlines with Rhino's, which the bench writes with outline-export.
 var plain = args.Where(a => a != "check" && !a.Contains('=')).ToArray();
 var (scale, bodies) = BodyFile.Read(plain[0]);
 var tolerance = (plain.Length > 1 ? double.Parse(plain[1], CultureInfo.InvariantCulture) : .1) / scale;
@@ -27,6 +28,11 @@ using (var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System
 }
 foreach (var group in meshes.Select((m, i) => (m.Failure, Index: i)).Where(m => m.Failure is not null).GroupBy(m => m.Failure).OrderByDescending(g => g.Count()))
     Console.WriteLine($"  {group.Count()} bodies failed: {group.Key} ({string.Join(" ", group.Take(12).Select(m => m.Index))})");
+if (args.FirstOrDefault(a => a.StartsWith("outlines=")) is { } rhino)
+{
+    Outlines.Run(rhino[9..], bodies, meshes, scale, .1 * tolerance, tolerance, options, args.FirstOrDefault(a => a.StartsWith("view="))?[5..], runs);
+    return;
+}
 if (!args.Contains("check")) return;
 
 var faces = bodies.SelectMany((b, i) => meshes[i].Faces.Select((m, f) => (Body: i, Face: f, Mesh: m))).ToArray();

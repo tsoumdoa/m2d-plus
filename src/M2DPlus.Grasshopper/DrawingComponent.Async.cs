@@ -24,6 +24,8 @@ public sealed partial class DrawingComponent
     /// <summary>Output-tree values and display colours captured on the host with the scene that <see cref="_drawing"/>
     /// was drawn from (presentation only; changing them never re-runs visibility).</summary>
     private TreeSources? _drawingSources;
+    /// <summary>The output trees the job made for <see cref="_drawing"/>, until Grasshopper has them.</summary>
+    private OutputTrees? _trees;
     /// <summary>A View item is text (a named view, clipping plane name or direction), so clipping planes may matter.</summary>
     private bool _textViews;
     /// <summary>SolveInstance calls, scene captures and republished drawings, for the re-run and capture-count tests.</summary>
@@ -58,6 +60,7 @@ public sealed partial class DrawingComponent
     private bool _reused;
     private string? _historyKey;
     private readonly Dictionary<string, StageTimes> _history = new(StringComparer.Ordinal);
+    private int _debounce = StageTimes.LongestDebounce;
     private string _timing = "";
     private GeometryInputKind _inputKind = GeometryInputKind.Document;
     private sealed record TreeSources(GeometryInputKind Kind, IReadOnlyDictionary<string, SourceGroupInfo> Groups, IReadOnlyDictionary<string, uint> Colours);
@@ -82,14 +85,15 @@ public sealed partial class DrawingComponent
     private JobProgress? _progress;
     private readonly object _progressSync = new();
     private readonly object _completionSync = new();
-    private sealed record Completion(RequestIdentity Identity, long Epoch, long DocumentGeneration, DrawingBatch? Batch, string? Error, TreeSources Sources,
+    private sealed record Completion(RequestIdentity Identity, long Epoch, long DocumentGeneration, DrawingBatch? Batch, OutputTrees? Trees, string? Error, TreeSources Sources,
         string? RunKey);
     private Completion? _completion;
     private Task? _running; // the latest job; it reports through the mailbox above, tests wait for it
 
     // Model Object/View values are host-only GH adapters; compute never sees a GH wrapper.
-    internal static object? Value(IGH_Goo? goo)
+    private static object? Value(IGH_Goo? goo)
     {
+        if (goo is IGH_GeometricGoo { IsReferencedGeometry: true } reference && reference.ReferenceID != Guid.Empty) return reference.ReferenceID;
         var value = goo?.ScriptVariable();
         if (value is global::Grasshopper.Rhinoceros.Model.ModelObject model)
         {
@@ -130,10 +134,10 @@ public sealed partial class DrawingComponent
         var referenced = inputViews.Select(ViewObjects.IdOf).OfType<Guid>().ToArray();
         BoundingBox? frameScene = referenced.Any(id => document.Objects.FindId(id) is { } o && !ViewBoxes.IsViewBox(o) && o is not global::Rhino.DocObjects.ClippingPlaneObject)
             ? ViewBoxes.SceneBounds(document, referenced) : null;
-        _views = inputViews.Select(v => ViewRequest.Parse(v is IGH_GeometricGoo { IsReferencedGeometry: true } reference && reference.ReferenceID != Guid.Empty
-            ? reference.ReferenceID : Value(v), document, frameScene)).ToArray();
+        var values = inputViews.Select(Value).ToArray();
+        _views = values.Select(v => ViewRequest.Parse(v, document, frameScene)).ToArray();
         _excluded = _views.Where(v => v.ObjectId != Guid.Empty && v.Kind != ViewSourceKind.ClippingPlane).Select(v => v.ObjectId).ToHashSet();
-        _textViews = inputViews.Any(v => v is GH_String);
+        _textViews = values.Any(v => v is string); // also one in a wrapper
         da.GetDataTree(0, out GH_Structure<IGH_Goo> geometry);
         _inputs = null;
         if (geometry is not null && geometry.DataCount > 0)
@@ -142,9 +146,7 @@ public sealed partial class DrawingComponent
             for (var branch = 0; branch < geometry.PathCount; branch++)
                 for (var index = 0; index < geometry.Branches[branch].Count; index++)
                 {
-                    var goo = geometry.Branches[branch][index];
-                    var value = goo is IGH_GeometricGoo { IsReferencedGeometry: true } reference && reference.ReferenceID != Guid.Empty
-                        ? reference.ReferenceID : Value(goo);
+                    var value = Value(geometry.Branches[branch][index]);
                     _inputs.Add(new(value ?? "Null input", geometry.Paths[branch].Indices,
                         $"input/{geometry.Paths[branch]}/{index}/{(value is Guid objectId ? objectId.ToString() : "local")}") { SourceItem = index });
                 }
@@ -222,8 +224,15 @@ public sealed partial class DrawingComponent
         if (engines.Contains(VisibilityMode.Interval)) AddIdentity(M2DPlus.Rhino.Experimental.IntervalVisibility.IntervalEngineIdentity.Value);
         _started = true; _uiSeconds = 0; _jobClock.Restart(); Array.Clear(_stageSeen); _reused = false; _loadingEnd = 0;
         _model = null; _state = default; _status = new("Starting…"); Message = _status.Full;
-        _timer ??= CreateTimer(); _timer.Interval = _parked is null ? 250 : 1; _timer.Start();
+        var wait = _parked is null ? _debounce : 0;
+        _timer ??= CreateTimer(); _timer.Interval = Math.Max(1, wait); _timer.Start();
+        if (wait == 0) Wake(_epoch);
     }
+    /// <summary>Goes on as soon as the UI thread is free. Windows brings a timer up to 16 ms late; here it is for waits that are meant, and for
+    /// letting the window react between two slices. Through Eto, because RhinoApp.InvokeOnUiThread stays on this thread when Rhino has no window.</summary>
+    /// <param name="epoch">Of the work that goes on. A change since then has its own wait.</param>
+    private void Wake(long epoch) =>
+        Eto.Forms.Application.Instance?.AsyncInvoke(() => { if (epoch == _epoch && _timer is { Enabled: true }) CaptureTick(null, EventArgs.Empty); });
     private System.Windows.Forms.Timer CreateTimer()
     {
         var timer = new System.Windows.Forms.Timer(); timer.Tick += CaptureTick; return timer;
@@ -233,10 +242,10 @@ public sealed partial class DrawingComponent
     private void CaptureTick(object? sender, EventArgs args)
     {
         var uiSince = System.Diagnostics.Stopwatch.GetTimestamp();
-        try { CaptureTickCore(); }
+        try { CaptureTickCore(uiSince); }
         finally { _uiSeconds += System.Diagnostics.Stopwatch.GetElapsedTime(uiSince).TotalSeconds; }
     }
-    private void CaptureTickCore()
+    private void CaptureTickCore(long began)
     {
         if (_removed || _watch is null || _watch.IsClosed) { _drawingCache.Clear(); Invalidate(); return; }
         try
@@ -247,11 +256,11 @@ public sealed partial class DrawingComponent
             {
                 _watch.VerifyHostState();
                 if (completed.Epoch != _epoch || _watch.IsClosed || _watch.Generation != completed.DocumentGeneration)
-                { completed.Batch?.Dispose(); return; }
+                { Discard(completed.Batch); return; }
                 if (completed.Batch is { } batch && _requests.TryPublish(completed.Identity, batch.Complete, () =>
-                    { _drawing = batch; _drawingSources = completed.Sources; _drawingRunKey = completed.RunKey; _drawingGeneration = completed.DocumentGeneration; }))
+                    { _drawing = batch; _trees = completed.Trees; _drawingSources = completed.Sources; _drawingRunKey = completed.RunKey; _drawingGeneration = completed.DocumentGeneration; }))
                 { Finish(); _timer?.Stop(); Refresh(true); return; }
-                completed.Batch?.Dispose();
+                Discard(completed.Batch);
                 if (_requests.IsCurrent(completed.Identity)) { _timer?.Stop(); _error = completed.Error ?? "Cancelled"; Refresh(true); }
                 return;
             }
@@ -295,17 +304,16 @@ public sealed partial class DrawingComponent
                 // What the drawing reads, so the watch re-runs only for changes to it (UX §5.1).
                 var scope = new WatchScope(_inputs is null ? M2DPlus.Core.Watch.WatchMode.Document : M2DPlus.Core.Watch.WatchMode.Referenced,
                     _inputs?.Select(i => i.Value).OfType<string>(), _views.Select(v => v.ObjectId), _textViews);
+                Seen(JobPhase.Reading);
                 _capture = new(document, _watch, _inputs, excluded: _excluded, scope: scope, scopeViews: ScopeViews);
                 _captureGeneration = _watch.Generation; _captureCount++;
-                _stageSeen[0] = _jobClock.Elapsed.TotalSeconds;
-                // About 16 ms of work per tick (the UI stays responsive); the timer's own granularity sets the gaps.
                 _timer!.Interval = 1;
             }
-            var done = _capture.Step(TimeSpan.FromMilliseconds(16));
+            // 40 ms for each turn, the listing included: enough to read a known scene again in one, and the window still reacts while a new one is read.
+            var done = _capture.Step(TimeSpan.FromMilliseconds(Math.Max(1, 40 - System.Diagnostics.Stopwatch.GetElapsedTime(began).TotalMilliseconds)));
             Status(new(JobPhase.Reading, _capture.CapturedCount, _capture.CapturedCount + _capture.PendingCount) { Step = _capture.CaptureStep });
             if (!done) return;
-            _acceptingSources = new TreeSources(_inputKind, new Dictionary<string, SourceGroupInfo>(_capture.Groups, StringComparer.Ordinal),
-                new Dictionary<string, uint>(_capture.Colours, StringComparer.Ordinal));
+            _acceptingSources = new TreeSources(_inputKind, _capture.Groups, _capture.Colours);
             _sceneDropped = _capture.DroppedSummary; _readCount = _capture.CapturedCount;
             var profile = string.Join(", ", _capture.Profile.Where(p => p.Milliseconds >= .5)
                 .Select(p => $"{p.Phase} {p.Milliseconds:F0} ms{(SceneCapture.OnHostThread(p.Phase) ? "" : " (background)")}"));
@@ -314,6 +322,7 @@ public sealed partial class DrawingComponent
             _accepting = _capture.AcceptAsync();
             _capture.Dispose(); _capture = null; _inputs = null;
             _timer!.Interval = 15;
+            var epoch = _epoch; _accepting.ContinueWith(_ => Wake(epoch), TaskScheduler.Default);
         }
         catch (OperationCanceledException) { Invalidate(); Refresh(false); }
         catch (Exception ex) { _timer?.Stop(); _capture?.Dispose(); _capture = null; _error = ex.Message; Refresh(true); }
@@ -339,7 +348,7 @@ public sealed partial class DrawingComponent
         if (_parked is not { } parked) return false;
         _parked = null;
         if (_runKey is null || parked.RunKey != _runKey || parked.Generation != _watch!.Generation || _scene is null)
-        { parked.Batch.Dispose(); return false; }
+        { Discard(parked.Batch); return false; }
         ResolveSettings(_scene.Value.Bounds);
         _drawing = parked.Batch; _drawingSources = parked.Sources; _drawingRunKey = parked.RunKey; _drawingGeneration = parked.Generation;
         _restoreCount++; _model = null; _status = null; _state = default; _timer?.Stop();
@@ -351,13 +360,18 @@ public sealed partial class DrawingComponent
     /// (the canvas footer repaints itself at most every 100 ms while a job runs).</summary>
     private void Status(JobProgress progress)
     {
-        var elapsed = _jobClock.Elapsed.TotalSeconds;
-        var stage = progress.Phase switch { JobPhase.Reading => 0, JobPhase.Queued => 1, JobPhase.Preparing => 2, JobPhase.Drawing => 3, JobPhase.Output or JobPhase.Complete => 4, _ => -1 };
-        if (stage >= 0) _stageSeen[stage] ??= elapsed;
+        Seen(progress.Phase);
         _model ??= new JobProgressModel(null);
-        _state = _model.Update(progress, elapsed);
+        _state = _model.Update(progress, _jobClock.Elapsed.TotalSeconds);
         _status = StatusText.Of(progress, _state.RemainingSeconds);
         if (Message != _status.Full) Message = _status.Full;
+    }
+
+    /// <summary>Notes when a stage begins. The job calls it from its own thread, because the timer would see a stage late or never.</summary>
+    private void Seen(JobPhase phase)
+    {
+        var stage = phase switch { JobPhase.Reading => 0, JobPhase.Queued => 1, JobPhase.Preparing => 2, JobPhase.Drawing => 3, JobPhase.Output or JobPhase.Complete => 4, _ => -1 };
+        if (stage >= 0) lock (_progressSync) _stageSeen[stage] ??= _jobClock.Elapsed.TotalSeconds;
     }
 
     /// <summary>Stage times of the finished job: Info's timing line and the next run's progress weights.</summary>
@@ -373,6 +387,8 @@ public sealed partial class DrawingComponent
             if (_history.Count > 16) _history.Clear();
             _history[_historyKey] = times;
         }
+        // Presenting kept views again is quick, which says nothing about the next drawing.
+        if (_drawing!.Views.Any(v => !v.Reused)) _debounce = times.Debounce;
         var wait = Math.Max(0, preparing - waiting);
         _timing = $"Timing: loading {(_reused ? "skipped (objects reused)" : $"{loading:F2} s")} · " +
             (wait >= .01 ? $"waiting {wait:F2} s · " : "") +
@@ -417,91 +433,108 @@ public sealed partial class DrawingComponent
     private async Task RunDrawing(LeaseEntry<PreparedScene>.Lease scene, RequestIdentity identity, CancellationToken token,
         long epoch, long documentGeneration, ViewRequest[] views, NativeSettings settings, TreeSources sources, string? runKey)
     {
-        DrawingBatch? batch = null;
+        DrawingBatch? batch = null; OutputTrees? trees = null;
         string? error = null;
         try
         {
             batch = await _drawingCache.SolveAsync(scene, identity, views, settings, _targets, token,
-                new ProgressSink(p => _requests.TryUpdate(identity, () => { lock (_progressSync) _progress = MergeProgress(_progress, p); })), _sources).ConfigureAwait(false);
+                new ProgressSink(p => _requests.TryUpdate(identity, () => { Seen(p.Phase); lock (_progressSync) _progress = MergeProgress(_progress, p); })), _sources).ConfigureAwait(false);
+            trees = new(batch, sources);
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex) { error = ex.Message; }
-        // A host timer drains this mailbox; the task never calls Rhino/GH/UI dispatch APIs.
+        catch (Exception ex) { error = ex.Message; batch?.Dispose(); batch = null; }
+        // The UI thread empties this mailbox.
         lock (_completionSync)
         {
             if (epoch != Interlocked.Read(ref _epoch)) { batch?.Dispose(); return; }
             _completion?.Batch?.Dispose();
-            _completion = new(identity, epoch, documentGeneration, batch, error, sources, runKey);
+            _completion = new(identity, epoch, documentGeneration, batch, trees, error, sources, runKey);
+        }
+        Wake(epoch); // The timer, there for the progress, looks only ten times a second.
+    }
+    /// <summary>A drawing as Grasshopper gets it: copies of its lines, regions and hatches in their trees. The job makes them,
+    /// so the UI thread only hands them over. They hold no document data, so any thread may make them.</summary>
+    private sealed class OutputTrees
+    {
+        internal readonly GH_Structure<IGH_GeometricGoo> Visible = new();
+        internal readonly GH_Structure<GH_Curve> Hidden = new(), Beyond = new(), FarClip = new(), Cut = new(), Unresolved = new(), Ignored = new();
+        internal readonly GH_Structure<GH_Hatch> Hatch = new();
+        internal readonly GH_Structure<GH_Rectangle> Frames = new();
+        internal readonly GH_Structure<GH_String> Keys = new();
+
+        internal OutputTrees(DrawingBatch batch, TreeSources sources)
+        {
+            for (var index = 0; index < batch.Views.Count; index++)
+            {
+                var view = batch.Views[index]; if (view.Error is not null) continue;
+                using var phase = view.Phases.Start("GH publication");
+                // Grouping is presentation over host-captured values: changing tree never re-runs visibility (UX §1.3).
+                var layout = new OutputTreeLayout(OutputTree.Effective(view.Settings?.Tree ?? OutputTreeMode.Auto, sources.Kind), sources.Groups);
+                GH_Path Group(IEnumerable<int> group) => new(new[] { index }.Concat(group).ToArray());
+                Frames.Append(new(view.Frame), new(index));
+                Lines(view.Pieces, source => Group(layout.Line(source)));
+                foreach (var entry in view.Regions)
+                {
+                    // {view; group; region}: a merged region takes the lowest group that took part (UX §1.3).
+                    var path = Group(layout.Region(entry.Region.SourceIds));
+                    foreach (var loop in entry.Region.Loops) Cut.Append(new(loop.Curve), path);
+                    if (entry.Region.Hatch is { } fill)
+                    {
+                        using var pattern = SectionHatches.CreatePattern(entry.Region.Style.Pattern ?? new M2DPlus.Core.Sections.PatternDefinition("Solid", true, Array.Empty<M2DPlus.Core.Sections.PatternLine>()));
+                        var copy = (Hatch)fill.Duplicate();
+                        copy.SetUserString("M2D.SectionStyle", System.Text.Json.JsonSerializer.Serialize(entry.Region.Style));
+                        Hatch.Append(new GH_Hatch(copy, new global::Grasshopper.Rhinoceros.Drafting.ModelHatchPattern(pattern)), path);
+                    }
+                    else Hatch.Append(null!, path);
+                }
+                foreach (var group in layout.Keys) Keys.Append(new(group.Key), Group(group.Path));
+            }
+        }
+
+        private void Lines(List<DrawingPiece> pieces, Func<string, GH_Path> branch)
+        {
+            // Setting Value keeps the copy; the constructor that takes a curve copies it again.
+            var copies = new IGH_GeometricGoo?[pieces.Count];
+            DrawingPresentation.Each(copies.Length, i => copies[i] = pieces[i].Geometry switch
+            {
+                Curve => new GH_Curve { Value = (Curve)pieces[i].CopyGeometry() },
+                Point point when pieces[i].Class is LineClass.Visible or LineClass.Profile => new GH_Point(point.Location),
+                _ => null,
+            });
+            string? source = null; GH_Path path = null!;
+            for (var i = 0; i < copies.Length; i++)
+            {
+                if (copies[i] is not { } copy) continue;
+                if (pieces[i].SourceIdentity != source) path = branch(source = pieces[i].SourceIdentity); // the pieces of one source follow each other
+                if (pieces[i].Class is LineClass.Visible or LineClass.Profile) Visible.Append(copy, path);
+                else (pieces[i].Class switch { LineClass.Beyond => Beyond, LineClass.Hidden => Hidden, LineClass.FarClip => FarClip, LineClass.Ignored => Ignored, _ => Unresolved })
+                    .Append((GH_Curve)copy, path);
+            }
         }
     }
+
     private void Emit(IGH_DataAccess da, DrawingBatch batch, TreeSources sources)
     {
-        var visible = new GH_Structure<IGH_GeometricGoo>(); var hidden = new GH_Structure<GH_Curve>();
-        var beyond = new GH_Structure<GH_Curve>(); var farClip = new GH_Structure<GH_Curve>(); var cut = new GH_Structure<GH_Curve>(); var hatch = new GH_Structure<GH_Hatch>();
-        var unresolved = new GH_Structure<GH_Curve>(); var frames = new GH_Structure<GH_Rectangle>(); var info = new GH_Structure<GH_String>();
-        var ignored = new GH_Structure<GH_Curve>(); var keys = new GH_Structure<GH_String>();
+        // Grasshopper owns what it was given: a drawing published again gets new copies.
+        var trees = _trees ?? new(batch, sources); _trees = null;
+        var info = new GH_Structure<GH_String>();
         for (var index = 0; index < batch.Views.Count; index++)
         {
             var view = batch.Views[index];
-            using var publicationPhase = view.Phases.Start("GH publication");
-            var viewPath = new GH_Path(index);
-            var effective = index < _effective.Length ? _effective[index] + "\n" : "";
-            // Grouping is presentation over host-captured values: changing tree never re-runs visibility (UX §1.3).
-            var treeSetting = view.Settings?.Tree ?? OutputTreeMode.Auto;
-            var layout = new OutputTreeLayout(OutputTree.Effective(treeSetting, sources.Kind), sources.Groups);
-            var tree = "Output tree: " + OutputTree.Describe(treeSetting, sources.Kind) + "\n";
-            string Info() => view.Info + "\n" + tree + effective + _timing + "\n" + _sceneInfo + "\n" +
-                (_sceneDropped is { } dropped ? dropped + "\n" : "") + string.Join("\n", _settingsWarnings.Select(w => w.Text));
-            GH_Path Group(IEnumerable<int> group) => new(new[] { index }.Concat(group).ToArray());
-            if (view.Error is not null) { AddRuntimeMessage(GH_RuntimeMessageLevel.Error, view.Error); info.Append(new(Info()), viewPath); continue; }
-            frames.Append(new(view.Frame), viewPath);
-            foreach (var item in view.Items)
-            {
-                var copy = item.CopyGeometry();
-                if (copy is Curve curve)
-                {
-                    var path = Group(layout.Line(item.SourceIdentity));
-                    if (item.Class is LineClass.Visible or LineClass.Profile) visible.Append(new GH_Curve(curve), path);
-                    else if (item.Class == LineClass.Beyond) beyond.Append(new(curve), path);
-                    else if (item.Class == LineClass.Hidden) hidden.Append(new(curve), path);
-                    else if (item.Class == LineClass.FarClip) farClip.Append(new(curve), path);
-                    else if (item.Class == LineClass.Ignored) ignored.Append(new(curve), path);
-                    else unresolved.Append(new(curve), path);
-                }
-                else if (copy is Point point)
-                {
-                    if (item.Class is LineClass.Visible or LineClass.Profile) visible.Append(new GH_Point(point.Location), Group(layout.Line(item.SourceIdentity)));
-                    point.Dispose();
-                }
-                else copy.Dispose();
-            }
-            foreach (var entry in view.Regions)
-            {
-                // {view; group; region}: a merged region takes the lowest group that took part (UX §1.3).
-                var path = Group(layout.Region(entry.Region.SourceIds));
-                foreach (var loop in entry.Region.Loops) cut.Append(new(loop.Curve.DuplicateCurve()), path);
-                if (entry.Region.Hatch is { } fill)
-                {
-                    using var pattern = SectionHatches.CreatePattern(entry.Region.Style.Pattern ?? new M2DPlus.Core.Sections.PatternDefinition("Solid", true, Array.Empty<M2DPlus.Core.Sections.PatternLine>()));
-                    var copy = (Hatch)fill.Duplicate();
-                    copy.SetUserString("M2D.SectionStyle", System.Text.Json.JsonSerializer.Serialize(entry.Region.Style));
-                    hatch.Append(new GH_Hatch(copy, new global::Grasshopper.Rhinoceros.Drafting.ModelHatchPattern(pattern)), path);
-                }
-                else hatch.Append(null!, path);
-            }
-            foreach (var group in layout.Keys) keys.Append(new(group.Key), Group(group.Path));
-            publicationPhase.Pause();
-            info.Append(new(Info()), viewPath);
+            if (view.Error is not null) AddRuntimeMessage(GH_RuntimeMessageLevel.Error, view.Error);
+            info.Append(new(view.Info + "\n" + "Output tree: " + OutputTree.Describe(view.Settings?.Tree ?? OutputTreeMode.Auto, sources.Kind) + "\n" +
+                (index < _effective.Length ? _effective[index] + "\n" : "") + _timing + "\n" + _sceneInfo + "\n" +
+                (_sceneDropped is { } dropped ? dropped + "\n" : "") + string.Join("\n", _settingsWarnings.Select(w => w.Text))), new(index));
             // Severity policy (UX §5.2): a warning means the user has to act; a normal run's findings are remarks.
-            foreach (var notice in ViewNotices.For(view)) AddRuntimeMessage(Level(notice.Level), notice.Text);
+            if (view.Error is null) foreach (var notice in ViewNotices.For(view)) AddRuntimeMessage(Level(notice.Level), notice.Text);
         }
         foreach (var (level, text) in _settingsWarnings) AddRuntimeMessage(level, text);
         if (_sceneDropped is { } droppedNote) AddRuntimeMessage(GH_RuntimeMessageLevel.Remark, droppedNote);
         var good = batch.Views.Count(v => v.Error is null);
         Message = good == batch.Views.Count ? $"{good} drawings · {batch.Views.Sum(v => v.Seconds):F1} s" : $"Partial · {good}/{batch.Views.Count} drawings";
-        da.SetDataTree(0, visible); da.SetDataTree(1, hidden); da.SetDataTree(2, beyond); da.SetDataTree(3, farClip); da.SetDataTree(4, cut); da.SetDataTree(5, hatch); da.SetDataTree(6, unresolved); da.SetDataTree(7, frames); da.SetDataTree(8, info);
-        if (Params.Output.Count > 9) da.SetDataTree(9, ignored);
-        if (Params.Output.Count > 10) da.SetDataTree(10, keys);
+        da.SetDataTree(0, trees.Visible); da.SetDataTree(1, trees.Hidden); da.SetDataTree(2, trees.Beyond); da.SetDataTree(3, trees.FarClip); da.SetDataTree(4, trees.Cut); da.SetDataTree(5, trees.Hatch); da.SetDataTree(6, trees.Unresolved); da.SetDataTree(7, trees.Frames); da.SetDataTree(8, info);
+        if (Params.Output.Count > 9) da.SetDataTree(9, trees.Ignored);
+        if (Params.Output.Count > 10) da.SetDataTree(10, trees.Keys);
     }
 
     internal static GH_RuntimeMessageLevel Level(NoticeLevel level) => level switch
@@ -542,8 +575,10 @@ public sealed partial class DrawingComponent
         }
         Invalidate(keepParked: true);
     }
-    private void DisposeParked() { _parked?.Batch.Dispose(); _parked = null; }
-    private void DropScene() { _scene?.Dispose(); _scene = null; _sceneKey = null; _sceneSources = null; }
+    /// <summary>Deletes what nobody uses any more, without the UI thread: tens of thousands of lines take it a third of a second.</summary>
+    private static void Discard(IDisposable? old) { if (old is not null) Task.Run(old.Dispose); }
+    private void DisposeParked() { Discard(_parked?.Batch); _parked = null; }
+    private void DropScene() { Discard(_scene); _scene = null; _sceneKey = null; _sceneSources = null; }
     private void AbandonAccept()
     {
         if (_accepting is not { } accepting) return;
@@ -554,14 +589,14 @@ public sealed partial class DrawingComponent
     {
         Interlocked.Increment(ref _epoch); _requests.Cancel(); _timer?.Stop(); _capture?.Dispose(); _capture = null; AbandonAccept();
         _model = null; _status = null; _state = default;
-        lock (_completionSync) { _completion?.Batch?.Dispose(); _completion = null; }
+        lock (_completionSync) { Discard(_completion?.Batch); _completion = null; }
         if (!keepParked) DisposeParked();
-        _drawing?.Dispose(); _drawing = null; _drawingSources = null; _drawingRunKey = null; _inputs = null; _started = false; _error = null;
+        Discard(_drawing); _drawing = null; _trees = null; _drawingSources = null; _drawingRunKey = null; _inputs = null; _started = false; _error = null;
         lock (_progressSync) _progress = null;
         Message = "Cancelled";
     }
     private void DetachWatch()
-    { _drawingCache.Clear(); ClearPreviews(); DisposeParked(); DropScene(); if (_watch is not null) { _watch.Changed -= DocumentChanged; _watch.ViewsChanged -= ViewsChanged; _watch.Dispose(); _watch = null; } }
+    { _drawingCache.Clear(); SceneCache.Shared.CompletedVerdicts.ForgetDrawings(_drawingCache.Component); ClearPreviews(); DisposeParked(); DropScene(); if (_watch is not null) { _watch.Changed -= DocumentChanged; _watch.ViewsChanged -= ViewsChanged; _watch.Dispose(); _watch = null; } }
     public override void ClearData()
     {
         if (!_internalRefresh)

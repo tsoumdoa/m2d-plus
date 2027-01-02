@@ -18,6 +18,8 @@ public sealed class SceneCapture : IDisposable
     {
         public int SourceItem { get; init; }
         public bool ScopeInside { get; set; }
+        /// <summary>Found by the reading, not picked by the user: judged and watched from that moment, because it can change before its turn to be read.</summary>
+        public bool Listed { get; init; }
         /// <summary>The top-level Rhino object (a block instance counts as one); null for Grasshopper geometry.</summary>
         public TopObject? Top { get; init; }
         /// <summary>The input text when the top-level item was a layer name.</summary>
@@ -47,7 +49,8 @@ public sealed class SceneCapture : IDisposable
     private readonly Queue<Pending> _pending = new();
     private readonly List<SceneLeaf> _leaves = new();
     private readonly Dictionary<string, int> _unsupported = new(StringComparer.Ordinal);
-    private readonly SectionMemo _sections;
+    private readonly SectionMemo _sections = new();
+    private LayerFacts _layers;
     /// <summary>Objects the View input references (view boxes and not-yet-converted frame surfaces): never scene geometry.</summary>
     private readonly IReadOnlySet<Guid>? _viewObjects;
     /// <summary>Block definitions expanded once per capture: their sorted members and which are drawable.</summary>
@@ -100,7 +103,7 @@ public sealed class SceneCapture : IDisposable
             items?.Select(i => i.Value).OfType<string>(), excluded);
         watch.Scope = _scope;
         _document = document; _watch = watch; _generation = watch.Generation; _cache = cache ?? SceneCache.Shared;
-        _sections = new SectionMemo(document);
+        _layers = new(document);
         _viewObjects = excluded;
         _tolerance = document.ModelAbsoluteTolerance;
         _millimetres = document.ModelUnitSystem == UnitSystem.Millimeters;
@@ -112,7 +115,11 @@ public sealed class SceneCapture : IDisposable
                 ReferenceObjects = true, IncludeLights = false, IncludeGrips = false };
             var ordinal = 0;
             foreach (var obj in document.Objects.GetObjectList(settings).OrderBy(o => o.Id))
-                if (IsDrawable(document, obj) && excluded?.Contains(obj.Id) != true) _pending.Enqueue(new(obj.Id, new[] { 0 }, obj.Id.ToString(), Array.Empty<Transform>(), Array.Empty<Guid>()) { SourceItem = ordinal++ });
+            {
+                if (!IsDrawable(_layers, obj, obj.Attributes) || excluded?.Contains(obj.Id) == true) continue;
+                var id = obj.Id; _scope.Read(_layers, obj, gated: false);
+                _pending.Enqueue(new(id, new[] { 0 }, id.ToString(), Array.Empty<Transform>(), Array.Empty<Guid>()) { SourceItem = ordinal++, Listed = true });
+            }
         }
         else foreach (var item in items) _pending.Enqueue(new(item.Value, (int[])item.Path.Clone(), item.Identity, Array.Empty<Transform>(), Array.Empty<Guid>()) { SourceItem = item.SourceItem });
         // Unbounded requests keep the original single-pass capture, including its full-scene bounds.
@@ -157,22 +164,12 @@ public sealed class SceneCapture : IDisposable
     }
 
     /// <summary>Document mode's scene rule (UX §3.1): visible (not hidden, layer and parents on) and selectable.</summary>
-    internal static bool IsDrawable(RhinoDoc document, RhinoObject obj) => IsDrawable(document, obj, obj.Attributes);
+    internal static bool IsDrawable(RhinoDoc document, RhinoObject obj) => IsDrawable(new LayerFacts(document), obj, obj.Attributes);
 
     /// <inheritdoc cref="IsDrawable(RhinoDoc, RhinoObject)"/>
     /// <param name="attributes">The attributes to judge (a ModifyObjectAttributes event's new attributes).</param>
-    internal static bool IsDrawable(RhinoDoc document, RhinoObject obj, ObjectAttributes attributes)
-    {
-        if (!attributes.Visible || attributes.Mode == ObjectMode.Hidden || !IsSelectable(document, obj, attributes)) return false;
-        for (var layer = document.Layers[attributes.LayerIndex]; layer is not null;)
-        {
-            if (!layer.IsVisible) return false;
-            if (layer.ParentLayerId == Guid.Empty) break;
-            layer = document.Layers.FindId(layer.ParentLayerId);
-            if (layer is null) return false;
-        }
-        return true;
-    }
+    internal static bool IsDrawable(LayerFacts layers, RhinoObject obj, ObjectAttributes attributes) =>
+        attributes.Visible && attributes.Mode != ObjectMode.Hidden && IsSelectable(layers, obj, attributes) && layers[attributes.LayerIndex].IsOn;
 
     /// <summary>Why an object is never scene geometry, whatever the mode or how it reached the input.</summary>
     public enum Exclusion { None, ViewBox, Baked }
@@ -185,33 +182,30 @@ public sealed class SceneCapture : IDisposable
     /// (<c>m2d.bake</c>, <c>m2d.class</c>; they stay when the user moves it to another layer), or anything on a layer
     /// under an <c>M2D+</c> bake layer. Markers are read on the object's attributes and its geometry.
     /// </summary>
-    internal static Exclusion Excluded(RhinoDoc document, RhinoObject obj, ObjectAttributes attributes)
+    private static Exclusion Excluded(LayerFacts layers, RhinoObject obj, ObjectAttributes attributes)
     {
-        bool Has(string key) => attributes.GetUserString(key) is not null || obj.Geometry?.GetUserString(key) is not null;
+        var tags = Tags(obj, attributes).ToArray();
+        bool Has(string key) => tags.Contains(key, StringComparer.OrdinalIgnoreCase);
         if (Has(M2DPlus.Rhino.Views.ViewBoxes.Marker)) return Exclusion.ViewBox;
         if (Has(M2DPlus.Core.Bake.BakeTags.Bake) || Has(M2DPlus.Core.Bake.BakeTags.Class)) return Exclusion.Baked;
-        if (attributes.LayerIndex >= 0 && attributes.LayerIndex < document.Layers.Count)
-        {
-            var path = document.Layers[attributes.LayerIndex].FullPath.Split(new[] { "::" }, StringSplitOptions.None);
-            if (path[0].Equals(M2DPlus.Rhino.Views.ViewBoxes.LayerName, StringComparison.OrdinalIgnoreCase)) return Exclusion.ViewBox;
-            if (path.Contains("M2D+")) return Exclusion.Baked;
-        }
-        return Exclusion.None;
+        return layers.Has(attributes.LayerIndex) ? layers[attributes.LayerIndex].Excluded : Exclusion.None;
+    }
+
+    /// <summary>The keys of an object's m2d.* user text. Most objects have no user text at all, and asking how much there is costs little.</summary>
+    private static IEnumerable<string> Tags(RhinoObject obj, ObjectAttributes attributes)
+    {
+        IEnumerable<string?> keys = attributes.UserStringCount > 0 ? attributes.GetUserStrings().AllKeys : [];
+        if (obj.Geometry is { UserStringCount: > 0 } geometry) keys = keys.Concat(geometry.GetUserStrings().AllKeys);
+        return keys.OfType<string>().Where(key => key.StartsWith("m2d.", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Whatever its visibility, an object M2D+ may draw: not deleted, not a clipping plane or light, not
     /// excluded by the hard rule (<see cref="Excluded"/>) and not tagged with any other m2d.* user text. Layer-name
     /// Geometry items select these (owner decision 2026-11-15): hidden objects and objects on layers that are off, or
     /// under a parent that is off, are drawn too, exactly like referenced objects.</summary>
-    internal static bool IsSelectable(RhinoDoc document, RhinoObject obj, ObjectAttributes attributes)
-    {
-        if (obj.IsDeleted || obj.Geometry is ClippingPlaneSurface or Light) return false;
-        if (attributes.LayerIndex < 0 || attributes.LayerIndex >= document.Layers.Count) return false;
-        if (Excluded(document, obj, attributes) != Exclusion.None) return false;
-        var strings = attributes.GetUserStrings();
-        return strings.AllKeys.Concat(obj.Geometry.GetUserStrings().AllKeys)
-            .All(key => key is null || !key.StartsWith("m2d.", StringComparison.OrdinalIgnoreCase));
-    }
+    internal static bool IsSelectable(LayerFacts layers, RhinoObject obj, ObjectAttributes attributes) =>
+        !obj.IsDeleted && obj.Geometry is not (ClippingPlaneSurface or Light) && layers.Has(attributes.LayerIndex) &&
+        layers[attributes.LayerIndex].Excluded == Exclusion.None && !Tags(obj, attributes).Any();
 
     private readonly List<(Exclusion Why, string Label)> _dropped = new();
     /// <summary>Objects the Geometry input referenced explicitly that the hard rule left out (Info reports them).</summary>
@@ -262,6 +256,7 @@ public sealed class SceneCapture : IDisposable
         var timer = Stopwatch.StartNew(); Slices++;
         Verify(); token.ThrowIfCancellationRequested();
         if (budget <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(budget));
+        _layers = new(_document);
         do
         {
             token.ThrowIfCancellationRequested();
@@ -315,7 +310,6 @@ public sealed class SceneCapture : IDisposable
                 box = BoundingBox.Empty;
                 foreach (var (part, drawable) in Members(definition))
                 {
-                    _scope.Read(_document, part, gated: true);
                     if (!drawable) continue;
                     var child = part.Geometry is InstanceReferenceGeometry nested
                         ? InstanceBounds(nested, path) : part.Geometry.GetBoundingBox(false);
@@ -337,9 +331,13 @@ public sealed class SceneCapture : IDisposable
     private (RhinoObject Leaf, bool Drawable)[] Members(InstanceDefinition definition)
     {
         if (_definitions.TryGetValue(definition.Id, out var members)) return members;
-        members = definition.GetObjects().OrderBy(o => o.Id).Select(o => (o, IsDrawable(_document, o))).ToArray();
+        members = definition.GetObjects().OrderBy(o => o.Id).Select(o => (o, IsDrawable(_layers, o, o.Attributes))).ToArray();
         _definitions.Add(definition.Id, members);
-        foreach (var (part, _) in members) { _scope.Gated.Add(part.Id); _scope.GateLayers.Add(part.Attributes.LayerIndex); }
+        foreach (var (part, drawable) in members)
+        {
+            _scope.Gated.Add(part.Id); _scope.GateLayers.Add(part.Attributes.LayerIndex);
+            if (drawable) _scope.Read(_layers, part, gated: true);
+        }
         return members;
     }
 
@@ -354,9 +352,13 @@ public sealed class SceneCapture : IDisposable
             // (owner decision 2026-11-15, UX §1.1): hiding objects or switching those layers never changes the input.
             var layers = _document.Layers.Where(l => LayerMatches(l, layerPattern)).Select(l => l.Index).ToHashSet();
             var matches = _document.Objects.GetObjectList(new ObjectEnumeratorSettings { NormalObjects = true, LockedObjects = true, HiddenObjects = true, ReferenceObjects = true })
-                .Where(o => layers.Contains(o.Attributes.LayerIndex) && IsSelectable(_document, o, o.Attributes)).OrderBy(o => o.Id).ToArray();
+                .Where(o => layers.Contains(o.Attributes.LayerIndex) && _viewObjects?.Contains(o.Id) != true && IsSelectable(_layers, o, o.Attributes)).OrderBy(o => o.Id);
             if (layers.Count == 0) Unsupported(PreparedScene.NonOccludingPrefix + $"Layer not found '{layerPattern}'");
-            foreach (var match in matches) _pending.Enqueue(item with { Value = match.Id, Identity = item.Identity + "/" + match.Id, LayerPattern = item.LayerPattern ?? layerPattern });
+            foreach (var match in matches)
+            {
+                _scope.Read(_layers, match, gated: false);
+                _pending.Enqueue(item with { Value = match.Id, Identity = item.Identity + "/" + match.Id, LayerPattern = layerPattern, Listed = true });
+            }
             return;
         }
         var objectsSince = Mark();
@@ -369,31 +371,30 @@ public sealed class SceneCapture : IDisposable
         uint? sourceSerial = null;
         if (value is RhinoObject source)
         {
+            // Watched even when it is left out or lies outside every view volume: a change can bring it in.
+            if (!item.Listed) _scope.Read(_layers, source, gated: false);
             // The hard rule also covers explicit references: report them, since the user picked them.
-            var exclusion = _viewObjects?.Contains(source.Id) == true ? Exclusion.ViewBox : Excluded(_document, source, source.Attributes);
+            var exclusion = _viewObjects?.Contains(source.Id) == true ? Exclusion.ViewBox
+                : item.Listed ? Exclusion.None : Excluded(_layers, source, source.Attributes);
             if (exclusion != Exclusion.None)
             {
-                if (item.Definitions.Length == 0 && item.LayerPattern is null)
-                    _dropped.Add((exclusion, string.IsNullOrWhiteSpace(source.Attributes.Name) ? source.Id.ToString("D")[..8] : source.Attributes.Name));
+                if (!item.Listed) _dropped.Add((exclusion, string.IsNullOrWhiteSpace(source.Attributes.Name) ? source.Id.ToString("D")[..8] : source.Attributes.Name));
                 Add(CapturePhase.Objects, objectsSince);
                 return;
             }
-            Add(CapturePhase.Objects, objectsSince);
-            // Even excluded references and definition members remain watch dependencies.
-            _scope.Read(_document, source, gated: item.Definitions.Length > 0);
-            if (ScopedOut(item, source.Geometry, source.Id, _document.Layers[source.Attributes.LayerIndex].Id)) return;
-            objectsSince = Mark();
-            sourceSerial = source.RuntimeSerialNumber;
             // A nested object keeps its own layer (Rhino has no layer By Parent).
-            var layer = _document.Layers[source.Attributes.LayerIndex];
+            var layer = _layers[source.Attributes.LayerIndex];
             Add(CapturePhase.Objects, objectsSince);
+            if (ScopedOut(item, source.Geometry, source.Id, layer.Id)) return;
+            sourceSerial = source.RuntimeSerialNumber;
             var sectionsSince = Mark();
-            var section = _sections.Capture(source, item.Section);
+            var section = _sections.Capture(_layers, source, item.Section);
+            if (section.Style.Pattern is not null) _scope.UsesHatchPatterns = true;
             Add(CapturePhase.Sections, sectionsSince);
             objectsSince = Mark();
-            item = item with { Section = section, LayerIndex = layer.Index, LayerPath = layer.FullPath,
+            item = item with { Section = section, LayerIndex = layer.Index, LayerPath = layer.Path,
                 // Only a top-level item is "the object"; parts of a Grasshopper-made instance stay Grasshopper sources.
-                Top = item.Top ?? (item.Definitions.Length == 0 ? new(source.Id, string.IsNullOrWhiteSpace(source.Attributes.Name) ? null : source.Attributes.Name) : null) };
+                Top = item.Top ?? (item.Definitions.Length == 0 ? new(source.Id, source.Attributes.Name is { } name && !string.IsNullOrWhiteSpace(name) ? name : null) : null) };
             value = source.Geometry;
         }
         Add(CapturePhase.Objects, objectsSince);
@@ -419,7 +420,7 @@ public sealed class SceneCapture : IDisposable
                 if (!drawable) continue;
                 _pending.Enqueue(new(leaf.Id, item.Path, item.Identity + "/" + definition.Id + "/" + leaf.Id,
                     item.Chain.Append(instance.Xform).ToArray(), item.Definitions.Append(definition.Id).ToArray(), item.Section)
-                    { SourceItem = item.SourceItem, Top = item.Top, LayerPattern = item.LayerPattern, LayerIndex = item.LayerIndex, LayerPath = item.LayerPath, ScopeInside = item.ScopeInside });
+                    { SourceItem = item.SourceItem, Top = item.Top, LayerPattern = item.LayerPattern, LayerIndex = item.LayerIndex, LayerPath = item.LayerPath, ScopeInside = item.ScopeInside, Listed = true });
             }
     }
     internal static BoundingBox PrimitiveBounds(object value)
@@ -472,8 +473,8 @@ public sealed class SceneCapture : IDisposable
             // Document objects are fingerprinted once per object instance (serial), across captures; a known object with
             // cached normalised geometry costs nothing more here.
             string? known = sourceSerial is { } serial && _cache.TryFingerprint(documentSerial, serial, out var remembered) ? remembered : null;
-            if (known is not null && _cache.TryGeometry(Key(known)) is { } hit)
-                _leaves.Add(new(item.Identity, Key(known), item.Path, item.Chain, hit, section) { SourceItem = item.SourceItem });
+            if (known is not null && Key(known) is var key && _cache.TryGeometry(key) is { } hit)
+                _leaves.Add(new(item.Identity, key, item.Path, item.Chain, hit, section) { SourceItem = item.SourceItem });
             else
             {
                 // An owned copy now (the live object never leaves this thread); content fingerprint and normalisation on
@@ -502,11 +503,7 @@ public sealed class SceneCapture : IDisposable
                 }));
             }
             var recordSince = Mark();
-            if (item.Section is { } captured && sourceSerial is not null)
-            {
-                _colours[item.Identity] = captured.Style.ObjectColour;
-                if (captured.Style.Pattern is not null) _scope.UsesHatchPatterns = true;
-            }
+            if (item.Section is { } captured && sourceSerial is not null) _colours[item.Identity] = captured.Style.ObjectColour;
             _groups[item.Identity] = item.Top is { } top
                 ? new((int[])item.Path.Clone(), item.SourceItem, true, item.LayerIndex, item.LayerPath, top.Id, top.Name, item.LayerPattern)
                 : new((int[])item.Path.Clone(), item.SourceItem, false, item.LayerIndex, item.LayerPath, Guid.Empty, null);
@@ -593,17 +590,16 @@ public sealed class SceneCapture : IDisposable
         Add(CapturePhase.Sort, sortSince);
         var signatureSince = Mark();
         // The scene identity: every leaf's item, identity, geometry key, section revision, path and instance chain,
-        // streamed into one hash (section revisions are shared between the instances of a block part).
+        // streamed into one hash.
         string hash;
         using (var signature = new SceneHash())
         {
-            signature.Add("scene-v4");
+            signature.Add("scene-v5");
             signature.Add(_volumes?.Revision ?? "unbounded");
-            var revisions = new Dictionary<SourceSection, string>(ReferenceEqualityComparer.Instance);
+            var styles = new Dictionary<M2DPlus.Core.Sections.SectionStyleSnapshot, string>();
             foreach (var l in leaves)
             {
-                if (!revisions.TryGetValue(l.Section, out var revision)) revisions[l.Section] = revision = l.Section.Revision;
-                signature.Add(l.SourceItem); signature.Add(l.Identity); signature.Add(l.Key); signature.Add(revision);
+                signature.Add(l.SourceItem); signature.Add(l.Identity); signature.Add(l.Key); l.Section.AddTo(signature, styles);
                 signature.Add(l.Path); signature.Add(l.Chain);
             }
             foreach (var pair in unsupported.OrderBy(p => p.Key, StringComparer.Ordinal)) { signature.Add(pair.Key); signature.Add(pair.Value); }

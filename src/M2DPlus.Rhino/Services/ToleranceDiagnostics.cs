@@ -47,12 +47,17 @@ internal static class ToleranceDiagnostics
     internal static void Apply(ViewDrawing drawing, IReadOnlyList<PreparedLeaf> sources, int sourceEdgeCensus, CancellationToken token)
     {
         drawing.SubToleranceSourceEdges = sourceEdgeCensus;
-        var threshold = 2 * drawing.Tolerance;
-        // Linear-size adjacent-box census, not all-pairs geometry distance. Positive
-        // box gaps are conservative warning evidence, never permission to join regions.
         if (!drawing.Frame.IsValid) return;
         var transform = Transform.PlaneToPlane(drawing.Frame.Plane, Plane.WorldXY);
-        var boxes = sources.Select((s, i) => (Box: s.Geometry.GetBoundingBox(transform), Index: i)).Where(b => b.Box.IsValid).ToArray();
+        drawing.SubToleranceBoundsGaps = CloseGaps(sources.Select(s => s.Geometry.GetBoundingBox(transform)), 2 * drawing.Tolerance, token);
+    }
+
+    // Linear-size adjacent-box census, not all-pairs geometry distance. Positive
+    // box gaps are conservative warning evidence, never permission to join regions.
+    /// <param name="sources">Their boxes in the drawing plane.</param>
+    internal static int CloseGaps(IEnumerable<BoundingBox> sources, double threshold, CancellationToken token)
+    {
+        var boxes = sources.Select((box, i) => (Box: box, Index: i)).Where(b => b.Box.IsValid).ToArray();
         var pairs = new HashSet<(int, int)>();
         for (var axis = 0; axis < 2; axis++)
         {
@@ -68,6 +73,6 @@ internal static class ToleranceDiagnostics
                 if (gap > error && gap <= threshold + error && overlap) pairs.Add((Math.Min(a.Index, b.Index), Math.Max(a.Index, b.Index)));
             }
         }
-        drawing.SubToleranceBoundsGaps = pairs.Count;
+        return pairs.Count;
     }
 }

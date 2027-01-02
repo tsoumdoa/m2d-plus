@@ -35,12 +35,12 @@ internal static class IntervalBench
         try { mutex.WaitOne(); } catch (AbandonedMutexException) { }
         var request = args.FirstOrDefault(a => a.StartsWith("--view-request=", StringComparison.Ordinal))?[15..];
         var only = args.Contains("--m2d-only");
-        try { Measure(model, label, viewName, request, folder, repeats, !only && !args.Contains("--no-hld"), !only, args.Contains("--proxy"), args.Contains("--edits")); }
+        try { Measure(model, label, viewName, request, folder, repeats, !only && !args.Contains("--no-hld"), !only, args.Contains("--export")); }
         catch (Exception error) { Write(Path.Combine(folder, "failure.json"), new { label, viewName, Error = error.ToString() }); throw; }
         finally { mutex.ReleaseMutex(); }
     }
 
-    private static void Measure(string model, string label, string viewName, string? viewRequest, string folder, int repeats, bool withHld, bool withRaster, bool proxy, bool edits)
+    private static void Measure(string model, string label, string viewName, string? viewRequest, string folder, int repeats, bool withHld, bool withRaster, bool export)
     {
         using var core = new Rhino.Runtime.InProcess.RhinoCore(["/nosplash", "/notemplate"], Rhino.Runtime.InProcess.WindowStyle.NoWindow);
         using var doc = RhinoDoc.OpenHeadless(model) ?? throw new IOException("Cannot open model label " + label);
@@ -70,16 +70,9 @@ internal static class IntervalBench
         scene.Prepare(default); // Preparation is shared by every engine, so it is not charged to the first.
         var plan = WorkerMemoryPolicy.Size(scene.Cost, 1, 1, WorkerMachineMemory.Read(), extra: RasterPolicy.WorkerExtra(scene.Cost));
         if (plan.Refusal is not null) throw new InvalidOperationException(plan.Refusal);
-        if (edits)
+        if (export)
         {
-            EditBench.Run(scene, request, folder, repeats);
-            return;
-        }
-        if (proxy)
-        {
-            if (view.Cut is not null) throw new ArgumentException("A cut changes the mesh. Use an uncut view.");
-            var inputs = scene.Prepare(default).Select(p => new VisibilityInput(p.Geometry, p)).ToArray();
-            ProxyBench.Run(inputs, request, scene.Bounds, scene.Tolerance, scale, plan.CapBytes, repeats, folder);
+            IntervalExport.Run(doc, request, folder, plan.CapBytes);
             return;
         }
 
@@ -93,19 +86,21 @@ internal static class IntervalBench
                 string[]? lines = null;
                 for (var i = 0; i < count; i++)
                 {
+                    scene.KeptDrawings?.Clear(); // Each run draws from nothing.
                     GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
                     using var process = Process.GetCurrentProcess(); var before = process.PrivateMemorySize64;
                     using var memory = new RasterBench.MemorySample(); clock.Restart();
-                    var batch = NativeDrawing.SolveBorrowedAsync(scene, new(scene.Revision, "m2d-bench", name, i), [With(engine)],
-                        new() { IsWorker = parallel, Scheduler = new(plan.CapBytes) }, default, null).GetAwaiter().GetResult();
+                    var identity = new RequestIdentity(scene.Revision, "m2d-bench", name, i);
+                    var batch = (parallel ? NativeDrawing.SolveBorrowedAsync(scene, identity, [With(engine)], new() { IsWorker = true, Scheduler = new(plan.CapBytes) }, default, null)
+                        : DrawingExecution.SolveBorrowedAsync(scene, identity, [With(engine)], new(), default, null)).GetAwaiter().GetResult();
                     var seconds = clock.Elapsed.TotalSeconds; memory.Stop(); var drawing = batch.Views.Single();
                     var phases = drawing.Phases.Seconds;
                     var projection = phases.Where(p => p.Key.StartsWith(IntervalPolicy.Label + " ", StringComparison.Ordinal) || p.Key.StartsWith("native ", StringComparison.Ordinal) || p.Key == "raster visibility").Sum(p => p.Value);
                     runs.Add(new(name, parallel, seconds, projection, new Dictionary<string, double>(phases), memory.PeakPrivate, before, memory.PeakWorking));
                     Console.WriteLine(FormattableString.Invariant($"{label}/{viewName} {name}: drawing {seconds:F3} s, projection {projection:F3} s; ") +
                         string.Join(", ", phases.Where(p => p.Key.StartsWith(IntervalPolicy.Label, StringComparison.Ordinal)).Select(p => FormattableString.Invariant($"{p.Key} {p.Value:F3}"))));
-                    // A silent fallback would time HLD under another name.
-                    var ran = engine == "hld" ? drawing.NativeCalls > 0 : engine == "raster" ? drawing.RasterRan : drawing.IntervalRan;
+                    // A silent fallback would time HLD under another name, and a job handed on a worker.
+                    var ran = engine == "hld" ? drawing.NativeCalls > 0 : engine == "raster" ? drawing.RasterRan : drawing.IntervalRan && drawing.Realization == (parallel ? "isolated worker" : "host process");
                     if (drawing.Error is not null || !ran) { var info = drawing.Info; batch.Dispose(); throw new InvalidDataException(name + " did not draw this view: " + info); }
                     if (engine == IntervalPolicy.Key)
                     {

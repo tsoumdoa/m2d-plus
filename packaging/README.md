@@ -16,7 +16,8 @@ WindowsDesktop runtime and a licensed Rhino installation are required. Drawing s
 and heavy jobs use persistent workers (up to four). Caps and concurrency are chosen
 from the scene estimate and available/physical memory; aggregate caps stay within
 60% of physical RAM and 80% of available memory. A memory failure retries only that
-view once, alone, at a larger cap when memory permits. Small single views stay in-process. Worker cancellation kills only the
+view once, alone, at a larger cap when memory permits. Small single views stay in-process,
+and so does the M2D+ engine (experimental) when the model fits in memory. Worker cancellation kills only the
 owned child process; local cancellation rejects stale output immediately while a
 native call may finish. Missing or incompatible workers leave heavy jobs refused.
 Expert overrides: M2DPLUS_WORKERS (1-4 CPU ceiling), M2DPLUS_WORKER_MEMORY_MIB

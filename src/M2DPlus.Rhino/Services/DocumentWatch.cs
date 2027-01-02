@@ -45,14 +45,14 @@ public sealed class WatchScope
 
     // Scope-first capture retains bbox-test dependencies here. A scoped-out reference,
     // definition member or instance must retain its role so a later move/edit into a volume expires it.
-    internal void Read(RhinoDoc document, RhinoObject obj, bool gated)
+    internal void Read(LayerFacts layers, RhinoObject obj, bool gated)
     {
-        Objects.Add(obj.Id);
-        if (gated) Gated.Add(obj.Id);
-        UsedLayers.Add(obj.Attributes.LayerIndex);
-        if (obj.Attributes.MaterialIndex >= 0) Materials.Add(obj.Attributes.MaterialIndex);
-        var layer = document.Layers[obj.Attributes.LayerIndex];
-        if (layer?.RenderMaterialIndex >= 0) Materials.Add(layer.RenderMaterialIndex);
+        var id = obj.Id; var attributes = obj.Attributes; var layer = attributes.LayerIndex; var material = attributes.MaterialIndex;
+        Objects.Add(id);
+        if (gated) Gated.Add(id);
+        UsedLayers.Add(layer);
+        if (material >= 0) Materials.Add(material);
+        if (layers[layer].Material >= 0) Materials.Add(layers[layer].Material);
     }
 
     internal bool MatchesPattern(RhinoDoc document, int layerIndex)
@@ -140,20 +140,22 @@ public sealed class DocumentWatch : IDisposable
     internal ObjectRole Role(RhinoDoc document, RhinoObject obj, ObjectAttributes attributes)
     {
         if (_scope is not { } scope) return ObjectRole.Candidate;
-        if (scope.Views.Contains(obj.Id) || scope.TextViews && obj is ClippingPlaneObject) return ObjectRole.View;
+        if (obj is ClippingPlaneObject && (scope.TextViews || scope.Views.Contains(obj.Id))) return ObjectRole.Plane;
+        if (scope.Views.Contains(obj.Id)) return ObjectRole.View;
         if (scope.Gated.Contains(obj.Id)) return ObjectRole.Gated;
         if (scope.Objects.Contains(obj.Id)) return ObjectRole.Scene;
         if (obj.IsDeleted || obj.IsInstanceDefinitionGeometry) return ObjectRole.Unrelated;
-        if (scope.Mode == WatchMode.Document) return SceneCapture.IsDrawable(document, obj, attributes) ? ObjectRole.Candidate : ObjectRole.Unrelated;
+        var layers = new LayerFacts(document);
+        if (scope.Mode == WatchMode.Document) return SceneCapture.IsDrawable(layers, obj, attributes) ? ObjectRole.Candidate : ObjectRole.Unrelated;
         // A layer name selects every selectable object on its layers, hidden or not: a new object there, or one moved
         // onto such a layer, is missing from the drawing.
-        return SceneCapture.IsSelectable(document, obj, attributes) && scope.MatchesPattern(document, attributes.LayerIndex)
+        return SceneCapture.IsSelectable(layers, obj, attributes) && scope.MatchesPattern(document, attributes.LayerIndex)
             ? ObjectRole.Candidate : ObjectRole.Unrelated;
     }
 
-    /// <summary>The role of a deleted or purged object: only scope membership counts (it was drawn or it wasn't).</summary>
-    private ObjectRole RoleOf(Guid id) => _scope is not { } scope ? ObjectRole.Candidate
-        : scope.Views.Contains(id) ? ObjectRole.View : scope.Gated.Contains(id) ? ObjectRole.Gated
+    /// <summary>The role of a deleted or purged object: only scope membership counts (it was drawn or it wasn't). A text may have named a clipping plane.</summary>
+    private ObjectRole RoleOf(Guid id, bool plane) => _scope is not { } scope ? ObjectRole.Candidate
+        : scope.Views.Contains(id) || plane && scope.TextViews ? ObjectRole.View : scope.Gated.Contains(id) ? ObjectRole.Gated
         : scope.Objects.Contains(id) ? ObjectRole.Scene : ObjectRole.Unrelated;
 
     internal LayerRole LayerRole(RhinoDoc document, Layer layer)
@@ -165,8 +167,14 @@ public sealed class DocumentWatch : IDisposable
         if (AncestorOrSelf(document, layer.Id, scope.GateLayers) ||
             scope.Mode == WatchMode.Document && ((role & Core.Watch.LayerRole.Used) != 0 || HoldsDrawable(document, layer)))
             role |= Core.Watch.LayerRole.Gate;
+        if (Planes(document).Any(p => p.Attributes.LayerIndex == layer.Index)) role |= Core.Watch.LayerRole.Plane;
         return role;
     }
+
+    /// <summary>The clipping planes the views may be: those given and, when a view is a text, any.</summary>
+    private IEnumerable<RhinoObject> Planes(RhinoDoc document) => _scope is not { } scope || scope.Views.Count == 0 && !scope.TextViews ? []
+        : ViewRequest.ClippingPlanes(document).Where(p => scope.TextViews || scope.Views.Contains(p.Id));
+    private bool UsesHatchPatterns(RhinoDoc document) => _scope is not { } scope || scope.UsesHatchPatterns || Planes(document).Any();
 
     private static bool AncestorOrSelf(RhinoDoc document, Guid layerId, IEnumerable<int> layers)
     {
@@ -193,6 +201,7 @@ public sealed class DocumentWatch : IDisposable
             foreach (var other in document.Layers)
                 if (!other.IsDeleted && subtree.Contains(other.ParentLayerId) && subtree.Add(other.Id)) grew = true;
         }
+        var layers = new LayerFacts(document);
         foreach (var id in subtree)
         {
             var index = document.Layers.FindId(id)?.Index ?? -1;
@@ -201,7 +210,7 @@ public sealed class DocumentWatch : IDisposable
             var settings = new ObjectEnumeratorSettings { NormalObjects = true, LockedObjects = true, HiddenObjects = true,
                 ReferenceObjects = true, IncludeLights = false, IncludeGrips = false, LayerIndexFilter = index };
             if (document.Objects.GetObjectList(settings).Any(o => o.Attributes.Visible && o.Attributes.Mode != ObjectMode.Hidden
-                && SceneCapture.IsSelectable(document, o, o.Attributes))) return true;
+                && SceneCapture.IsSelectable(layers, o, o.Attributes))) return true;
         }
         return false;
     }
@@ -247,14 +256,14 @@ public sealed class DocumentWatch : IDisposable
         // A deleted object's document wrapper may be unavailable; fall back to scope membership.
         var document = Mine(e.TheObject.Document);
         if (document is null && e.TheObject.Document is not null) return;
-        var role = document is null ? RoleOf(e.ObjectId) : Role(document, e.TheObject, e.TheObject.Attributes);
+        var role = document is null ? RoleOf(e.ObjectId, e.TheObject is ClippingPlaneObject) : Role(document, e.TheObject, e.TheObject.Attributes);
         Decide(RerunPolicy.Object(_scope?.Mode ?? WatchMode.Document, role, ObjectChange.Added), $"object {e.ObjectId} added ({role})");
     }
 
     private void Deleted(object? sender, RhinoObjectEventArgs e)
     {
         if (e.TheObject.Document is { } d && d.RuntimeSerialNumber != DocumentSerial) return;
-        var role = RoleOf(e.ObjectId);
+        var role = RoleOf(e.ObjectId, e.TheObject is ClippingPlaneObject);
         Decide(RerunPolicy.Object(_scope?.Mode ?? WatchMode.Document, role, ObjectChange.Deleted), $"object {e.ObjectId} deleted ({role})");
     }
 
@@ -285,7 +294,7 @@ public sealed class DocumentWatch : IDisposable
     }
 
     private void HatchChanged(object? sender, global::Rhino.DocObjects.Tables.HatchPatternTableEventArgs e)
-    { if (Mine(e.Document) is not null) Decide(_scope is null || _scope.UsesHatchPatterns, "hatch pattern table"); }
+    { if (Mine(e.Document) is { } document) Decide(UsesHatchPatterns(document), "hatch pattern table"); }
 
     private void DefinitionChanged(object? sender, global::Rhino.DocObjects.Tables.InstanceDefinitionTableEventArgs e)
     {
@@ -318,7 +327,7 @@ public sealed class DocumentWatch : IDisposable
 
     /// <summary>A change to view objects only (their geometry, name or m2d.* text; clipping planes and named views for
     /// text views). It re-runs the drawing but never touches the captured scene: view objects are never scene geometry.</summary>
-    private static bool ViewsOnly(string reason) => reason.EndsWith("(View)", StringComparison.Ordinal) || reason == "named views";
+    private static bool ViewsOnly(string reason) => reason.EndsWith("(View)", StringComparison.Ordinal) || reason.EndsWith("(Plane)", StringComparison.Ordinal) || reason == "named views";
 
     private void Touch(string reason)
     {
@@ -355,7 +364,7 @@ public sealed class DocumentWatch : IDisposable
         var mode = _scope?.Mode ?? WatchMode.Document;
         if (before.DocumentProperties != after.DocumentProperties) return "tolerance or units";
         if (before.NamedViews != after.NamedViews && (_scope is null || _scope.TextViews)) return "named views";
-        if (before.HatchPatterns != after.HatchPatterns && (_scope is null || _scope.UsesHatchPatterns)) return "hatch patterns";
+        if (before.HatchPatterns != after.HatchPatterns && UsesHatchPatterns(document)) return "hatch patterns";
         foreach (var (id, members) in after.Definitions)
             if ((!before.Definitions.TryGetValue(id, out var old) || old != members) && (_scope is null || _scope.Definitions.Contains(id)))
                 return $"block definition {id}";
@@ -373,11 +382,11 @@ public sealed class DocumentWatch : IDisposable
                 var change = old.Diff(now);
                 if (change == ObjectChange.None) continue;
                 var obj = document.Objects.FindId(id);
-                var role = obj is null ? RoleOf(id) : Role(document, obj, obj.Attributes);
+                var role = obj is null ? RoleOf(id, old.Plane) : Role(document, obj, obj.Attributes);
                 if (RerunPolicy.Object(mode, role, change)) return $"object {id} {change} ({role})";
                 Ignored++;
             }
-            else if (RoleOf(id) is var gone && RerunPolicy.Object(mode, gone, ObjectChange.Deleted)) return $"object {id} deleted ({gone})";
+            else if (RoleOf(id, old.Plane) is var gone && RerunPolicy.Object(mode, gone, ObjectChange.Deleted)) return $"object {id} deleted ({gone})";
         }
         foreach (var (id, _) in after.Objects)
         {
@@ -401,7 +410,7 @@ public sealed class DocumentWatch : IDisposable
 
     /// <summary>The parts of an object's state the policy distinguishes. Serial changes when the geometry is replaced.</summary>
     internal readonly record struct ObjectFacets(uint Serial, bool Hidden, int Layer, string Colour, string Section, string Material,
-        string Name, string M2D, string Viewport, bool Deleted)
+        string Name, string M2D, string Viewport, bool Deleted, bool Plane = false)
     {
         internal static ObjectFacets Of(RhinoDoc document, ObjectAttributes a, uint serial, bool deleted = false)
         {
@@ -450,7 +459,7 @@ public sealed class DocumentWatch : IDisposable
                     visible = parent?.IsVisible ?? false; parentId = parent?.ParentLayerId ?? Guid.Empty;
                 }
             using var style = layer.GetCustomSectionStyle();
-            return new(visible, layer.Color.ToArgb().ToString(CultureInfo.InvariantCulture), layer.FullPath + "|" + layer.Name, SectionKey(style),
+            return new(visible, layer.Color.ToArgb().ToString(CultureInfo.InvariantCulture), layer.ParentLayerId + "|" + layer.Name, SectionKey(style),
                 FormattableString.Invariant($"{layer.PlotWeight}:{layer.PlotColor.ToArgb()}"), layer.RenderMaterialIndex, layer.IsDeleted);
         }
 
@@ -459,7 +468,7 @@ public sealed class DocumentWatch : IDisposable
             var change = LayerChange.None;
             if (Visible != now.Visible) change |= LayerChange.Visibility;
             if (Colour != now.Colour) change |= LayerChange.Colour;
-            if (Name != now.Name) change |= LayerChange.Name;
+            if (Name != now.Name) change |= LayerChange.Name | LayerChange.Visibility; // no longer under an off layer, or one of ours: what is on it can appear
             if (Section != now.Section) change |= LayerChange.Section;
             if (Print != now.Print) change |= LayerChange.Print;
             if (Material != now.Material) change |= LayerChange.Material;
@@ -468,10 +477,16 @@ public sealed class DocumentWatch : IDisposable
         }
     }
 
-    private static string SectionKey(SectionStyle? style) => style is null ? "-" : string.Join(":", style.HatchIndex, style.HatchScale.ToString("R", CultureInfo.InvariantCulture),
-        style.HatchRotationRadians.ToString("R", CultureInfo.InvariantCulture), style.HatchPatternColor.ToArgb(), style.HatchPatternPrintColor.ToArgb(),
-        (int)style.BackgroundFillMode, style.BackgroundFillColor.ToArgb(), style.BackgroundFillPrintColor.ToArgb(), style.BoundaryVisible,
-        style.BoundaryWidthScale.ToString("R", CultureInfo.InvariantCulture), style.BoundaryColor.ToArgb(), style.BoundaryPrintColor.ToArgb(), (int)style.SectionFillRule);
+    private static string SectionKey(SectionStyle? style)
+    {
+        if (style is null) return "-";
+        var (linetype, segments) = SectionCapture.Boundary(style);
+        return string.Join(":", style.HatchIndex, style.HatchScale.ToString("R", CultureInfo.InvariantCulture),
+            style.HatchRotationRadians.ToString("R", CultureInfo.InvariantCulture), style.HatchPatternColor.ToArgb(), style.HatchPatternPrintColor.ToArgb(),
+            (int)style.BackgroundFillMode, style.BackgroundFillColor.ToArgb(), style.BackgroundFillPrintColor.ToArgb(), style.BoundaryVisible,
+            style.BoundaryWidthScale.ToString("R", CultureInfo.InvariantCulture), style.BoundaryColor.ToArgb(), style.BoundaryPrintColor.ToArgb(), (int)style.SectionFillRule,
+            linetype, string.Join(" ", segments));
+    }
 
     private sealed record Snapshot(IReadOnlyDictionary<Guid, ObjectFacets> Objects, IReadOnlyDictionary<int, LayerFacets> Layers,
         IReadOnlyDictionary<Guid, string> Definitions, string DocumentProperties, string NamedViews, string HatchPatterns)
@@ -488,7 +503,7 @@ public sealed class DocumentWatch : IDisposable
         internal static Snapshot Take(RhinoDoc document, WatchScope? scope)
         {
             var objects = new Dictionary<Guid, ObjectFacets>();
-            void Add(RhinoObject? obj) { if (obj is not null) objects[obj.Id] = ObjectFacets.Of(document, obj.Attributes, obj.RuntimeSerialNumber, obj.IsDeleted); }
+            void Add(RhinoObject? obj) { if (obj is not null) objects[obj.Id] = ObjectFacets.Of(document, obj.Attributes, obj.RuntimeSerialNumber, obj.IsDeleted) with { Plane = obj is ClippingPlaneObject }; }
             if (scope is null || scope.Mode == WatchMode.Document || scope.LayerPatterns.Count > 0 || scope.TextViews)
             {
                 // Model objects only (IdefObjects would return block-definition geometry instead); block parts below.

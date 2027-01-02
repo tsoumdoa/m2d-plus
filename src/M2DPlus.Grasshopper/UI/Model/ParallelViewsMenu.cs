@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using M2DPlus.Core;
+using M2DPlus.Core.Experimental.IntervalVisibility;
 
 namespace M2DPlus.Grasshopper.UI.Model;
 
@@ -19,7 +20,7 @@ public static class ParallelViewsMenu
 {
     public const string CommandPrefix = "parallel-views:";
     public const string Help = "Machine setting shared by all M2D+ components; applies to the next run without restarting Rhino. " +
-        "Helps drawing sets of 2+ views only. More views run at once if memory allows; the memory check may start fewer. " +
+        "Helps drawing sets of 2+ views only, and not what the " + IntervalPolicy.Label + " engine draws inside Rhino. More views run at once if memory allows; the memory check may start fewer. " +
         "Each view uses its own background Rhino with a full copy of the scene. Each view gets somewhat slower, but the whole set finishes sooner. " +
         "Measured on 32 threads: 4 plans took 217 s with 2 workers and 131 s with 4.";
     public static string Command(int? value) => CommandPrefix + (value?.ToString(CultureInfo.InvariantCulture) ?? "auto");
