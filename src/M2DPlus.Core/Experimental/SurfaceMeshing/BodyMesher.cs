@@ -1,5 +1,4 @@
-using System.Collections.Concurrent;
-using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 
 namespace M2DPlus.Core.Experimental.SurfaceMeshing;
 
@@ -21,7 +20,7 @@ public static class BodyMesher
     public static BodyMesh[] Mesh(IReadOnlyList<BodyData> bodies, double tolerance, ParallelOptions options, Action<int, long>? counted = null)
     {
         if (!(tolerance > 0) || !double.IsFinite(tolerance)) throw new ArgumentOutOfRangeException(nameof(tolerance));
-        var crew = new Crew(tolerance, options);
+        var crew = new Crew<Tools>(() => new(tolerance, options.CancellationToken), options);
         var work = new BodyWork[bodies.Count];
         crew.Run(bodies.Count, (tools, i) => work[i] = new(bodies[i], tolerance, tools.Effort));
 
@@ -44,7 +43,8 @@ public static class BodyMesher
             w.Settle();
             if (w.Failure is null) counted?.Invoke(w.Number, w.Meshes.Sum(m => m.Triangles.LongLength / 3));
         });
-        return [.. work.Select(w => w.Failure is null ? new BodyMesh(w.Meshes) : new BodyMesh([], w.Failure))];
+        return [.. work.Select(w => w.Failure is not null ? new BodyMesh([], w.Failure) : new BodyMesh(w.Meshes)
+        { Edges = [.. w.Points.Select((points, e) => new EdgePoints(w.Cuts[e], MemoryMarshal.Cast<Vec, double>(points).ToArray()))] })];
     }
 
     private static List<Part> Parts(BodyWork[] work, Func<BodyWork, int> count)
@@ -88,42 +88,10 @@ public static class BodyMesher
             Effort = new(token); Grids = new(tolerance, Effort); Edges = new(tolerance, Effort); Faces = new(tolerance, Effort);
         }
     }
-
-    private sealed class Crew(double tolerance, ParallelOptions options)
-    {
-        private readonly ConcurrentBag<Tools> _tools = [];
-
-        /// <summary>Hands out the work one piece at a time, in order.</summary>
-        internal void Run(int count, Action<Tools, int> action)
-        {
-            var threads = Math.Min(count, options.MaxDegreeOfParallelism > 0 ? options.MaxDegreeOfParallelism : Environment.ProcessorCount);
-            options.CancellationToken.ThrowIfCancellationRequested();
-            if (threads == 0) return;
-            var next = -1;
-            try
-            {
-                Parallel.For(0, threads, options, (_, loop) =>
-                {
-                    if (!_tools.TryTake(out var tools)) tools = new(tolerance, options.CancellationToken);
-                    for (int i; !loop.ShouldExitCurrentIteration && (i = Interlocked.Increment(ref next)) < count;)
-                    {
-                        options.CancellationToken.ThrowIfCancellationRequested();
-                        action(tools, i);
-                    }
-                    _tools.Add(tools);
-                });
-            }
-            catch (AggregateException e)
-            {
-                // What a caller's own code threw should reach the caller as it was.
-                ExceptionDispatchInfo.Throw(e.Flatten().InnerExceptions[0]);
-            }
-        }
-    }
 }
 
-/// <summary>A corner of a face's boundary: in steps of its grid, and in space.</summary>
-internal readonly record struct Corner(double X, double Y, Vec Point);
+/// <summary>A corner of a face's boundary: in steps of its grid, in space, and on its trim.</summary>
+internal readonly record struct Corner(double X, double Y, Vec Point, double At);
 
 /// <summary>One body and what is known about it so far.</summary>
 internal sealed class BodyWork
@@ -146,8 +114,9 @@ internal sealed class BodyWork
     internal readonly Corner[][] Corners = [];
 
     internal readonly FaceGrid[] Grids = [];
-    /// <summary>The points along each edge.</summary>
+    /// <summary>The points along each edge, and where they are on it.</summary>
     internal readonly Vec[][] Points = [];
+    internal readonly double[][] Cuts = [];
     internal readonly FaceMesh[] Meshes = [];
 
     /// <summary>A body that cannot be done is refused. Cancelling and running out of memory concern the whole drawing.</summary>
@@ -160,7 +129,7 @@ internal sealed class BodyWork
         try
         {
             int edges = body.Edges.Length, faces = body.Faces.Length;
-            Grids = new FaceGrid[faces]; Meshes = new FaceMesh[faces]; Points = new Vec[edges][];
+            Grids = new FaceGrid[faces]; Meshes = new FaceMesh[faces]; Points = new Vec[edges][]; Cuts = new double[edges][];
             FirstUse = new int[edges + 1]; FirstTrim = new int[faces]; Ends = new Vec[2 * edges];
             foreach (var edge in body.Edges) Check(edge.Curve, 3, effort);
             foreach (var face in body.Faces)

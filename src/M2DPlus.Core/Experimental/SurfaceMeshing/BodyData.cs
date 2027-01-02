@@ -31,9 +31,32 @@ public sealed record FaceData(SurfaceData Surface, TrimData[][] Loops);
 public sealed record BodyData(EdgeData[] Edges, FaceData[] Faces);
 
 /// <summary>The triangles of one face. None when the face is smaller than the tolerance can show.</summary>
-/// <param name="Points">x, y, z of each corner.</param>
+/// <param name="Points">x, y, z of each corner. Those on the boundary come first, loop after loop and trim after trim.</param>
 /// <param name="Triangles">Three corners each. Which way round does not matter.</param>
-public sealed record FaceMesh(double[] Points, int[] Triangles);
+public sealed record FaceMesh(double[] Points, int[] Triangles)
+{
+    /// <summary>u, v of each corner on the surface. Empty for a flat face.</summary>
+    public double[] Parameters { get; init; } = [];
+
+    /// <summary>The first corner of each trim, in the order of the loops, then the number of corners on the boundary. Along a trim the
+    /// corners are the points of its edge. Its last one is the first of the next trim in the loop.</summary>
+    public int[] Trims { get; init; } = [];
+
+    /// <summary>Where each boundary corner is on its own trim, in that curve's parameter. Empty for a flat face.</summary>
+    public double[] OnTrim { get; init; } = [];
+
+    /// <summary>More triangles, without area: a pole is one place in space, but a whole side in parameters. They join the others there.</summary>
+    public int[] AtPoles { get; init; } = [];
+}
+
+/// <summary>The points along an edge that the triangles of all its faces share.</summary>
+/// <param name="At">The parameter of each on the edge.</param>
+/// <param name="Points">x, y, z of each.</param>
+public sealed record EdgePoints(double[] At, double[] Points);
 
 /// <summary>One mesh per face, in order, or the reason why this body needs another mesher.</summary>
-public sealed record BodyMesh(FaceMesh[] Faces, string? Failure = null);
+public sealed record BodyMesh(FaceMesh[] Faces, string? Failure = null)
+{
+    /// <summary>One per edge, in order.</summary>
+    public EdgePoints[] Edges { get; init; } = [];
+}

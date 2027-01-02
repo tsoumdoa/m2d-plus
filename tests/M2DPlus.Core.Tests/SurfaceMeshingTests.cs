@@ -12,7 +12,7 @@ public sealed partial class SurfaceMeshingTests
     /// <param name="Distance">From any point to the exact shape.</param>
     /// <param name="Naked">Length of the edges that only one face has.</param>
     /// <param name="Good">Triangles of a good regular grid within the tolerance.</param>
-    private sealed record Shape(BodyData Body, Func<Vector3, double> Distance, double Area, double Naked, double Good);
+    internal sealed record Shape(BodyData Body, Func<Vector3, double> Distance, double Area, double Naked, double Good);
 
     private static readonly Dictionary<string, Func<Shape>> Shapes = new()
     {
@@ -72,7 +72,7 @@ public sealed partial class SurfaceMeshingTests
         Assert.InRange(area, shape.Area * (size < 2 ? .7 : .99), shape.Area * 1.001);
         Assert.InRange(around, shape.Naked * .995, shape.Naked * 1.0001 + 1e-9);
         Assert.InRange(count, 1, 2 * shape.Good);
-        KeepsTheTrims(Moved(shape.Body, scale, offset), mesh, Tolerance * scale);
+        KeepsTheTrims(Moved(shape.Body, scale, offset), mesh, Tolerance * scale); SaysWhereCornersAre(Moved(shape.Body, scale, offset), mesh, Tolerance * scale);
     }
 
     [Fact]
@@ -158,7 +158,7 @@ public sealed partial class SurfaceMeshingTests
 
     private static int ChordsAround(double radius) => Math.Max(8, (int)Math.Ceiling(Math.PI / Math.Acos(Math.Max(0, 1 - Tolerance / radius))));
 
-    private static Shape Cylinder(double r, double length)
+    internal static Shape Cylinder(double r, double length)
     {
         EdgeData[] edges = [Edge(Circle(r, 0)), Edge(Line(new(r, 0, 0), new(r, 0, length))), Edge(Circle(r, length))];
         var side = new FaceData(Turned((r, 0, 1), (r, length, 1), [0, 1], 1), [[Trim(0, 0, 4, 0, 0), Trim(4, 0, 4, 1, 1), Trim(4, 1, 0, 1, 2, true), Trim(0, 1, 0, 0, 1, true)]]);
@@ -169,7 +169,7 @@ public sealed partial class SurfaceMeshingTests
             2 * Math.PI * r * (length + r), 0, 4 * n - 4);
     }
 
-    private static Shape Sphere(double r)
+    internal static Shape Sphere(double r)
     {
         // V goes over the half circle from pole to pole.
         var surface = Turned2([(0, -r, 1), (r, -r, Half), (r, 0, 1), (r, r, Half), (0, r, 1)], [0, 0, 1, 1, 2, 2], 2);
@@ -180,7 +180,7 @@ public sealed partial class SurfaceMeshingTests
         return new(new([Edge(seam)], [new(surface, [loop])]), p => Math.Abs(p.Length - r), 4 * Math.PI * r * r, 0, around * around);
     }
 
-    private static Shape Torus(double big, double r)
+    internal static Shape Torus(double big, double r)
     {
         var surface = Turned2([.. Corners.Select(c => (big + r * c.X, r * c.Y, c.W))], Round, 2);
         EdgeData[] edges = [Edge(Circle(big + r, 0)), Edge(Row(surface, 0))];
@@ -189,7 +189,7 @@ public sealed partial class SurfaceMeshingTests
         return new(new(edges, [new(surface, [loop])]), p => Math.Abs(Hypot(Math.Sqrt(p.X * p.X + p.Y * p.Y) - big, p.Z) - r), 4 * Math.PI * Math.PI * big * r, 0, good);
     }
 
-    private static Shape Cone(double r, double high)
+    internal static Shape Cone(double r, double high)
     {
         var surface = Turned((r, 0, 1), (0, high, 1), [0, 1], 1);
         EdgeData[] edges = [Edge(Circle(r, 0)), Edge(Line(new(r, 0, 0), new(0, 0, high)))];
@@ -199,7 +199,7 @@ public sealed partial class SurfaceMeshingTests
     }
 
     /// <summary>A solid: two large faces with holes, four sides and a hundred round walls.</summary>
-    private static Shape Plate()
+    internal static Shape Plate()
     {
         const double size = 1000, thick = 12, r = 20;
         var edges = new List<EdgeData>(); var faces = new List<FaceData>();
@@ -228,7 +228,7 @@ public sealed partial class SurfaceMeshingTests
     }
 
     /// <summary>The hole is round in parameters. Its edge is a curve through many points of it, so trim and edge are not in proportion.</summary>
-    private static Shape Pierced()
+    internal static Shape Pierced()
     {
         const double r = 60, length = 400, across = .6, up = .2;
         var surface = Turned((r, 0, 1), (r, length, 1), [0, 1], 1);
@@ -248,7 +248,7 @@ public sealed partial class SurfaceMeshingTests
         return new(new(edges, [new(surface, [outer, [new(new(2, 2, Round, hole), 3, false)]])]), p => Math.Abs(Hypot(p.X, p.Y) - r), 2 * Math.PI * r * length - gone, 4 * Math.PI * r + around, 4 * n);
     }
 
-    private static Shape Twisted()
+    internal static Shape Twisted()
     {
         const double size = 400, lift = 150;
         var surface = new SurfaceData(1, 1, 2, 2, [0, 1], [0, 1], [0, 0, 0, 1, 0, size, 0, 1, size, 0, 0, 1, size, size, lift, 1]);
@@ -264,7 +264,7 @@ public sealed partial class SurfaceMeshingTests
         return new(Patch(surface), Closest(surface), 2 * slope * 300, 600 + 4 * slope, 4);
     }
 
-    private static Shape Wavy()
+    internal static Shape Wavy()
     {
         const int n = 7; var points = new List<double>();
         for (var i = 0; i < n; i++) for (var j = 0; j < n; j++) points.AddRange([40 * i, 40 * j, 4 * Math.Sin(i * 1.1) * Math.Cos(j * .9), 1]);
@@ -305,14 +305,14 @@ public sealed partial class SurfaceMeshingTests
 
     private static double Long(Vector3 v) => Math.Sqrt(v.Dot(v));
     private static double Hypot(double a, double b) => Math.Sqrt(a * a + b * b);
-    private static EdgeData Edge(CurveData curve, double tolerance = 0) => new(curve, tolerance);
-    private static CurveData Line(Vector3 a, Vector3 b) => new(3, 1, [0, 1], [a.X, a.Y, a.Z, 1, b.X, b.Y, b.Z, 1]);
+    internal static EdgeData Edge(CurveData curve, double tolerance = 0) => new(curve, tolerance);
+    internal static CurveData Line(Vector3 a, Vector3 b) => new(3, 1, [0, 1], [a.X, a.Y, a.Z, 1, b.X, b.Y, b.Z, 1]);
     private static CurveData Line2(double u, double v, double u1, double v1) => new(2, 1, [0, 1], [u, v, 1, u1, v1, 1]);
-    private static TrimData Trim(double u, double v, double u1, double v1, int edge, bool reversed = false) => new(Line2(u, v, u1, v1), edge, reversed);
-    private static CurveData Circle(double r, double z) => new(3, 2, Round, [.. Corners.SelectMany(c => new[] { r * c.X * c.W, r * c.Y * c.W, z * c.W, c.W })]);
+    internal static TrimData Trim(double u, double v, double u1, double v1, int edge, bool reversed = false) => new(Line2(u, v, u1, v1), edge, reversed);
+    internal static CurveData Circle(double r, double z) => new(3, 2, Round, [.. Corners.SelectMany(c => new[] { r * c.X * c.W, r * c.Y * c.W, z * c.W, c.W })]);
     private static CurveData Circle2(double u, double v, double r) => new(2, 2, Round, [.. Corners.SelectMany(c => new[] { (u + r * c.X) * c.W, (v + r * c.Y) * c.W, c.W })]);
 
-    private static SurfaceData Flat(Vector3 o, Vector3 x, Vector3 y) =>
+    internal static SurfaceData Flat(Vector3 o, Vector3 x, Vector3 y) =>
         new(1, 1, 2, 2, [0, 1], [0, 1], [.. new[] { o, o + y, o + x, o + x + y }.SelectMany(p => new[] { p.X, p.Y, p.Z, 1 })]);
 
     /// <summary>A profile (radius, height, weight) turned round the z axis. U goes round.</summary>
@@ -350,7 +350,7 @@ public sealed partial class SurfaceMeshingTests
 
     // The exact surface, by de Boor's scheme.
 
-    private static Vector3 At(SurfaceData s, double u, double v)
+    internal static Vector3 At(SurfaceData s, double u, double v)
     {
         int p = s.DegreeU, i0 = Span(s.KnotsU, p, u) - p + 1, j = Span(s.KnotsV, s.DegreeV, v);
         Span<double> row = stackalloc double[4 * (p + 1)], rest = stackalloc double[4 * (s.DegreeV + 1)];
@@ -418,7 +418,7 @@ public sealed partial class SurfaceMeshingTests
         return area;
     }
 
-    private static BodyData Moved(BodyData body, double scale, Vector3 by) => new(
+    internal static BodyData Moved(BodyData body, double scale, Vector3 by) => new(
         [.. body.Edges.Select(e => new EdgeData(Moved(e.Curve, scale, by), e.Tolerance * scale))],
         [.. body.Faces.Select(f => f with { Surface = Moved(f.Surface, scale, by) })]);
     private static CurveData Moved(CurveData c, double scale, Vector3 by) => c with { Points = Moved(c.Points, scale, by) };

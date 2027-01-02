@@ -40,6 +40,7 @@ internal sealed class EdgeSampler(double tolerance, Effort effort)
         // The steps are a good guess, but an edge may run unevenly.
         for (var round = 0; Split(work, e, (curved ? FaceMesher.Allowed : .97) * tolerance); round++)
             if (round == 12) throw new BadGeometry("an edge cannot be followed");
+        work.Cuts[e] = [.. _cuts];
         var points = work.Points[e] = new Vec[_cuts.Count];
         for (var i = 0; i < points.Length; i++) points[i] = Cut(work, e, i);
     }
@@ -73,7 +74,7 @@ internal sealed class EdgeSampler(double tolerance, Effort effort)
             var point = Cut(work, e, i);
             if (i == 0 || i == n) _follower.End(i == 0, point); else _follower.Find(_cuts[i], point);
             var at = _follower.At;
-            var corner = corners[trim.Reversed ? n - i : i] = new(_follower.X, _follower.Y, _follower.IsLoose ? _follower.Surface : point);
+            var corner = corners[trim.Reversed ? n - i : i] = new(_follower.X, _follower.Y, _follower.IsLoose ? _follower.Surface : point, at);
             if (i > 0)
             {
                 // Sides are a little over one step long at most. A longer one jumped to another part of the trim.
@@ -198,7 +199,7 @@ internal sealed class EdgeSampler(double tolerance, Effort effort)
                         var mid = (lo + hi) / 2; var (u, v) = _follower.Trim(mid);
                         if ((inU ? u : v) < lines[k] == from < to) lo = mid; else hi = mid;
                     }
-                    AddBreak(Closest(_follower.Point(lo), _at[i - 1], _at[i]));
+                    AddBreak(_curve.Closest(_follower.Point(lo), _at[i - 1], _at[i]));
                 }
             }
         }
@@ -216,20 +217,5 @@ internal sealed class EdgeSampler(double tolerance, Effort effort)
             if (other == at || (_curve.P - p).Length < .1 * tolerance) return;
         }
         if (at > _curve.Start && at < _curve.End) _breaks.Add(at);
-    }
-
-    private double Closest(Vec point, double lo, double hi)
-    {
-        var t = (lo + hi) / 2;
-        for (var round = 0; round < 20; round++)
-        {
-            _curve.At(t, 1);
-            var square = Vec.Dot(_curve.D, _curve.D);
-            if (square == 0) break;
-            var next = Math.Clamp(t + Vec.Dot(point - _curve.P, _curve.D) / square, lo, hi);
-            if (Math.Abs(next - t) <= 1e-12 * (_curve.End - _curve.Start)) break;
-            t = next;
-        }
-        return t;
     }
 }
