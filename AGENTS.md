@@ -84,7 +84,8 @@ M0 headless Rhino/GH load-and-solve checks passed on Rhino 8.36.26296.17001 unde
 Yak warns that assembly name `M2D+` differs from package name `m2d-plus`; both
 names are intentional and package inventory/restore-GUID validation still passes.
 
-Drawing sets (two or more views) and jobs too large for in-process run in a pool of
+The M2D+ engine draws in Rhino's process when the job fits in memory (`IntervalMemory`; owner, 2027-01-01) and at most
+one of its views is a section. Other drawing sets (two or more views) and jobs too large for in-process run in a pool of
 persistent headless workers, one whole view per worker ([design](docs/design/drawing-workers.md)):
 named pipes, Job Object memory caps sized from machine RAM, hard cancel, crash and
 stale-reply isolation, same inputs/settings/fingerprints as in-process; threaded HLD realizations may differ.
@@ -94,7 +95,7 @@ every `ViewDrawing`/`DrawingPiece` field; `WorkerCodecStateTests` enforces it. S
 must match actual host runtime/architecture and exact Rhino build/revision,
 RhinoCommon and engine fingerprints/schema before accepting scene data. A .NET 8
 worker is unavailable to a .NET 10 host under that contract. Don't silently change
-the owner's runtime or fall back to a heavy in-process solve.
+the owner's runtime or fall back to a heavy in-process HLD solve: what the M2D+ engine cannot draw there is handed on to the workers.
 
 [PLAN ownership contracts](docs/PLAN.md#contracts-decided-before-engine-code):
 the UI thread resolves live docs/objects/definitions/styles; compute gets owned

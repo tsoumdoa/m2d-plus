@@ -11,9 +11,8 @@ internal static class IntervalProjectionRoute
         NativeSettings settings, PreparedScene scene, long budget, CancellationToken token)
     {
         var threads = settings.MultipleThreads ? Math.Min(16, Environment.ProcessorCount) : 1;
-        var store = view.Cut is null && budget >= RasterPolicy.ProjectionEstimate(scene.Cost) ? scene.GeometryStore : null;
         using var result = IntervalProjection.Solve(ordered, view, output.Frame, output.Tolerance, scene.AngleTolerance,
-            scene.MillimetresPerUnit, threads, settings.IsWorker, budget, output.Phases, token, store);
+            scene.MillimetresPerUnit, threads, settings.IsWorker, budget, output.Phases, token, scene.GeometryStore, finestOnly: settings.InsideRhino is not null);
         token.ThrowIfCancellationRequested();
         // Publish only a complete projection. Sections, crop, precedence and presentation stay with their callers.
         output.Pieces.AddRange(result.Drawing.Pieces); result.Drawing.Pieces.Clear();

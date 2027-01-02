@@ -68,26 +68,27 @@ internal static class ComponentBench
         {
             GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
             var before = Private(); var solves = (int)Field("_solveCount")!; using var memory = new RasterBench.MemorySample();
-            var clock = Stopwatch.StartNew(); double longest = 0;
+            var clock = Stopwatch.StartNew(); double longest = 0; var pauses = GC.GetTotalPauseDuration();
             change();
+            var turn = Stopwatch.GetTimestamp();
             while ((int)Field("_solveCount")! < solves + 2 || Field("_drawing") is null && Field("_error") is null)
             {
-                var since = Stopwatch.GetTimestamp();
                 RhinoApp.Wait(); System.Windows.Forms.Application.DoEvents();
                 if (gh.ScheduleDelay >= 0) gh.NewSolution(false, GH_SolutionMode.Silent);
-                longest = Math.Max(longest, Stopwatch.GetElapsedTime(since).TotalSeconds);
                 if (clock.Elapsed.TotalMinutes > 10) throw new TimeoutException(component.Message);
                 Thread.Sleep(1);
+                // The whole turn: a garbage collection often starts while this thread sleeps, and holds it too.
+                var now = Stopwatch.GetTimestamp(); longest = Math.Max(longest, Stopwatch.GetElapsedTime(turn, now).TotalSeconds); turn = now;
             }
-            var seconds = clock.Elapsed.TotalSeconds; memory.Stop();
+            var seconds = clock.Elapsed.TotalSeconds; var collecting = (GC.GetTotalPauseDuration() - pauses).TotalSeconds; memory.Stop();
             if (Field("_error") is string error) throw new InvalidOperationException(error);
             var drawing = ((DrawingBatch)Field("_drawing")!).Views.Single();
             if (drawing.Error is not null) throw new InvalidOperationException(drawing.Error);
             var outputs = component.Params.Output.Sum(o => o.VolatileDataCount); var timing = (string)Field("_timing")!;
             GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); var after = Private();
-            runs.Add(new { what, seconds, longestFreeze = longest, drawing.Realization, drawing.EngineSummary, pieces = drawing.Items.Count, regions = drawing.Regions.Count, outputs, timing,
+            runs.Add(new { what, seconds, longestFreeze = longest, collecting, drawing.Realization, drawing.EngineSummary, pieces = drawing.Items.Count, regions = drawing.Regions.Count, outputs, timing,
                 phases = drawing.Phases.Seconds, privateBefore = before, privatePeak = memory.PeakPrivate, privateAfter = after, drawing.Diagnostics });
-            Console.WriteLine(FormattableString.Invariant($"{label}/{view} {what}: {seconds:F2} s; longest freeze {longest:F2} s; {drawing.Realization}; {drawing.Items.Count} pieces; private MB {before >> 20} -> peak {memory.PeakPrivate >> 20} -> {after >> 20}"));
+            Console.WriteLine(FormattableString.Invariant($"{label}/{view} {what}: {seconds:F2} s; longest freeze {longest:F2} s, collecting {collecting:F2} s; {drawing.Realization}; {drawing.Items.Count} pieces; private MB {before >> 20} -> peak {memory.PeakPrivate >> 20} -> {after >> 20}"));
             Console.WriteLine("   " + timing);
             Console.WriteLine("   " + string.Join(", ", drawing.Phases.Seconds.Where(p => p.Value >= .01).Select(p => FormattableString.Invariant($"{p.Key} {p.Value:F2}"))));
         }

@@ -4,6 +4,7 @@ using System.Reflection;
 using Grasshopper.Kernel;
 using Grasshopper.Kernel.Parameters;
 using Grasshopper.Kernel.Types;
+using M2DPlus.Core;
 using M2DPlus.Rhino.Services;
 using M2DPlus.Rhino.Views;
 using Rhino;
@@ -37,7 +38,9 @@ public sealed class RerunTests(RhinoHost host, ITestOutputHelper output)
         public required int Walls, OtherLayer, Empty, Building;
         public DocumentWatch Watch => (DocumentWatch)Field("_watch")!;
         public int Solves => (int)Field("_solveCount")!;
-        private object? Field(string name) => Component.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Component);
+        private FieldInfo Info(string name) => Component.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!;
+        public object? Field(string name) => Info(name).GetValue(Component);
+        public void Set(string name, object? value) => Info(name).SetValue(Component, value);
         public int Infos => Component.Params.Output[8].VolatileDataCount;
         public void Dispose()
         {
@@ -373,6 +376,24 @@ public sealed class RerunTests(RhinoHost host, ITestOutputHelper output)
                     geometry.PersistentData.Append(reference); geometry.ExpireSolution(true);
                 }, capture: true, solved: true);
         }
+    });
+
+    /// <summary>The end of a job wakes the UI thread: its drawing comes without the timer, which is there for the progress. How long the next
+    /// change waits follows from what a drawing takes, not from how quickly a kept one is presented again.</summary>
+    [RhinoFact] public void AFinishedDrawingShowsWithoutTheTimerAndSetsTheWaitOfTheNextChange() => host.Run(() =>
+    {
+        Assert.True(global::Rhino.PlugIns.PlugIn.LoadPlugIn(GrasshopperId));
+        using var rig = Build(documentMode: false);
+        void Change(Action edit)
+        {
+            var solves = rig.Solves; var job = rig.Field("_running");
+            edit(); rig.Watch.VerifyHostState();
+            Pump(rig, () => rig.Field("_running") != job); ((System.Windows.Forms.Timer)rig.Field("_timer")!).Stop();
+            Pump(rig, () => rig.Solves >= solves + 2 && rig.Infos == 1);
+        }
+        rig.Set("_debounce", StageTimes.LongestDebounce);
+        Change(() => Attributes(rig.Rhino, rig.ViewBox, a => a.SetUserString("m2d.fade", "on"))); Assert.Equal(StageTimes.LongestDebounce, rig.Field("_debounce"));
+        Change(() => rig.Rhino.Objects.Transform(rig.Drawn, Transform.Translation(0, .5, 0), true)); Assert.InRange((int)rig.Field("_debounce")!, 0, StageTimes.LongestDebounce - 1);
     });
 
     [RhinoFact] public void MovingAnOutsideObjectIntoACropRerunsTheActualComponent() => host.Run(() =>

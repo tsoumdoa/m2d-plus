@@ -2,9 +2,23 @@
 
 Implemented 2026-11-15. This replaces the M0 worker identity-only executable. It does not change the owner's Rhino runtime, install anything, or publish a package.
 
+## Which drawings come here
+
+`DrawingCache` routes misses through `DrawingExecution`, which decides:
+
+| Request | Where it is drawn |
+|---|---|
+| Only [M2D+](../../src/M2DPlus.Rhino/Experimental/IntervalVisibility/README.md#where-it-draws) views, at most one of them a section, and the job fits in memory (`IntervalMemory`) | Rhino's process, one view after another |
+| Any other single view within HLD's estimate of 512 MiB, 50,000 sources and the face and triangle limits below | Rhino's process |
+| Everything else | workers |
+
+The first row is a try: a job that memory refuses, or that fails in an ordinary way, goes on to the other two, with the reason in Info. HLD
+never runs in Rhino's process for a job that belongs in a worker. The request counts as a whole, also when some of its views are
+reused: the workers hold what the last drawing of its sections learnt.
+
 ## Boundary and ownership
 
-`DrawingCache` routes misses through `DrawingExecution`. Workers invoke the same
+Workers invoke the same
 threaded HLD adapter, physical Route C sections, requested hidden flag, ordered source
 registrations and owned geometry/settings as the host. One budgeted HLD call per
 process; bounded worker admission limits CPU contention and respects memory caps. Rhino native
@@ -94,7 +108,7 @@ Fake-machine unit-tested policy outputs at **75% of physical RAM available** and
 | Limit | Current policy and reason |
 |---|---|
 | Active worker count | Auto admits 1 below 16 host cores, 2 on 16–31, 4 on 32+; machine menu or env can raise/lower this up to the CPU ceiling; config/view/memory limits may reduce it |
-| Host scheduler: 512 MiB estimate | Retained as interactive dispatch threshold, never a worker refusal |
+| Host scheduler: 512 MiB estimate | Retained as interactive dispatch threshold, never a worker refusal. M2D+ takes the same single slot, but asks `IntervalMemory` instead of this figure |
 | 600,000 Brep faces times views; 4,000,000 triangles times views | Retained only for in-process dispatch. Division avoids product overflow. Workers use their separate estimate and Job Object cap |
 | 50,000 sources | New explicit heavy dispatch, even for an otherwise cheap single view; no worker source-count rejection |
 | Scene estimate | Original preparation accounting `P = 4*geometry + 2048*faces + 96*triangles + 4096*sources + views*(65536 + geometry/8 + 512*faces + 24*triangles + 512*sources)`, plus `views * H` for curved native working memory; empirical, not an allocator guarantee |
@@ -153,7 +167,7 @@ For a hypothetical 16 GiB machine:
 
 These are tested sizing-policy examples, not performance claims on a laptop. Job commit caps do not reserve physical RAM; external applications can change available memory after admission. The OS cap remains the hard backstop for children. The host transport has bounded allocations and concurrency, and completed outputs in the host also need memory.
 
-Single views below 50,000 sources and admitted by the existing 512 MiB estimate and face/triangle limits remain in-process. Sets of two or more views and jobs refused by that admission policy use workers. Missing/incompatible workers retain the existing refusal for heavy jobs; already-admissible jobs may use the existing local path with an unavailable-worker explanation. NativeScheduler never silently expands the interactive host's budget. Worker admission uses its own job budget, with the OS cap as the hard backstop. The threshold is deliberately a conservative dispatch policy, not a universal time predictor; startup calibration and the M/L measurements below are the evidence for its present choice.
+Apart from what M2D+ [draws in Rhino's process](#which-drawings-come-here), single views below 50,000 sources and admitted by the existing 512 MiB estimate and face/triangle limits remain in-process. Sets of two or more views and jobs refused by that admission policy use workers. Missing/incompatible workers retain the existing refusal for heavy jobs; already-admissible jobs may use the existing local path with an unavailable-worker explanation. NativeScheduler never silently expands the interactive host's budget. Worker admission uses its own job budget, with the OS cap as the hard backstop. The threshold is deliberately a conservative dispatch policy, not a universal time predictor; startup calibration and the M/L measurements below are the evidence for its present choice.
 
 ## Packaging
 

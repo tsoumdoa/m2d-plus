@@ -1,8 +1,8 @@
 # macOS support (Rhino 8 for Mac, Grasshopper 1)
 
 Status: **built and unit-tested on Windows; not yet run on a Mac.** Everything below marked
-*unverified* needs the [on-Mac checklist](../macos-test-checklist.md). Windows behaviour is unchanged:
-the Windows package, worker route, 512 MiB in-process budget and menus are what they were.
+*unverified* needs the [on-Mac checklist](../macos-test-checklist.md). Windows keeps its own
+package, worker route, 512 MiB in-process budget and menus. The M2D+ engine tries Rhino's process first on both, by the same memory rule.
 
 ## Packages
 
@@ -46,13 +46,15 @@ So this branch ships the best route available without that proof: **in-process o
 `HostPlatform` (Rhino layer) reports `HostRouteCapabilities.For(os)`: Windows has isolated workers, a hard
 memory cap and hard cancel; every other OS has none. On a Mac:
 
-- `DrawingExecution.SolveBorrowedAsync` sends every request, including sets of views, to
-  `SolveInProcessOnlyAsync`. The worker pool is never asked; `DrawingWorkerPool.Installed` is false off
+- `DrawingExecution.SolveBorrowedAsync` lets the M2D+ engine [try first](../../src/M2DPlus.Rhino/Experimental/IntervalVisibility/README.md#where-it-draws),
+  as on Windows, here with any number of sections. What that hands on, and every other engine, goes to
+  `SolveInProcessOnlyAsync`, including sets of views. The worker pool is never asked; `DrawingWorkerPool.Installed` is false off
   Windows whatever is on disk.
 - **Admission** (`InProcessPolicy`, Core, unit-tested): memory is read at each run (`sysctl hw.memsize`;
   `host_statistics64(HOST_VM_INFO64)` free + inactive pages, as psutil and Activity Monitor estimate
-  "available"). Budget = min(35% of RAM, max(256 MiB, 60% of available)). The scene estimate for all views
-  must fit, with the Windows source/topology ceilings applied to the whole scene (`SceneCost.AdmittedSerial`):
+  "available"). Budget = min(35% of RAM, max(256 MiB, 60% of available)). The M2D+ engine has the same budget and an estimate
+  of its own (`IntervalMemory`). For the others the scene estimate for all views must fit, with the Windows source/topology
+  ceilings applied to the whole scene (`SceneCost.AdmittedSerial`):
   views draw one after another, so the 600k-face / 4M-triangle limits are not divided by the view count.
   Larger jobs are refused, as a component runtime error, naming the estimate, the budget and what to do. The
   check runs before queueing and again with live memory once the job holds the native slot
@@ -72,7 +74,7 @@ memory cap and hard cancel; every other OS has none. On a Mac:
   implementation, `GH_DocumentObject.Menu_AppendTextItem` for typed values, the Eto depth dialog,
   `System.Drawing` icons and canvas painting.
 
-Guarantees lost on macOS, and the mitigation:
+Guarantees lost on macOS, and the mitigation. The M2D+ engine gives up the first three on Windows too while it draws in Rhino's process:
 
 | Windows guarantee | macOS | Mitigation |
 |---|---|---|

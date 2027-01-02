@@ -1,9 +1,17 @@
+using M2DPlus.Core.Experimental.IntervalVisibility;
+
 namespace M2DPlus.Core;
 
 /// <summary>How long each stage of a job took (seconds): the weights of the next run of the same scene and views.</summary>
 public sealed record StageTimes(double Loading, double Preparing, double Drawing, double Output)
 {
     public double Total => Loading + Preparing + Drawing + Output;
+    /// <summary>How long (ms) the next job waits for a further change before it starts, so that dragging a slider does not start slow
+    /// drawings over and over: not at all after a job of up to half a second, then a tenth of the time beyond that, at most
+    /// <see cref="LongestDebounce"/>.</summary>
+    public int Debounce => (int)Math.Clamp((Total - .5) * 100, 0, LongestDebounce);
+    /// <summary>Also the wait before a first drawing, when nobody knows yet how long it takes.</summary>
+    public const int LongestDebounce = 250;
     /// <summary>Shares used without history: loading and preparing are quick next to drawing.</summary>
     public static StageTimes Default { get; } = new(.15, .10, .70, .05);
 }
@@ -119,7 +127,8 @@ public sealed class JobProgressModel
 /// <summary>The steps of drawing one view, as the status shows them, and how the engine's phase names map to them.</summary>
 public static class ViewSteps
 {
-    public const string Native = "native", Sections = "sections", Output = "output", Culling = "culling";
+    public const string Native = "native", Sections = "sections", Output = "output", Culling = "culling",
+        Meshing = "meshing", Outlines = "outlines", Lines = "hidden lines";
 
     /// <summary>The user-facing step of an engine phase (PhaseTimings names), or null for bookkeeping phases.</summary>
     public static string? Of(string phase) => phase switch
@@ -128,6 +137,9 @@ public static class ViewSteps
         "native setup" or "native solve" or "native extraction and duplicates" => Native,
         "sections" or "section output construction" or "section restyle and output" => Sections,
         "output construction" or "Beyond/fade splitting" or "min visible" => Output,
+        IntervalPolicy.Label + " meshing" => Meshing,
+        IntervalPolicy.Label + " edges" or IntervalPolicy.Label + " silhouettes" => Outlines,
+        IntervalPolicy.Label + " classification" => Lines,
         _ => null,
     };
 }

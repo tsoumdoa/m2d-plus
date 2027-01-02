@@ -17,7 +17,7 @@ Current commands (see Program.cs for the complete replay/transport arguments):
 - `mesh-export <resolver> <label> <file>` writes the Breps the engine sees for `tools/mesh-lab`, after checking what was read against
   Rhino. The files hold model geometry: keep them outside git. Both commands use `jh-iso` for the public house and Top for other models.
 - `m2d-bench <resolver> <label> <view> <new-output-folder> [--repeats=3] [--no-hld] [--view-request=<external-json>]` draws one view with
-  M2D+ (in a worker's settings and as in-process), Raster and HLD through the product route. It records projection
+  M2D+ (with a worker's settings, and in Rhino's process as the product does it), Raster and HLD. It records projection
   time split into meshing, edges, silhouettes and classification, whole-drawing time, peak memory, the difference
   from HLD, and the drawings side by side as pictures. `Run-M2DBench.ps1 -Resolver <resolver> -Output <new-folder>
   -PlanARequest <request.json>` runs jh-iso, jh-top, jh-plan, owner-2 Plan A and owner-2 Top, one process each.
@@ -32,7 +32,7 @@ Current commands (see Program.cs for the complete replay/transport arguments):
   This runs the Top, Front and SW frames and writes `proxy.json`.
 - `component-bench <resolver> <label> <view> <worker-directory> <new-file.json> [--edits=3] [--settings=visibility=m2d] [--view-request=<external-json>]`
   measures what a user waits for: the real component, from a change in the document to the new output. It draws once and then moves one
-  object at a time, in a section one that is cut. It records the seconds, the longest time the UI thread was held, where the view was
+  object at a time, in a section one that is cut. It records the seconds, the longest time the UI thread was held, by garbage collection too, where the view was
   drawn, the component's own timings and the private memory of Rhino before, at the peak and after. Build the solution in Release first;
   the worker directory is `src/M2DPlus.Worker/bin/Release/net10.0-windows`. Holds the timing mutex.
 - `engine <resolver> <model> <new-output-folder>` profiles threaded HLD, hidden on/off.

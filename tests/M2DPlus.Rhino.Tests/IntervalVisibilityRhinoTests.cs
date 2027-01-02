@@ -17,7 +17,7 @@ namespace M2DPlus.Rhino.Tests;
 public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
 {
     private static NativeSettings Worker => new() { IsWorker = true, Scheduler = new(6 * WorkerMemoryPolicy.GiB) };
-    private static ViewRequest View(PreparedScene scene, object source, string engine = IntervalPolicy.Key, string extra = "")
+    internal static ViewRequest View(PreparedScene scene, object source, string engine = IntervalPolicy.Key, string extra = "")
     {
         var v = ViewRequest.Parse(source);
         return v with { Settings = Settings.Resolve([new("interval-test", v.Name, v.Kind, v.Cut is not null,
@@ -28,13 +28,13 @@ public sealed class IntervalVisibilityRhinoTests(RhinoHost host)
         NativeDrawing.SolveBorrowedAsync(scene, new(scene.Revision, "interval-test", "settings", 1), [view], settings ?? Worker, default, null).GetAwaiter().GetResult();
     private static double Length(ViewDrawing drawing, string identity, LineClass kind) => drawing.Items
         .Where(p => p.SourceIdentity == identity && p.Class == kind).Sum(p => { using var g = p.CopyGeometry(); return g is Curve c ? c.GetLength() : 0; });
-    private static string[] Lines(ViewDrawing drawing) => drawing.Items.Select(p => p.Class + " " + p.SourceIdentity + " " + p.GeometricKey).ToArray();
-    private static RhinoDoc Document(double tolerance = .001)
+    internal static string[] Lines(ViewDrawing drawing) => drawing.Items.Select(p => p.Class + " " + p.SourceIdentity + " " + p.GeometricKey).ToArray();
+    internal static RhinoDoc Document(double tolerance = .001)
     {
         var doc = RhinoDoc.CreateHeadless(null); doc.ModelUnitSystem = UnitSystem.Millimeters; doc.ModelAbsoluteTolerance = tolerance; return doc;
     }
-    private static Brep Cube() => Brep.CreateFromBox(new BoundingBox(Point3d.Origin, new Point3d(10, 10, 10)));
-    private static string WorkerDirectory => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../src/M2DPlus.Worker/bin/Debug/net" + Environment.Version.Major + ".0-windows"));
+    internal static Brep Cube() => Brep.CreateFromBox(new BoundingBox(Point3d.Origin, new Point3d(10, 10, 10)));
+    internal static string WorkerDirectory => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../src/M2DPlus.Worker/bin/Debug/net" + Environment.Version.Major + ".0-windows"));
 
     [RhinoTheory]
     [InlineData("brep_box", "Top")]
