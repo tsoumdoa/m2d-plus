@@ -396,19 +396,15 @@ public static class DrawingExecution
         string? handedOn=null;
         try
         {
-            if(PrefersRhinosProcess(scene,fullRequest))
+            if(fullRequest.All(v=>v.Settings?.Visibility==VisibilityMode.Interval))
                 return await SolveInsideRhinoAsync(scene,identity,views,settings,token,progress,fullRequest.Count,readMemory??HostPlatform.SafeMemory).ConfigureAwait(false);
         }
         // The kept meshes go, to free their memory. How many triangles they had stays known, and can end the next try at once.
-        catch(Exception ex) when(ProjectionRoute.CanFallback(ex)){handedOn=ProjectionRoute.Reason(ex);scene.GeometryStore?.Clear();}
+        catch(Exception ex) when(ProjectionRoute.CanFallback(ex)){handedOn=ProjectionRoute.Reason(ex);scene.KeptDrawings?.Clear();}
         var batch=await SolveByEstimateAsync(scene,identity,views,settings,token,progress,workers,fullRequest).ConfigureAwait(false);
         if(handedOn is not null)foreach(var view in batch.Views)view._diagnostics.Add("Route: handed on after a try in Rhino's process: "+handedOn);
         return batch;
     }
-    /// <summary>Only M2D+ views. Two or more sections are quicker side by side in workers, where there are any.</summary>
-    private static bool PrefersRhinosProcess(PreparedScene scene,IReadOnlyList<ViewRequest> views) =>
-        views.All(v=>v.Settings?.Visibility==VisibilityMode.Interval) &&
-        (!HostPlatform.IsolatedWorkers || views.Count(v=>ViewSourceCull.ResolveView(v,scene.Bounds,v.Settings!.Tolerance).Cut is not null)<2);
     private static async Task<DrawingBatch> SolveInsideRhinoAsync(PreparedScene scene,RequestIdentity identity,IReadOnlyList<ViewRequest> views,
         NativeSettings settings,CancellationToken token,IProgress<JobProgress>? progress,int count,Func<MachineMemory> readMemory)
     {
@@ -423,7 +419,7 @@ public static class DrawingExecution
     private static async Task<DrawingBatch> SolveByEstimateAsync(PreparedScene scene,RequestIdentity identity,IReadOnlyList<ViewRequest> views,
         NativeSettings settings,CancellationToken token,IProgress<JobProgress>? progress,DrawingWorkerPool? workers,IReadOnlyList<ViewRequest> fullRequest)
     {
-        settings = settings with { AdmissionViewCount = fullRequest.Count, AdmissionMeshEngine = fullRequest.Any(v => v.Settings is { CutOnly: false } s && s.Visibility.UsesMeshes()) };
+        settings = settings with { AdmissionViewCount = fullRequest.Count, AdmissionMeshEngine = fullRequest.Any(ProjectionRoute.UsesMeshes) };
         if(!HostPlatform.IsolatedWorkers)return await SolveInProcessOnlyAsync(scene,identity,views,settings,token,progress).ConfigureAwait(false);
         var pool=workers??DrawingWorkerPool.Shared;
         var meshExtra=settings.AdmissionMeshEngine ? RasterPolicy.MinimumReservation(scene.Cost) : 0;

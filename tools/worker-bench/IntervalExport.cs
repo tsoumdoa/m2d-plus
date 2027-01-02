@@ -1,4 +1,4 @@
-using M2DPlus.Rhino.Experimental.IntervalVisibility;
+using M2DPlus.Core.Experimental.IntervalVisibility;
 using M2DPlus.Rhino.Services;
 using Rhino;
 using Rhino.Geometry;
@@ -22,7 +22,7 @@ internal static class IntervalExport
             while (!capture.Step(TimeSpan.FromSeconds(30))) { }
             using var lease = capture.Accept(); var scene = lease.Value; var path = Path.Combine(folder, name + ".bin");
             // When a mesh does not fit, the engine is asked again with a coarser one. The last time is the one that is drawn.
-            IntervalProjection.Given = (triangles, lines, tolerance) => SolveFile.Write(path, triangles, lines, tolerance);
+            KeptDrawing.Given = (triangles, lines, tolerance) => SolveFile.Write(path, triangles, lines, tolerance);
             try
             {
                 using var batch = NativeDrawing.SolveBorrowedAsync(scene, new(scene.Revision, "m2d-bench", name, 0), [view],
@@ -31,7 +31,7 @@ internal static class IntervalExport
                 if (drawing.Error is not null || !drawing.IntervalRan) throw new InvalidDataException("M2D+ did not draw this view: " + drawing.Info);
                 Console.WriteLine($"{name}: {drawing.Items.Count} pieces; {path}: {new FileInfo(path).Length >> 20} MiB");
             }
-            finally { IntervalProjection.Given = null; }
+            finally { KeptDrawing.Given = null; }
         }
     }
 }

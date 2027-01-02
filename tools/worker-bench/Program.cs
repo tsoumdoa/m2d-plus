@@ -29,6 +29,7 @@ internal static class Program
             var resolver=Assembly.LoadFrom(args[1]);resolver.GetType("RhinoInside.Resolver",true)!.GetMethod("Initialize",[typeof(string)])!.Invoke(null,["C:/Program Files/Rhino 8/System"]);
             if(args[0]=="mesh-check"){MeshCheck.Run(args);return 0;}
             if(args[0]=="mesh-export"){MeshCheck.Export(args);return 0;}
+            if(args[0]=="outline-export"){OutlineExport.Run(args);return 0;}
             if(args[0]=="m2d-bench"){IntervalBench.Bench(args);return 0;}
             if(args[0]=="component-bench"){ComponentBench.Run(args);return 0;}
             if(args[0]=="output-digest"){OutputDigest.Run(args);return 0;}

@@ -47,7 +47,7 @@ So this branch ships the best route available without that proof: **in-process o
 memory cap and hard cancel; every other OS has none. On a Mac:
 
 - `DrawingExecution.SolveBorrowedAsync` lets the M2D+ engine [try first](../../src/M2DPlus.Rhino/Experimental/IntervalVisibility/README.md#where-it-draws),
-  as on Windows, here with any number of sections. What that hands on, and every other engine, goes to
+  as on Windows. What that hands on, and every other engine, goes to
   `SolveInProcessOnlyAsync`, including sets of views. The worker pool is never asked; `DrawingWorkerPool.Installed` is false off
   Windows whatever is on disk.
 - **Admission** (`InProcessPolicy`, Core, unit-tested): memory is read at each run (`sysctl hw.memsize`;

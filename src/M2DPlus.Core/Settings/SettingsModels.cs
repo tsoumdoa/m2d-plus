@@ -94,6 +94,8 @@ public sealed class EffectiveSettings
     public SettingEntry this[string key] => Values[key];
     public T Get<T>(string key) => (T)Values[key].Value!;
     public double Depth => Get<double>("depth");
+    /// <summary>Somebody gave the depth as a length. An automatic one ends behind everything, whatever its number says.</summary>
+    public bool DepthIsChosen => Values["depth"].AuthoredValue is DistanceSetting { Mode: DistanceMode.Value };
     public double? Beyond => (double?)Values["beyond"].Value;
     public FarClipMode FarClip => Get<FarClipMode>("farclip");
     public bool CutOnly => Get<bool>("cutonly");
@@ -124,7 +126,7 @@ public sealed class EffectiveSettings
     public string VisibilityKey() => "hld-threaded-v4;" + Visibility switch
     {
         VisibilityMode.Raster => Experimental.RasterVisibility.RasterPolicy.Identity + ";",
-        VisibilityMode.Interval => Experimental.IntervalVisibility.IntervalPolicy.Identity + ";",
+        VisibilityMode.Interval => Experimental.IntervalVisibility.IntervalPolicy.Identity + (DepthIsChosen ? ";chosen depth;" : ";"),
         _ => ""
     } + string.Join(";", Settings.VisibilityKeys
         .Where(k => (k != "visibility" || Visibility != VisibilityMode.Hld) && (!CutOnly || k is not ("hidden" or "tangents" or "seams")))

@@ -13,6 +13,8 @@ public sealed class DrawingCache : IDisposable
 {
     private readonly SemaphoreSlim _solve = new(1);
     private readonly CompletedSetCache<ViewDrawing> _cache;
+    /// <summary>Under this name M2D+ keeps what the component drew.</summary>
+    internal Guid Component { get; } = Guid.NewGuid();
     public DrawingCache() : this(DrawingMemory.Budget) { }
     internal DrawingCache(CompletedSetBudget<ViewDrawing> budget) => _cache = new(budget);
     internal int LastMissCount { get; private set; }
@@ -24,7 +26,7 @@ public sealed class DrawingCache : IDisposable
         IReadOnlyList<ViewRequest> views, NativeSettings settings, IReadOnlyList<Plane> targets,
         CancellationToken token, IProgress<JobProgress>? progress = null, IReadOnlyList<Plane>? sources = null)
     {
-        var requests = views.ToArray(); var planes = targets.ToArray(); var sourcePlanes = sources?.ToArray();
+        var requests = views.ToArray(); var planes = targets.ToArray(); var sourcePlanes = sources?.ToArray(); settings = settings with { Component = Component };
         var epoch = _cache.Epoch;
         return Task.Run(() => SolveOwnedAsync(scene, identity, requests, settings, planes, token, progress, sourcePlanes, epoch));
     }
@@ -64,7 +66,8 @@ public sealed class DrawingCache : IDisposable
                     var overlapRemarks = Enumerable.Range(0, views.Count).Select(i => raw.PresentationState(i) as string[]).ToArray();
                     presented = DrawingPresentation.ApplySnapshot(values, identity, views, targets, scene.Value, sources,
                         Enumerable.Range(0, views.Count).Select(raw.IsHit).ToArray(),
-                        Enumerable.Range(0, views.Count).Select(i => raw.IsFallbackHit(i) && overlapRemarks[i] is null).ToArray(), overlapRemarks);
+                        // M2D+ does not look for cuts that overlap. In a large plan that takes longer than the drawing.
+                        Enumerable.Range(0, views.Count).Select(i => raw.IsFallbackHit(i) && overlapRemarks[i] is null && !values[i].IntervalRan).ToArray(), overlapRemarks);
                     token.ThrowIfCancellationRequested();
                     for (var i = 0; i < views.Count; i++)
                         if (raw.IsFallbackHit(i) && presented.Views[i].Reuse == DrawingReuse.Reusable)

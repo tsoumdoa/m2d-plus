@@ -135,49 +135,27 @@ public sealed class SurfaceMeshingRhinoTests(RhinoHost host)
     }
     private static string[] Lines(ViewDrawing drawing) => [.. drawing.Items.Select(p => p.Class + " " + p.SourceIdentity + " " + p.GeometricKey)];
 
-    [RhinoFact] public void ABodyThatFallsBackLeavesTheOthersInPlace() => host.Run(() =>
+    /// <summary>One body that cannot be read and one that our mesher refuses, between others.</summary>
+    [RhinoFact] public void WhatOurMesherCannotDoGoesToRhinosAndInfoCountsItAlsoWhenItIsKept() => host.Run(() =>
     {
-        // One body that cannot be read and one that our mesher refuses, between others: each gets its own faces back, in order.
-        using var box = Make("box"); using var bad = WithoutEdges(); using var ball = Make("sphere");
-        using var warped = NurbsSurface.CreateFromCorners(new(0, 0, 0), new(20, 0, 5), new(20, 20, 0), new(0, 20, 5)); warped.IncreaseDegreeU(4); warped.IncreaseDegreeV(4);
+        using var doc = RhinoDoc.CreateHeadless(null); doc.ModelUnitSystem = UnitSystem.Millimeters; doc.ModelAbsoluteTolerance = .01;
+        using var box = Make("box"); using var bad = WithoutEdges(); using var ball = Make("sphere"); ball.Translate(0, 60, 0);
+        using var warped = NurbsSurface.CreateFromCorners(new(0, -40, 0), new(20, -40, 5), new(20, -20, 0), new(0, -20, 5)); warped.IncreaseDegreeU(4); warped.IncreaseDegreeV(4);
         using var high = warped.ToBrep(); Assert.NotNull(BrepReader.Read(high, Mesh, out _));
-        VisibilityInput[] inputs = [.. new[] { box, bad, high, ball }.Select((b, i) => new VisibilityInput(b, new PreparedLeaf("b" + i, [], b)))];
-        foreach (var parallel in new[] { false, true })
-        {
-            var batch = new ProjectionBatch(IntervalPolicy.Label, RasterPolicy.MeshBytes, inputs, ViewRequest.Parse("Top"), new Rectangle3d(Plane.WorldXY, 50, 50), .01, .01, 4, parallel, long.MaxValue, default, ownMesher: true);
-            try
-            {
-                batch.Tessellate(Mesh); Assert.Equal(4, batch.Bodies); Assert.Equal(2, batch.BodiesMeshedByRhino);
-                var faces = batch.Triangles.Select(t => t.Face).Distinct().Order(); Assert.Equal(Enumerable.Range(0, 9), faces);
-            }
-            finally { batch.DisposeMeshes(); }
-        }
+        using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(box, [], "box"), new(bad, [], "bad"), new(high, [], "high"), new(ball, [], "ball")]);
+        var bodies = ShapeReader.Read([.. scene.Value.TransportLeaves.OrderBy(l => l.Identity, StringComparer.Ordinal).Select(l => (new ShapeReader.Key(l.Key, Affine.Identity, Mesh, .01), l))], default);
+        var shapes = ShapeReader.Mesh(bodies, Mesh, .01, new(), (_, _) => { }); Assert.Equal([true, false, false, true], shapes.Select(s => s.ByRhino)); Assert.Equal([1, 1, 6, 1], shapes.Select(s => s.Shape.Faces.Length)); // bad, ball, box, high
+        var worker = new NativeSettings { IsWorker = true, Scheduler = new(6 * WorkerMemoryPolicy.GiB) };
+        foreach (var changed in new[] { 4, 0 })
+        { using var drawing = Draw(scene.Value, IntervalPolicy.Key, worker); Assert.True(drawing.IntervalRan, drawing.Info); Assert.Contains($"changed={changed};", drawing.Info); Assert.Contains("Rhino's mesher did 2 of 4 ", drawing.Info); }
     });
 
     /// <summary>M2D+ and Raster share Rhino's mesher, but not its limit on a facet's proportions: Raster draws pipes worse without it.</summary>
     [RhinoFact] public void OnlyM2DPlusAsksRhinoForLongFacets() => host.Run(() =>
     {
-        using var pipe = new Cylinder(new Circle(Plane.WorldXY, 10), 10_000).ToBrep(true, true); using var bad = WithoutEdges(); pipe.Append(bad);
-        int Count(bool own)
-        {
-            var batch = new ProjectionBatch("test", RasterPolicy.MeshBytes, [new(pipe, new PreparedLeaf("pipe", [], pipe))], ViewRequest.Parse("Top"), new Rectangle3d(Plane.WorldXY, 50, 50), .1, .01, 1, false, long.MaxValue, default, ownMesher: own);
-            try { batch.Tessellate(Mesh); Assert.Equal(1, batch.BodiesMeshedByRhino); return batch.Triangles.Length; } finally { batch.DisposeMeshes(); }
-        }
+        using var pipe = new Cylinder(new Circle(Plane.WorldXY, 10), 10_000).ToBrep(true, true);
+        int Count(bool longFacets) { var meshes = ProjectionBatch.Meshes(pipe, Mesh, Mesh, longFacets, default); try { return meshes.Sum(m => m.Mesh.Faces.Count); } finally { foreach (var (mesh, _) in meshes) mesh.Dispose(); } }
         Assert.InRange(Count(true), 50, 500); Assert.True(Count(false) > 2000);
-    });
-
-    [RhinoFact] public void InfoCountsTheBodiesRhinoMeshedAlsoWhenTheyAreReused() => host.Run(() =>
-    {
-        using var doc = RhinoDoc.CreateHeadless(null); doc.ModelUnitSystem = UnitSystem.Millimeters; doc.ModelAbsoluteTolerance = .01;
-        using var box = Make("box"); using var bad = WithoutEdges(); using var cache = new SceneCache(); using var scene = BaselineTests.Capture(doc, cache, [new(box, [], "box")]);
-        VisibilityInput[] inputs = [.. new[] { box, bad }.Select((b, i) => new VisibilityInput(b, new PreparedLeaf("b" + i, [], b) { DefinitionKey = "b" + i, Placement = Transform.Identity }))];
-        var view = ViewRequest.Parse("Top"); var frame = new Rectangle3d(Plane.WorldXY, 60, 60); var store = new DrawingGeometry();
-        using var first = IntervalProjection.Solve(inputs, view, frame, .01, .01, 1, 4, false, 1L << 30, new(), default, store);
-        using var again = IntervalProjection.Solve(inputs, view, frame, .01, .01, 1, 4, false, 1L << 30, new(), default, store);
-        Assert.Equal(2, store.Hits); Assert.Equal(2, first.Bodies); Assert.Equal(1, first.BodiesMeshedByRhino); Assert.Equal(1, again.BodiesMeshedByRhino);
-        using var output = new ViewDrawing { Frame = frame, Tolerance = .01 };
-        IntervalProjectionRoute.Project(inputs, output, view, new(), scene.Value, 1L << 30, default);
-        Assert.Contains("Rhino's mesher did 1 of 2 ", output.Info);
     });
 
     [RhinoFact] public void EveryRouteDrawsTheSameAndRasterNeverUsesOurMesher() => host.Run(() =>

@@ -66,6 +66,8 @@ internal sealed class OwnedGeometry : IDisposable
         }
     }
     internal BoundingBox Bounds(Transform transform) { lock (_sync) return _geometry.GetBoundingBox(transform); }
+    /// <summary>Looks at the geometry itself, one thread at a time. It must not be changed or kept.</summary>
+    internal T Read<T>(Func<GeometryBase, T> read) { lock (_sync) return read(_geometry); }
     public void Dispose() => _geometry.Dispose();
 }
 
@@ -127,7 +129,7 @@ public sealed class PreparedScene : IDisposable
     public int PreparationCount { get; private set; }
     public string VisibilityRevision { get; }
     internal IReadOnlyDictionary<string, SourceSection> SourceMetadata { get; }
-    internal Experimental.IntervalVisibility.DrawingGeometry? GeometryStore => SectionVerdicts.GeometryStore;
+    internal Experimental.IntervalVisibility.KeptDrawings? KeptDrawings => SectionVerdicts.KeptDrawings;
     internal PreparedScene(string revision, List<SceneLeaf> leaves, Dictionary<string, int> unsupported, double tolerance, bool millimetres = true, double angleTolerance = Math.PI / 180, double millimetresPerUnit = 1,
         Sections.CompletedSectionVerdicts? completedVerdicts = null, uint documentSerial = 0)
     {
@@ -185,7 +187,7 @@ public sealed class PreparedScene : IDisposable
         return result;
     }
     /// <summary>An owned world copy of a leaf.</summary>
-    private static GeometryBase Place(SceneLeaf leaf, Transform transform)
+    internal static GeometryBase Place(SceneLeaf leaf, Transform transform)
     {
         var geometry = leaf.Geometry.Value.Copy();
         try
@@ -235,13 +237,18 @@ public sealed class PreparedScene : IDisposable
     /// </summary>
     internal static Sections.SectionCanonical? Canonical(SceneLeaf leaf, Transform transform)
     {
+        if (Scale(transform) is not { } scale) return null;
+        var invariant = System.Globalization.CultureInfo.InvariantCulture; var definition = leaf.Geometry.Value;
+        return scale == 1 ? new(leaf.Key, 1, definition.Copy) { Placement = transform }
+            : new(leaf.Key + "|scale=" + scale.ToString("R", invariant), scale, definition.Copy) { Placement = transform };
+    }
+    /// <summary>By how much a placement makes its object larger, to 12 digits. Null when it changes its form.</summary>
+    internal static double? Scale(Transform transform)
+    {
         if (transform.SimilarityType == TransformSimilarityType.NotSimilarity) return null;
         var invariant = System.Globalization.CultureInfo.InvariantCulture;
         var scale = double.Parse(Math.Cbrt(Math.Abs(transform.Determinant)).ToString("G12", invariant), invariant);
-        if (!double.IsFinite(scale) || scale <= 0) return null;
-        var definition = leaf.Geometry.Value;
-        return scale == 1 ? new(leaf.Key, 1, definition.Copy) { Placement = transform }
-            : new(leaf.Key + "|scale=" + scale.ToString("R", invariant), scale, definition.Copy) { Placement = transform };
+        return double.IsFinite(scale) && scale > 0 ? scale : null;
     }
     public void Dispose()
     {

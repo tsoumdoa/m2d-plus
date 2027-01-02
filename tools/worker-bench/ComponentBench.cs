@@ -15,7 +15,8 @@ using Rhino.Geometry;
 using Environment = System.Environment;
 
 /// <summary>What a user waits for: the real component on a real model, from a change to the new output.
-/// <c>component-bench resolver label view worker-directory output.json [--edits=3] [--settings=visibility=m2d] [--view-request=archived-cut.json] [--digest=new.txt]</c></summary>
+/// <c>component-bench resolver label view worker-directory output.json [--edits=3] [--settings=visibility=m2d] [--view-request=archived-cut.json] [--digest=new.txt] [--judge]</c>
+/// A view can also be <c>section=x,place,depth</c> or <c>section=y,place,depth</c>, looking along that axis of the world. Several are joined by <c>+</c>.</summary>
 internal static class ComponentBench
 {
     private static readonly Guid Grasshopper = new("b45a29b1-4343-4035-989e-044e8580d9cf");
@@ -31,7 +32,7 @@ internal static class ComponentBench
         try
         {
             WithComponent(workers, gha => Measure(label, view, gha, output, int.Parse(Option("edits", "3"), CultureInfo.InvariantCulture),
-                Option("settings", "visibility=" + IntervalPolicy.Key).Replace(';', '\n'), Option("view-request", ""), digest));
+                Option("settings", "visibility=" + IntervalPolicy.Key).Replace(';', '\n'), Option("view-request", ""), digest, args.Contains("--judge")));
         }
         finally { mutex.ReleaseMutex(); }
     }
@@ -95,7 +96,7 @@ internal static class ComponentBench
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void Measure(string label, string view, string gha, string output, int edits, string settings, string archived, string digest)
+    private static void Measure(string label, string view, string gha, string output, int edits, string settings, string archived, string digest, bool judge)
     {
         var root = Environment.GetEnvironmentVariable("M2D_MODELS") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".t3", "m2d-plus-models");
         using var doc = RhinoDoc.OpenHeadless(RasterBench.Model(root, label)) ?? throw new IOException("Cannot open " + label);
@@ -103,10 +104,10 @@ internal static class ComponentBench
         GH_Document.EnableSolutions = true;
         using var gh = new GH_Document { Enabled = true };
         var component = Create(gha, gh);
-        var drawn = View(doc, view, archived);
-        ((Param_GenericObject)component.Params.Input[1]).PersistentData.Append(drawn);
+        var drawn = view.Split('+').Select(v => View(doc, v, archived)).ToArray();
+        ((Param_GenericObject)component.Params.Input[1]).PersistentData.AppendRange(drawn);
         ((Param_String)component.Params.Input[3]).PersistentData.Append(new GH_String(settings));
-        var (moved, step) = Edit(doc, drawn is GH_Box { Value: var box } ? box : null); var runs = new List<object>();
+        var section = drawn[0] is GH_Box { Value: var box } ? box : (Box?)null; var (moved, step) = Edit(doc, section); var runs = new List<object>();
         using var process = Process.GetCurrentProcess();
         long Private() { process.Refresh(); return process.PrivateMemorySize64; }
         void Wait(string what, Action change)
@@ -115,15 +116,17 @@ internal static class ComponentBench
             var before = Private(); using var memory = new RasterBench.MemorySample();
             var clock = Stopwatch.StartNew(); var pauses = GC.GetTotalPauseDuration(); var longest = Publish(gh, component, change);
             var seconds = clock.Elapsed.TotalSeconds; var collecting = (GC.GetTotalPauseDuration() - pauses).TotalSeconds; memory.Stop();
-            var drawing = Drawing(component)!.Views.Single();
-            if (drawing.Error is not null) throw new InvalidOperationException(drawing.Error);
+            var drawings = Drawing(component)!.Views; if (drawings.FirstOrDefault(d => d.Error is not null) is { } failed) throw new InvalidOperationException(failed.Error);
+            string Each(Func<ViewDrawing, string?> text) => string.Join(" and ", drawings.Select(text).Distinct()); int pieces = drawings.Sum(d => d.Items.Count), regions = drawings.Sum(d => d.Regions.Count);
+            var phases = drawings.SelectMany(d => d.Phases.Seconds).GroupBy(p => p.Key).ToDictionary(p => p.Key, p => p.Sum(s => s.Value));
             var outputs = component.Params.Output.Sum(o => o.VolatileDataCount); var timing = (string)Field(component, "_timing")!;
             GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); var after = Private();
-            runs.Add(new { what, seconds, longestFreeze = longest, collecting, drawing.Realization, drawing.EngineSummary, pieces = drawing.Items.Count, regions = drawing.Regions.Count, outputs, timing,
-                phases = drawing.Phases.Seconds, privateBefore = before, privatePeak = memory.PeakPrivate, privateAfter = after, drawing.Diagnostics });
-            Console.WriteLine(FormattableString.Invariant($"{label}/{view} {what}: {seconds:F2} s; longest freeze {longest:F2} s, collecting {collecting:F2} s; {drawing.Realization}; {drawing.Items.Count} pieces; private MB {before >> 20} -> peak {memory.PeakPrivate >> 20} -> {after >> 20}"));
+            runs.Add(new { what, seconds, longestFreeze = longest, collecting, Realization = Each(d => d.Realization), EngineSummary = Each(d => d.EngineSummary), pieces, regions, outputs, timing,
+                phases, privateBefore = before, privatePeak = memory.PeakPrivate, privateAfter = after, Diagnostics = drawings.SelectMany(d => d.Diagnostics) });
+            Console.WriteLine(FormattableString.Invariant($"{label}/{view} {what}: {seconds:F2} s; longest freeze {longest:F2} s, collecting {collecting:F2} s; {Each(d => d.Realization)}; {pieces} pieces; private MB {before >> 20} -> peak {memory.PeakPrivate >> 20} -> {after >> 20}"));
             Console.WriteLine("   " + timing);
-            Console.WriteLine("   " + string.Join(", ", drawing.Phases.Seconds.Where(p => p.Value >= .01).Select(p => FormattableString.Invariant($"{p.Key} {p.Value:F2}"))));
+            Console.WriteLine("   " + string.Join(", ", phases.Where(p => p.Value >= .01).Select(p => FormattableString.Invariant($"{p.Key} {p.Value:F2}"))));
+            if (judge) Console.WriteLine("   " + DrawingCheck.Judge(doc, component, drawings.Single(), section));
             if (digest.Length != 0) OutputDigest.Append(digest, $"{label}/{view} {what}", component);
         }
         try
@@ -148,16 +151,23 @@ internal static class ComponentBench
         var extent = BoundingBox.Empty;
         foreach (var id in bodies) extent.Union(doc.Objects.FindId(id).Geometry.GetBoundingBox(false));
         if (section is { } box)
-            bodies = [.. bodies.Where(id =>
-            {
-                var at = doc.Objects.FindId(id).Geometry.GetBoundingBox(box.Plane);
-                return at.Min.Z < box.Z.Max - 1 && at.Max.Z > box.Z.Max + 1 && box.X.IncludesParameter(at.Center.X) && box.Y.IncludesParameter(at.Center.Y);
-            })];
+        {
+            var seen = bodies.Select(id => (Id: id, Box: doc.Objects.FindId(id).Geometry.GetBoundingBox(box.Plane))).Where(b =>
+                box.X.IncludesParameter(b.Box.Center.X) && box.Y.IncludesParameter(b.Box.Center.Y) && b.Box.Min.Z < box.Z.Max - 1 && b.Box.Max.Z > box.Z.Min).ToArray();
+            var cut = Array.FindAll(seen, b => b.Box.Max.Z > box.Z.Max + 1); // none in an elevation
+            bodies = [.. (cut.Length > 0 ? cut : seen).Select(b => b.Id)];
+        }
         return (bodies[bodies.Length / 2], Transform.Translation(Vector3d.XAxis * (extent.Diagonal.Length * .01)));
     }
 
     private static IGH_Goo View(RhinoDoc doc, string name, string archived)
     {
+        if (name.StartsWith("section=", StringComparison.Ordinal))
+        {
+            var part = name[8..].Split(','); double at = double.Parse(part[1], CultureInfo.InvariantCulture), depth = double.Parse(part[2], CultureInfo.InvariantCulture); var all = Extent(doc); var along = part[0] == "y";
+            var plane = along ? new Plane(new Point3d(0, at, 0), Vector3d.XAxis, Vector3d.ZAxis) : new Plane(new Point3d(at, 0, 0), -Vector3d.YAxis, Vector3d.ZAxis);
+            return new GH_Box(new Box(plane, along ? new Interval(all.Min.X, all.Max.X) : new Interval(-all.Max.Y, -all.Min.Y), new Interval(all.Min.Z, all.Max.Z), new Interval(-depth, 0)));
+        }
         var request = RasterBench.ReadView(doc, name, archived.Length == 0 ? null : archived);
         if (request.Error is not null) throw new InvalidOperationException(request.Error);
         if (archived.Length != 0) // the same volume as a box: cut by its front face
@@ -167,10 +177,16 @@ internal static class ComponentBench
         if (name == "jh-top") return new GH_String("Top");
         if (name == "jh-plan")
         {
-            var bounds = BoundingBox.Empty;
-            foreach (var obj in doc.Objects.GetObjectList(ObjectType.AnyObject)) if (SceneCapture.IsDrawable(doc, obj)) bounds.Union(obj.Geometry.GetBoundingBox(false));
+            var bounds = Extent(doc);
             return new GH_Box(new Box(Plane.WorldXY, new Interval(bounds.Min.X, bounds.Max.X), new Interval(bounds.Min.Y, bounds.Max.Y), new Interval(-100, 1600)));
         }
         return request.ObjectId != Guid.Empty ? new GH_Brep { ReferenceID = request.ObjectId } : new GH_String(name);
+    }
+
+    private static BoundingBox Extent(RhinoDoc doc)
+    {
+        var bounds = BoundingBox.Empty;
+        foreach (var obj in doc.Objects.GetObjectList(ObjectType.AnyObject)) if (SceneCapture.IsDrawable(doc, obj)) bounds.Union(obj.Geometry.GetBoundingBox(false));
+        return bounds;
     }
 }

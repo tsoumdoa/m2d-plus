@@ -30,6 +30,14 @@ internal static class BrepReader
         catch (Exception error) when (ProjectionRoute.CanFallback(error)) { failure = "reading failed: " + error.GetType().Name; return null; }
     }
 
+    /// <summary>A curve is a body with one edge and no faces.</summary>
+    internal static BodyData? Read(Curve curve, out string? failure)
+    {
+        failure = null;
+        try { return new([new(Curve(curve, 3), 0)], []); }
+        catch (Unreadable reason) { failure = reason.Message; return null; }
+    }
+
     private sealed class Unreadable(string reason) : Exception(reason);
 
     private static FaceData Face(BrepFace face, double error)
@@ -66,7 +74,7 @@ internal static class BrepReader
         return new(nurbs.Degree(0), nurbs.Degree(1), countU, countV, Finite([.. nurbs.KnotsU]), Finite([.. nurbs.KnotsV]), Finite(points));
     }
 
-    private static CurveData Curve(Curve curve, int dimension)
+    internal static CurveData Curve(Curve curve, int dimension)
     {
         using var nurbs = curve.ToNurbsCurve() ?? throw new Unreadable(dimension == 3 ? "an edge has no NURBS form" : "a trim has no NURBS form");
         // Every count and every number is a call into Rhino, and an owner model has millions of them.

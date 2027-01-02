@@ -8,13 +8,13 @@ Implemented 2026-11-15. This replaces the M0 worker identity-only executable. It
 
 | Request | Where it is drawn |
 |---|---|
-| Only [M2D+](../../src/M2DPlus.Rhino/Experimental/IntervalVisibility/README.md#where-it-draws) views, at most one of them a section, and the job fits in memory (`IntervalMemory`) | Rhino's process, one view after another |
+| Only [M2D+](../../src/M2DPlus.Rhino/Experimental/IntervalVisibility/README.md#where-it-draws) views, and the job fits in memory (`IntervalMemory`) | Rhino's process, one view after another |
 | Any other single view within HLD's estimate of 512 MiB, 50,000 sources and the face and triangle limits below | Rhino's process |
 | Everything else | workers |
 
 The first row is a try: a job that memory refuses, or that fails in an ordinary way, goes on to the other two, with the reason in Info. HLD
 never runs in Rhino's process for a job that belongs in a worker. The request counts as a whole, also when some of its views are
-reused: the workers hold what the last drawing of its sections learnt.
+reused: the workers hold what the last drawing kept.
 
 ## Boundary and ownership
 

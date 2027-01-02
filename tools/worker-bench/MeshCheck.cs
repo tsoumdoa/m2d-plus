@@ -156,7 +156,7 @@ internal static class MeshCheck
         return (open.Sum(l => l.Length), width);
     }
 
-    private static BodyData?[] Read(Brep[] breps, double tolerance)
+    internal static BodyData?[] Read(Brep[] breps, double tolerance)
     {
         var clock = Stopwatch.StartNew(); var reasons = new List<string>();
         var bodies = breps.Select(b => { var body = BrepReader.Read(b, tolerance, out var reason); if (reason is not null) reasons.Add(reason); return body; }).ToArray();
@@ -176,8 +176,12 @@ internal static class MeshCheck
     private static void Reasons(string what, IEnumerable<string> reasons)
     { foreach (var group in reasons.GroupBy(r => r).OrderByDescending(g => g.Count())) Console.WriteLine($"  {group.Count()} bodies {what}: {group.Key}"); }
 
+    private static void WithBreps(string label, Action<Brep[], double, double> work) =>
+        WithScene(label, (scene, _, scale) => work([.. scene.Prepare(default).Select(p => p.Geometry).OfType<Brep>()], scene.Tolerance, scale));
+
+    /// <summary>The scene the engine sees, its document, and millimetres per unit.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void WithBreps(string label, Action<Brep[], double, double> work)
+    internal static void WithScene(string label, Action<PreparedScene, RhinoDoc, double> work)
     {
         if (Environment.GetEnvironmentVariable("M2D_RHINO_TESTS") != "1") throw new InvalidOperationException("Set M2D_RHINO_TESTS=1");
         var root = Environment.GetEnvironmentVariable("M2D_MODELS") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".t3", "m2d-plus-models");
@@ -190,7 +194,7 @@ internal static class MeshCheck
         using var cache = new SceneCache(); using var watch = new DocumentWatch(doc);
         using var capture = new SceneCapture(doc, watch, null, cache, null, null, _ => [request]);
         while (!capture.Step(TimeSpan.FromSeconds(30))) { }
-        using var lease = capture.Accept(); var scene = lease.Value;
-        work([.. scene.Prepare(default).Select(p => p.Geometry).OfType<Brep>()], scene.Tolerance, scale);
+        using var lease = capture.Accept();
+        work(lease.Value, doc, scale);
     }
 }

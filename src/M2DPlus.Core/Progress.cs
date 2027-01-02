@@ -62,11 +62,11 @@ public sealed class JobProgressModel
     /// <summary>Within a view: where each step usually starts, so a view's own progress moves forward too.</summary>
     private static double StepStart(string? step) => step switch
     {
-        ViewSteps.Sections => .05, ViewSteps.Native => .2, ViewSteps.Output => .92, _ => 0,
+        ViewSteps.Sections or ViewSteps.Meshing => .05, ViewSteps.Native => .2, ViewSteps.Lines => .6, ViewSteps.Output => .92, _ => 0,
     };
     private static double StepEnd(string? step) => step switch
     {
-        ViewSteps.Sections => .2, ViewSteps.Native => .92, ViewSteps.Output => 1, _ => .05,
+        ViewSteps.Sections => .2, ViewSteps.Meshing => .6, ViewSteps.Native or ViewSteps.Lines => .92, ViewSteps.Output => 1, _ => .05,
     };
 
     /// <summary>Folds one report in; <paramref name="elapsedSeconds"/> is the job's running time.</summary>
@@ -128,7 +128,7 @@ public sealed class JobProgressModel
 public static class ViewSteps
 {
     public const string Native = "native", Sections = "sections", Output = "output", Culling = "culling",
-        Meshing = "meshing", Outlines = "outlines", Lines = "hidden lines";
+        Meshing = "meshing", Lines = "hidden lines";
 
     /// <summary>The user-facing step of an engine phase (PhaseTimings names), or null for bookkeeping phases.</summary>
     public static string? Of(string phase) => phase switch
@@ -137,8 +137,7 @@ public static class ViewSteps
         "native setup" or "native solve" or "native extraction and duplicates" => Native,
         "sections" or "section output construction" or "section restyle and output" => Sections,
         "output construction" or "Beyond/fade splitting" or "min visible" => Output,
-        IntervalPolicy.Label + " meshing" => Meshing,
-        IntervalPolicy.Label + " edges" or IntervalPolicy.Label + " silhouettes" => Outlines,
+        IntervalPolicy.Label + " reading" or IntervalPolicy.Label + " meshing" => Meshing,
         IntervalPolicy.Label + " classification" => Lines,
         _ => null,
     };

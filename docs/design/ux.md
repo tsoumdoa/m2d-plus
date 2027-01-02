@@ -1223,7 +1223,7 @@ next worker batch without restarting Rhino or expiring a solution; an active bat
 
 The tooltip explains: more views run at once **if memory allows**, and the memory check may start fewer. Each view
 uses its own background Rhino with a full copy of the scene. Each view gets somewhat slower, but the whole set
-finishes sooner. It helps only drawing sets of **2+ views** (with the M2D+ engine, of 2+ sections). Measured on 32 threads, four plans took **217 s with
+finishes sooner. It helps only drawing sets of **2+ views**, and not what M2D+ draws inside Rhino. Measured on 32 threads, four plans took **217 s with
 2 workers** and **131 s with 4** (one measured run; see [worker design](drawing-workers.md)). CPU and memory
 ceilings, per-worker caps and Job Objects still apply.
 
@@ -1577,8 +1577,8 @@ versioned adaptive policy with a memory cap; there is no new precision control.
 ### M2D+ experimental visibility (owner, 2026-12-22)
 
 The menu adds **M2D+ (experimental)** after Raster, and settings accept `visibility = m2d`.
-HLD remains the default. The engine is ours, approximates curved faces with flat facets
+HLD remains the default. The engine is ours, finds what is hidden with flat facets in place of curved faces
 (normally within 0.1 mm) and is never certified. Info and a grey remark say so, with the
-facet tolerance used and any whole-view HLD fallback reason. Everything after visibility is
-the ordinary path, as for Raster. There is no new input, output or precision control. The name
+facet tolerance used and any whole-view HLD fallback reason. It also makes the cuts and outlines
+itself. Everything after that is the ordinary path, as for Raster. There is no new input, output or precision control. The name
 is defined once in `IntervalPolicy`; the owner may still change it.
