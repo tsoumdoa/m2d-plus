@@ -331,12 +331,21 @@ internal sealed class IntervalDrawing
                 if (curves.Length == 0) points.AddRange(Points(loop, from, to).Skip(points.Count > 0 ? 1 : 0));
                 foreach (var curve in curves)
                     if (curve.Degree == 1) { var flat = Bent(curve).Flat; if (points.Count == 0) points.Add(flat.PointAtStart); points.Add(flat.PointAtEnd); }
-                    else { Straight(); if (!Trimmed(curve, curve.Knots[0], curve.Knots[^1], out var part, out var space)) throw new InvalidOperationException("A cut line could not be made."); space.Dispose(); parts.Add(part); }
+                    else
+                    {
+                        Straight(); if (!Trimmed(curve, curve.Knots[0], curve.Knots[^1], out var part, out var space)) throw new InvalidOperationException("A cut line could not be made."); space.Dispose();
+                        var flat = Bent(curve).Flat; if (part is ArcCurve arc && !EndsLike(flat, arc)) { part.Dispose(); part = flat.DuplicateCurve(); } parts.Add(part);
+                    }
             }
             Straight(); if (parts.Count == 1) return parts[0];
             var whole = new PolyCurve(); foreach (var part in parts) { if (!whole.AppendSegment(part)) throw new InvalidOperationException("The parts of a cut do not join."); part.Dispose(); }
             return whole;
         }
+
+        /// <summary>Rounding moves the ends of an arc, most of one whose centre is far away, and each time that it is moved. For Rhino a border is open as soon
+        /// as two parts miss each other by 2e-10.</summary>
+        private static bool EndsLike(NurbsCurve exact, ArcCurve arc) =>
+            arc.IsCompleteCircle || Math.Max(arc.PointAtStart.DistanceTo(exact.PointAtStart), arc.PointAtEnd.DistanceTo(exact.PointAtEnd)) + 1e-15 * arc.Radius < 1e-10;
 
         /// <summary>The border of the crop is no edge of the object.</summary>
         private List<SectionEdge> Edges(CutLoop loop)
