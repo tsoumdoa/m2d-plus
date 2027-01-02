@@ -95,6 +95,20 @@ public sealed class PerViewReuseTests(RhinoHost host)
         }
     });
 
+    /// <summary>To find cuts that overlap would take longer than the drawing. Info does not speak of them, not even after a change of colour.</summary>
+    [RhinoFact] public void M2DPlusNeverLooksForCutsThatOverlap() => host.Run(() =>
+    {
+        using var doc = RhinoDoc.CreateHeadless(null); doc.ModelUnitSystem = UnitSystem.Millimeters; doc.ModelAbsoluteTolerance = .001;
+        using var a = Brep.CreateFromBox(new BoundingBox(new Point3d(-2, -2, -2), new Point3d(2, 2, 2))); using var b = Brep.CreateFromBox(new BoundingBox(new Point3d(-1, -1, -2), new Point3d(3, 3, 2)));
+        var id = doc.Objects.AddBrep(a); doc.Objects.AddBrep(b); using var scenes = new SceneCache(); using var pool = Pool(); using var cache = new DrawingCache { Workers = pool };
+        ViewRequest[] views = [Box(0, "visibility=m2d")]; var passes = SectionRegionEngine.OverlapPasses;
+        using (var scene = BaselineTests.Capture(doc, scenes)) using (var seed = Draw(cache, scene, views)) { Assert.True(seed.Views[0].IntervalRan, seed.Views[0].Info); Assert.Equal(2, seed.Views[0].Regions.Count); }
+        var attributes = doc.Objects.FindId(id).Attributes.Duplicate(); attributes.ColorSource = global::Rhino.DocObjects.ObjectColorSource.ColorFromObject; attributes.ObjectColor = System.Drawing.Color.Red; Assert.True(doc.Objects.ModifyAttributes(id, attributes, true));
+        using var changed = BaselineTests.Capture(doc, scenes); using var recoloured = Draw(cache, changed, views); using var freshCache = new DrawingCache { Workers = pool }; using var fresh = Draw(freshCache, changed, views);
+        Assert.True(recoloured.Views[0].Reused); Assert.Equal(0, cache.LastMissCount); Assert.Equal(passes, SectionRegionEngine.OverlapPasses);
+        foreach (var view in new[] { recoloured.Views[0], fresh.Views[0] }) { Assert.DoesNotContain(view.Diagnostics, SectionRegionEngine.IsOverlapDiagnostic); Assert.Contains(view.Regions, r => r.Region.Style.ObjectColour == 0xffff0000); }
+    });
+
     public class OutputCapture : System.Reflection.DispatchProxy
     {
         internal readonly Dictionary<int, global::Grasshopper.Kernel.Data.IGH_Structure> Trees = new();

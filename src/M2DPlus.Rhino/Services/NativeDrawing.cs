@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using M2DPlus.Rhino.Experimental.IntervalVisibility;
 using M2DPlus.Rhino.Experimental.PipeVisibility;
 using M2DPlus.Rhino.Experimental.Shared;
 using M2DPlus.Core;
@@ -18,6 +19,8 @@ public sealed record NativeSettings
     // Set only while holding the scheduler reservation for this batch. Zero refuses Raster and M2D+ before allocation.
     internal long MeshEngineBudgetBytes { get; init; }
     internal Action? MeshEngineStarting { get; init; }
+    /// <summary>Who asks. M2D+ keeps one drawing of each view for each of them.</summary>
+    internal Guid Component { get; init; }
     internal int AdmissionViewCount { get; init; }
     internal bool AdmissionMeshEngine { get; init; }
     /// <summary>In-process-only hosts (macOS): re-admits with live memory once the native slot is held, before any
@@ -96,8 +99,7 @@ public sealed class DrawingPiece : IDisposable
         DrawingPresentation.Each(keyed.Length, i => keyed[i] = (pieces[i], pieces[i].GeometricKey));
         Array.Sort(keyed, (a, b) =>
         {
-            var result = ((ReadOnlySpan<int>)a.Piece._path).SequenceCompareTo(b.Piece._path);
-            if (result == 0) result = StringComparer.Ordinal.Compare(a.Piece.SourceIdentity, b.Piece.SourceIdentity);
+            var result = NativeDrawing.CompareSources(a.Piece._path, a.Piece.SourceIdentity, b.Piece._path, b.Piece.SourceIdentity);
             if (result == 0) result = StringComparer.Ordinal.Compare(a.Key, b.Key);
             return result == 0 ? a.Piece.Class.CompareTo(b.Piece.Class) : result;
         });
@@ -263,7 +265,7 @@ public static class NativeDrawing
                 var admissionCount = Math.Max(views.Count, settings.AdmissionViewCount);
                 if (settings.IsWorker ? scene.Cost.Estimate(admissionCount) > settings.Scheduler.BudgetBytes : !HostPlatform.Admitted(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes))
                     throw new InvalidOperationException($"{SceneCost.Refusal} (estimate {scene.Cost.Estimate(admissionCount):N0} bytes; {scene.Cost.BrepFaces} Brep faces; {scene.Cost.MeshTriangles} triangles; {views.Count} views).");
-                var meshBytes = settings.AdmissionMeshEngine || views.Any(v => v.Settings is { CutOnly: false } s && s.Visibility.UsesMeshes())
+                var meshBytes = settings.AdmissionMeshEngine || views.Any(ProjectionRoute.UsesMeshes)
                     ? RasterPolicy.ProjectionReservation(scene.Cost, admissionCount, settings.Scheduler.BudgetBytes) : 0;
                 settings = settings with { MeshEngineBudgetBytes = meshBytes };
                 reserved = checked(scene.Cost.Estimate(admissionCount) + RasterPolicy.AdditionalReservation(scene.Cost, meshBytes));
@@ -276,27 +278,41 @@ public static class NativeDrawing
                     if (settings.AdmitInSlot?.Invoke() is { } refusal) throw new InvalidOperationException(refusal);
                     void AskMemory() { if (settings.InsideRhino is { } budget) settings = settings with { MeshEngineBudgetBytes = budget() }; }
                     AskMemory();
-                    bool CanRetain(ViewRequest v) => v.Settings is { CutOnly: false, Visibility: VisibilityMode.Interval } effective &&
-                        ViewSourceCull.ResolveView(v, scene.Bounds, effective.Tolerance).Cut is null;
-                    // Depth can introduce a cut even for a view with no authored section.
-                    if (views.Any(v => !CanRetain(v))) scene.SectionVerdicts.ReleaseGeometry();
-                    progress?.Report(new(JobPhase.Preparing, 0, scene.SourceCount));
-                    var prepareTimer = Stopwatch.StartNew();
-                    var prepared = scene.Prepare(ct, (done, total) => progress?.Report(new(JobPhase.Preparing, done, total)));
-                    progress?.Report(new(JobPhase.Preparing, scene.SourceCount, scene.SourceCount));
-                    double preparationSeconds = prepareTimer.Elapsed.TotalSeconds;
+                    // What M2D+ keeps is in the way of the other engines.
+                    if (views.Any(v => !IntervalDrawing.IsFor(v))) scene.SectionVerdicts.ForgetDrawings();
+                    double preparationSeconds = 0;
+                    IReadOnlyList<PreparedLeaf> Prepare()
+                    {
+                        progress?.Report(new(JobPhase.Preparing, 0, scene.SourceCount));
+                        var prepareTimer = Stopwatch.StartNew();
+                        var leaves = scene.Prepare(ct, (done, total) => progress?.Report(new(JobPhase.Preparing, done, total)));
+                        progress?.Report(new(JobPhase.Preparing, scene.SourceCount, scene.SourceCount));
+                        preparationSeconds = prepareTimer.Elapsed.TotalSeconds;
+                        return leaves;
+                    }
+                    // M2D+ reads the objects as they are. Every other engine needs its own copies, in place.
+                    var prepared = views.All(IntervalDrawing.IsFor) ? null : Prepare();
                     var edgeCensus = new Dictionary<(double, string), int>(); // per drawing tolerance (overrides may differ per view) and source
                     for (var index = 0; index < views.Count; index++)
                     {
                         ct.ThrowIfCancellationRequested();
                         if (index > 0) AskMemory();
-                        if (index > 0 && !CanRetain(views[index]))
-                            scene.SectionVerdicts.ReleaseGeometry();
+                        if (index > 0 && !IntervalDrawing.IsFor(views[index])) scene.SectionVerdicts.ForgetDrawings();
                         var name = views[index].Name; var at = index;
                         progress?.Report(new(JobPhase.Drawing, index, views.Count) { View = name });
                         Steps.Value = progress is null ? null : new StepStatus((step, fraction) => progress.Report(new(JobPhase.Drawing, at, views.Count) { View = name, Step = step, StepFraction = fraction }));
                         ViewDrawing drawing; IReadOnlyList<PreparedLeaf> drawn;
-                        try { drawing = SolveView(scene, prepared, views[index], settings, ct, out drawn); }
+                        try
+                        {
+                            if (IntervalDrawing.Solve(scene, views[index], settings, ct, out var failure) is { } whole) { Interlocked.Increment(ref _visibilitySolves); results.Add(whole); continue; }
+                            if (failure is not null) scene.SectionVerdicts.ForgetDrawings();
+                            drawing = SolveView(scene, prepared ??= Prepare(), views[index], settings, ct, out drawn);
+                            if (failure is not null)
+                            {
+                                drawing._diagnostics.Add(ProjectionRoute.Remark(IntervalPolicy.Label, failure));
+                                if (!ProjectionRoute.ReusableRefusal(failure)) drawing.Reuse = DrawingReuse.NonReusable;
+                            }
+                        }
                         finally { Steps.Value = null; }
                         drawing.Phases.Add("normalisation", preparationSeconds / views.Count);
                         results.Add(drawing);
@@ -410,14 +426,15 @@ public static class NativeDrawing
         {
             result._diagnostics.Add($"Compute: {HldProjection.Policy}; fingerprint={WorkerCodec.Fingerprint()}; processors={System.Environment.ProcessorCount}.");
             DrawingPiece.Sort(result.Pieces);
-            var interval = result.IntervalRan;
-            result.Report = new(interval ? IntervalPolicy.Name : result.RasterRan ? "raster (experimental)" : "Rhino HLD", result.Items.Count(p => p.Class == LineClass.Unresolved), result.RoutingInvalid,
-                scene.Unsupported, scene.Conversions, quarantine) { ValidationDomain = interval ? IntervalPolicy.Label + " visibility, curved faces approximated; not certified" : result.RasterRan ? "Raster approximate visibility; not certified" : "Rhino HLD; visibility not certified" };
+            result.Report = new(result.RasterRan ? "raster (experimental)" : "Rhino HLD", result.Items.Count(p => p.Class == LineClass.Unresolved), result.RoutingInvalid,
+                scene.Unsupported, scene.Conversions, quarantine) { ValidationDomain = result.RasterRan ? "Raster approximate visibility; not certified" : "Rhino HLD; visibility not certified" };
             result.Seconds = timer.Elapsed.TotalSeconds;
         }
         return result;
     }
 
+    internal static int CompareSources(ReadOnlySpan<int> path, string identity, ReadOnlySpan<int> otherPath, string other)
+    { var order = path.SequenceCompareTo(otherPath); return order != 0 ? order : StringComparer.Ordinal.Compare(identity, other); }
     internal static bool Inside(Point3d p, Rectangle3d frame, double tolerance)
     {
         frame.Plane.ClosestParameter(p, out var x, out var y);

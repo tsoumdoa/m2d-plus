@@ -72,6 +72,44 @@ public sealed class RasterVisibilityTests(RhinoHost host)
         Assert.Equal(0,presentation.Views[0].IgnoredPieces); Assert.True(presentation.Views[0].RasterRan);
     });
 
+    [RhinoFact] public void MeshesKeepSourceOrderAndFaceIdsAcrossRetriesAndThreads() => host.Run(() =>
+    {
+        var frame = new Rectangle3d(Plane.WorldYZ, 20, 20);
+        using var cube = Brep.CreateFromBox(new BoundingBox(Point3d.Origin, new Point3d(10, 10, 10)));
+        using var ball = new Sphere(Point3d.Origin, 10).ToBrep();
+        using var mesh = Mesh.CreateFromBox(cube.GetBoundingBox(true), 1, 1, 1);
+        var inputs = Enumerable.Range(1, 33).Select(i =>
+        {
+            var g = (i == 16 ? (GeometryBase)mesh : i == 32 ? ball : cube).Duplicate();
+            g.Translate(i, 0, 0);
+            return new VisibilityInput(g, new PreparedLeaf("i" + i, [], g));
+        }).ToArray();
+        try
+        {
+            var first = new Dictionary<double, RasterBuffer.Triangle[]>();
+            foreach (var parallel in new[] { false, true })
+            {
+                var batch = new ProjectionBatch("raster", RasterPolicy.MeshBytes, inputs, ViewRequest.Parse("Front"), frame, .1, .01, 4, parallel, long.MaxValue, default);
+                try
+                {
+                    foreach (var error in new[] { .1, .4 })
+                    {
+                        batch.Tessellate(error);
+                        var direct = batch.Triangles;
+                        batch.Tessellate(error);
+                        Assert.NotEmpty(direct);
+                        Assert.Equal(direct, batch.Triangles);
+                        if (!first.TryAdd(error, direct)) Assert.Equal(first[error], direct);
+                    }
+                    batch.AddEdges();
+                    Assert.Contains(batch.Candidates, c => c.Input == inputs[15]);
+                }
+                finally { batch.DisposeCandidates(); batch.DisposeMeshes(); }
+            }
+        }
+        finally { foreach (var input in inputs) input.Geometry.Dispose(); }
+    });
+
     [RhinoFact] public void InvalidFaceCensusPreservesLegacyEmissionWithoutFallback() => host.Run(() =>
     {
         using var doc = RhinoDoc.CreateHeadless(null);

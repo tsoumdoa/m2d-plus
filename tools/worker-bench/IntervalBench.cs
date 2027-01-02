@@ -35,12 +35,12 @@ internal static class IntervalBench
         try { mutex.WaitOne(); } catch (AbandonedMutexException) { }
         var request = args.FirstOrDefault(a => a.StartsWith("--view-request=", StringComparison.Ordinal))?[15..];
         var only = args.Contains("--m2d-only");
-        try { Measure(model, label, viewName, request, folder, repeats, !only && !args.Contains("--no-hld"), !only, args.Contains("--proxy"), args.Contains("--edits"), args.Contains("--export")); }
+        try { Measure(model, label, viewName, request, folder, repeats, !only && !args.Contains("--no-hld"), !only, args.Contains("--export")); }
         catch (Exception error) { Write(Path.Combine(folder, "failure.json"), new { label, viewName, Error = error.ToString() }); throw; }
         finally { mutex.ReleaseMutex(); }
     }
 
-    private static void Measure(string model, string label, string viewName, string? viewRequest, string folder, int repeats, bool withHld, bool withRaster, bool proxy, bool edits, bool export)
+    private static void Measure(string model, string label, string viewName, string? viewRequest, string folder, int repeats, bool withHld, bool withRaster, bool export)
     {
         using var core = new Rhino.Runtime.InProcess.RhinoCore(["/nosplash", "/notemplate"], Rhino.Runtime.InProcess.WindowStyle.NoWindow);
         using var doc = RhinoDoc.OpenHeadless(model) ?? throw new IOException("Cannot open model label " + label);
@@ -70,21 +70,9 @@ internal static class IntervalBench
         scene.Prepare(default); // Preparation is shared by every engine, so it is not charged to the first.
         var plan = WorkerMemoryPolicy.Size(scene.Cost, 1, 1, WorkerMachineMemory.Read(), extra: RasterPolicy.WorkerExtra(scene.Cost));
         if (plan.Refusal is not null) throw new InvalidOperationException(plan.Refusal);
-        if (edits)
-        {
-            EditBench.Run(scene, request, folder, repeats);
-            return;
-        }
         if (export)
         {
             IntervalExport.Run(doc, request, folder, plan.CapBytes);
-            return;
-        }
-        if (proxy)
-        {
-            if (view.Cut is not null) throw new ArgumentException("A cut changes the mesh. Use an uncut view.");
-            var inputs = scene.Prepare(default).Select(p => new VisibilityInput(p.Geometry, p)).ToArray();
-            ProxyBench.Run(inputs, request, scene.Bounds, scene.Tolerance, scale, plan.CapBytes, repeats, folder);
             return;
         }
 
@@ -96,9 +84,9 @@ internal static class IntervalBench
                 (IntervalPolicy.Label + " in-process", IntervalPolicy.Key, false, repeats), ("Raster", "raster", true, withRaster ? repeats : 0), ("Rhino HLD", "hld", true, withHld ? 1 : 0) })
             {
                 string[]? lines = null;
-                scene.GeometryStore?.Clear(); // Without the meshes that the run before it kept.
                 for (var i = 0; i < count; i++)
                 {
+                    scene.KeptDrawings?.Clear(); // Each run draws from nothing.
                     GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
                     using var process = Process.GetCurrentProcess(); var before = process.PrivateMemorySize64;
                     using var memory = new RasterBench.MemorySample(); clock.Restart();

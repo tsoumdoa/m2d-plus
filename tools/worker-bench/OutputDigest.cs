@@ -17,7 +17,7 @@ using Environment = System.Environment;
 
 /// <summary>Everything a drawing publishes, in order: the placed drawing that the preview and Bake read, and the Grasshopper outputs with their
 /// paths. Two builds publish the same when these lines are equal. Times, memory and where a view was drawn are left out.
-/// <c>output-digest resolver worker-directory new-folder [--engines=hld,raster,m2d]</c> draws the small fixtures with the real component.</summary>
+/// <c>output-digest resolver worker-directory new-folder [--engines=hld,raster,m2d,pipes]</c> draws the small fixtures with the real component.</summary>
 internal static partial class OutputDigest
 {
     private static readonly string[] Models = ["column_through_slab", "block_nested_mirrored", "points_with_occluder", "sections/region_branches", "sections/section_styles",
@@ -63,7 +63,7 @@ internal static partial class OutputDigest
                     ComponentBench.Publish(gh, component, () =>
                     {
                         edit?.Invoke(); text.ExpireSolution(false); planes.ExpireSolution(false); gh.NewSolution(false, GH_SolutionMode.Silent);
-                        if (engine == "hld") ComponentBench.SingleThreadedHld(component);
+                        if (engine is "hld" or "pipes") ComponentBench.SingleThreadedHld(component); // Pipes hands what it cannot do on to HLD
                     });
                     Append(FileOf(folder, engine), $"{model}: {what}", component); drawings++;
                 }

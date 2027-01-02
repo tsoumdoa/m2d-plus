@@ -585,7 +585,7 @@ public sealed partial class DrawingComponent
         Message = "Cancelled";
     }
     private void DetachWatch()
-    { _drawingCache.Clear(); ClearPreviews(); DisposeParked(); DropScene(); if (_watch is not null) { _watch.Changed -= DocumentChanged; _watch.ViewsChanged -= ViewsChanged; _watch.Dispose(); _watch = null; } }
+    { _drawingCache.Clear(); SceneCache.Shared.CompletedVerdicts.ForgetDrawings(_drawingCache.Component); ClearPreviews(); DisposeParked(); DropScene(); if (_watch is not null) { _watch.Changed -= DocumentChanged; _watch.ViewsChanged -= ViewsChanged; _watch.Dispose(); _watch = null; } }
     public override void ClearData()
     {
         if (!_internalRefresh)

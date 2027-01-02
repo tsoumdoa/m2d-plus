@@ -396,6 +396,15 @@ public sealed class RerunTests(RhinoHost host, ITestOutputHelper output)
         Change(() => rig.Rhino.Objects.Transform(rig.Drawn, Transform.Translation(0, .5, 0), true)); Assert.InRange((int)rig.Field("_debounce")!, 0, StageTimes.LongestDebounce - 1);
     });
 
+    [RhinoFact] public void ARemovedComponentTakesWhatM2DPlusKeptWithIt() => host.Run(() =>
+    {
+        Assert.True(global::Rhino.PlugIns.PlugIn.LoadPlugIn(GrasshopperId)); using var rig = Build(documentMode: true); var solves = rig.Solves;
+        var settings = (Param_String)rig.Component.Params.Input[3]; settings.PersistentData.Append(new GH_String("visibility=m2d")); settings.ExpireSolution(true);
+        Pump(rig, () => rig.Solves >= solves + 2 && rig.Infos == 1);
+        var store = SceneCache.Shared.CompletedVerdicts; var kept = store.KeptDrawings(rig.Rhino.RuntimeSerialNumber, store.Epoch)!; Assert.Equal(1, kept.Views);
+        rig.Component.RemovedFromDocument(rig.Gh); Assert.Equal(0, kept.Views);
+    });
+
     [RhinoFact] public void MovingAnOutsideObjectIntoACropRerunsTheActualComponent() => host.Run(() =>
     {
         Assert.True(global::Rhino.PlugIns.PlugIn.LoadPlugIn(GrasshopperId));

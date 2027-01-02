@@ -24,6 +24,16 @@ public sealed class IntervalSettingTests
         Assert.Equal(own.VisibilityKey(), restored.VisibilityKey());
         Assert.Contains(Resolve("visibility=interval").Diagnostics, d => d.Key == "visibility"); // The member name is not a setting.
     }
+    /// <summary>A given depth ends where it says. An automatic one ends behind everything, whatever its number.</summary>
+    [Fact] public void AGivenDepthIsNotAnAutomaticOneOfTheSameLength()
+    {
+        static EffectiveSettings Get(params string[] lines) => Resolve(lines).Views[0];
+        var given = Get("visibility=m2d", "depth=100"); var automatic = Get("visibility=m2d"); Assert.Equal(automatic.Depth, given.Depth);
+        Assert.NotEqual(automatic.VisibilityKey(), given.VisibilityKey()); Assert.Equal(given.VisibilityKey(), Get("visibility=m2d", "depth=10 cm").VisibilityKey());
+        foreach (var other in new[] { "hld", "pipes", "raster" }) Assert.Equal(Get("visibility=" + other).VisibilityKey(), Get("visibility=" + other, "depth=100").VisibilityKey());
+        var options = new JsonSerializerOptions(); options.Converters.Add(new WorkerSettingsConverter());
+        Assert.Equal(given.VisibilityKey(), JsonSerializer.Deserialize<EffectiveSettings>(JsonSerializer.Serialize(given, options), options)!.VisibilityKey());
+    }
     [Fact] public void RunTextNamesEveryEngineThatAPerViewRowUses()
     {
         const string Own = "\n# " + IntervalPolicy.Identity;

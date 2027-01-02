@@ -9,17 +9,18 @@ namespace M2DPlus.Rhino.Sections;
 /// </summary>
 internal sealed class CompletedSectionVerdicts
 {
-    // The same owner and retirement boundary as cross-revision section results.
-    private Experimental.IntervalVisibility.DrawingGeometry? _geometry;
-    internal Experimental.IntervalVisibility.DrawingGeometry? GeometryStore(uint document, long epoch)
+    // The same owner and retirement boundary as cross-revision section results. A drawing still running keeps the
+    // store it began with, and what it puts there goes with it.
+    private Experimental.IntervalVisibility.KeptDrawings? _drawings;
+    internal Experimental.IntervalVisibility.KeptDrawings? KeptDrawings(uint document, long epoch)
     {
-        lock (_sync) return epoch == _epoch && Admits(document) ? _geometry ??= new() : null;
+        lock (_sync) return epoch == _epoch && Admits(document) ? _drawings ??= new() : null;
     }
-    internal void ReleaseGeometry(long epoch)
+    internal void ForgetDrawings(long epoch)
     {
-        lock (_sync) if (_epoch == epoch) ResetGeometry();
+        lock (_sync) if (_epoch == epoch) _drawings = null;
     }
-    private void ResetGeometry() { _geometry?.Retire(); _geometry = null; }
+    internal void ForgetDrawings(Guid component) { lock (_sync) _drawings?.Forget(component); }
     internal const long DefaultMaximumBytes = 8L * 1024 * 1024;
     internal const int DefaultMaximumEntries = 8192;
     // Closed serials must not be resurrected by a late scene/reply. At capacity, new documents simply do not cache.
@@ -62,7 +63,7 @@ internal sealed class CompletedSectionVerdicts
         {
             if (serial == 0 || !_documents.TryGetValue(serial, out var closed) || closed) return false;
             _documents[serial] = true;
-            ResetGeometry();
+            _drawings = null;
             for (var node = _age.First; node is not null;)
             {
                 var next = node.Next;
@@ -108,6 +109,6 @@ internal sealed class CompletedSectionVerdicts
     internal void Clear()
     {
         // Keep bounded document retirement markers: a still-leased closed document cannot refill after Clear.
-        lock (_sync) { ResetGeometry(); _epoch++; _entries.Clear(); _age.Clear(); _bytes = 0; }
+        lock (_sync) { _drawings = null; _epoch++; _entries.Clear(); _age.Clear(); _bytes = 0; }
     }
 }
