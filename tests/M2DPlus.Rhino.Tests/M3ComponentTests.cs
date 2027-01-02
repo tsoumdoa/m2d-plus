@@ -34,6 +34,10 @@ public sealed class M3ComponentTests(RhinoHost host)
             target.ExpireSolution(false); component.ExpireSolution(false); Solve(); Assert.Equal(calls, NativeDrawing.VisibilitySolves);
             var curve = ((GH_Curve)Assert.Single(component.Params.Output[0].VolatileData.AllData(true))).Value;
             Assert.Equal(new Point3d(30, 40, 50), curve.PointAtStart); Assert.Equal(new Point3d(30, 44, 50), curve.PointAtEnd);
+            // Grasshopper owns what it was given. The same drawing published again brings new copies.
+            curve.Translate(1, 1, 1); component.ExpireSolution(false); Solve(); Assert.Equal(calls, NativeDrawing.VisibilitySolves);
+            var again = ((GH_Curve)Assert.Single(component.Params.Output[0].VolatileData.AllData(true))).Value;
+            Assert.NotSame(curve, again); Assert.Equal(new Point3d(30, 40, 50), again.PointAtStart);
             ui.Execute("set:scale=1:50", false); Solve(); Assert.Equal(calls, NativeDrawing.VisibilitySolves);
             // The output tree is presentation: every tree choice regroups the cached solve with zero HLD calls.
             var layer = doc.Layers.CurrentLayerIndex;

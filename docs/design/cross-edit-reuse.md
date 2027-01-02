@@ -265,8 +265,14 @@ Stage every fresh owner/lease before atomically transferring a miss batch via
 hit slots hold separate leases on one owner. Oversize results remain pinned as
 part of the latest completed set, preserving presentation-only reuse.
 
-`ApplySnapshot` builds independent output copies for the whole set. Successful
-presentation and a current cancellation token commit the new set. Clear's epoch
+`ApplySnapshot` builds independent output copies for the whole set. Several threads
+split, measure and move the lines, each on lines and depth curves of its own. Only the
+intersections with `beyond` run one after the other, in the order of the lines, because
+Rhino's do not repeat in parallel. A cut region that is not merged keeps the loops,
+edges and area it was cut with, and only its hatch is made again. Its planar face is
+made when a merge or an overlap report needs it.
+
+Successful presentation and a current cancellation token commit the new set. Clear's epoch
 is captured when the request starts, preventing queued/running jobs refilling a
 cleared cache. Exceptions clean up fresh owners, borrowed leases and copies.
 Cancelled/stale work never publishes or repopulates. A failed miss produces its
@@ -288,12 +294,11 @@ lease ends. A callback test verifies disposal permits another accounting reader.
 
 Accounting distinguishes **retained owners**, **retired-but-leased data**,
 **pending fresh misses** and the pool's existing **serialized reply reservation**.
-Whole-set presentation memory is estimated only for an advisory reclaim attempt;
-there is no new reservation or hard presentation-memory refusal. GH already owns
+Presentation reserves no memory and never refuses for it. GH already owns
 its independent copies. Estimates include native projection/depth geometry, regions/hatches/
 provenance, 2 KiB per piece, strings, paths and source/style snapshots. A source
 snapshot is counted once only when its actual reference is shared; worker-decoded
-copies are counted separately. Duplicate slots are counted again for output copies.
+copies are counted separately.
 
 One advisory `EvictAll` precedes native admission. Admission reads fresh RAM and
 commit and never credits retirement as release. Reused siblings do not shrink the

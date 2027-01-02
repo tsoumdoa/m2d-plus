@@ -4,6 +4,7 @@ using M2DPlus.Core.Styling;
 using M2DPlus.Rhino.Sections;
 using Rhino.Geometry;
 using Rhino.Geometry.Intersect;
+using System.Runtime.ExceptionServices;
 
 namespace M2DPlus.Rhino.Services;
 
@@ -57,8 +58,6 @@ public sealed class DrawingCache : IDisposable
                 token.ThrowIfCancellationRequested();
                 progress?.Report(new(JobPhase.Output, 0, 0));
                 var values = Enumerable.Range(0, views.Count).Select(i => raw[i]).ToArray();
-                if (values.Sum(DrawingMemory.Estimate) > HostPlatform.SafeMemory().AvailableBytes)
-                    DrawingMemory.Budget.EvictAll(); // Advisory only: presentation must not introduce a new admission failure.
                 DrawingBatch? presented = null;
                 try
                 {
@@ -154,92 +153,35 @@ public static class DrawingPresentation
                     minVisible = 0;
                     result._diagnostics.Add("min visible ignored with hidden = off; HLD did not compute the hidden evidence required to identify partly hidden sources.");
                 }
-                var plane2d = original.Frame.Plane; var toPlane2d = Transform.PlaneToPlane(plane2d, Plane.WorldXY);
-                var rule = new List<(int Piece, MinVisiblePiece Line)>();
-                var droppedUnresolved = 0;
-                foreach (var item in original.Items)
-                {
-                    phase.Next("Beyond/fade splitting");
-                    // Keep all available solved-hidden evidence for min visible.
-                    // Native may omit unrequested hidden curves.
-                    if (item.SolvedClass == LineClass.Hidden && settings?.Hidden == false)
-                    {
-                        if (item.Class == LineClass.Unresolved) droppedUnresolved++;
-                        if (minVisible > 0) { using var dropped = item.CopyGeometry(); Note(-1, dropped, item.Class, item.SourceIdentity); }
-                        continue;
-                    }
-                    using var geometry = item.CopyGeometry();
-                    var depthGeometry = item.DepthGeometry ?? geometry;
-                    var parameters = new SortedSet<double>();
-                    if (geometry is Curve curve)
-                    {
-                        parameters.Add(curve.Domain.Min); parameters.Add(curve.Domain.Max);
-                        if (range?.Beyond is double beyond && item.Class == LineClass.Visible && depthGeometry is Curve depthCurve)
-                        {
-                            var threshold = new Plane(original.Frame.Plane.Origin - original.Frame.Plane.Normal * beyond, original.Frame.Plane.Normal);
-                            using var hits = Intersection.CurvePlane(depthCurve, threshold, settings!.Tolerance);
-                            if (hits is not null) foreach (var hit in hits)
-                            {
-                                if (hit.IsOverlap) { parameters.Add(hit.OverlapA.Min); parameters.Add(hit.OverlapA.Max); }
-                                else parameters.Add(hit.ParameterA);
-                            }
-                        }
-                        var ends = parameters.Where(t => curve.Domain.IncludesParameter(t)).ToArray();
-                        for (var j = 1; j < ends.Length; j++)
-                        {
-                            var interval = new Interval(ends[j - 1], ends[j]);
-                            using var depthPart = depthGeometry is Curve dc ? dc.Trim(interval) : null;
-                            var part = CurveIntervals.Trim(curve, interval);
-                            // Floating-point interpolation can collapse an interval of an
-                            // already sub-tolerance projected candidate to one point.
-                            // It has no drawable extent; retain failures on real curves.
-                            if (part is null && curve.GetBoundingBox(true).Diagonal.Length <= original.Tolerance)
-                            { result.ProjectingSegments++; continue; }
-                            if (part is null) throw new InvalidOperationException(FormattableString.Invariant($"Range split failed: {curve.GetType().Name} domain={curve.Domain}; interval={interval}; endpoints={curve.PointAt(interval.Min)}/{curve.PointAt(interval.Max)}; len={curve.GetLength():R}"));
-                            phase.Next("output construction");
-                            Add(part, depthPart ?? depthGeometry);
-                            phase.Next("Beyond/fade splitting");
-                        }
-                    }
-                    else { phase.Next("output construction"); Add(geometry.Duplicate(), depthGeometry); }
-
-                    void Add(GeometryBase part, GeometryBase depths)
-                    {
-                        GeometryBase? ownedDepth = null;
-                        try
-                        {
-                            var box = depths.GetBoundingBox(Transform.PlaneToPlane(original.Frame.Plane, Plane.WorldXY));
-                            var span = new DepthInterval(-box.Max.Z, -box.Min.Z);
-                            var kind = item.Class;
-                            var representative = depths is Curve c ? -original.Frame.Plane.DistanceTo(c.PointAt(c.Domain.Mid)) : span.Representative;
-                            if (part is Curve && kind == LineClass.Visible && range?.Classify(representative, false) == RangeClassification.Beyond) kind = LineClass.Beyond;
-                            if (minVisible > 0) Note(result.Pieces.Count, part, kind, item.SourceIdentity);
-                            if (!part.Transform(transform)) throw new InvalidOperationException("Placement failed.");
-                            ownedDepth = depths.Duplicate();
-                            result.Pieces.Add(new(part, new PreparedLeaf(item.SourceIdentity, item.SourcePath, part) { Section = metadata?.GetValueOrDefault(item.SourceIdentity) ?? item.Source, SourceItem = Item(item.SourceIdentity, item.SourceItem) }, kind, ownedDepth)
-                            { Profile = item.Profile, Depths = span, Intensity = range?.Intensity(span, kind) ?? 1 });
-                            ownedDepth = null;
-                        }
-                        catch { part.Dispose(); ownedDepth?.Dispose(); throw; }
-                    }
-                }
+                var plane = original.Frame.Plane; var toPlane = Transform.PlaneToPlane(plane, Plane.WorldXY);
+                // Solved-hidden pieces are not drawn with hidden = off.
+                var drawn = new List<(DrawingPiece Piece, double[] Crossings)>(original.Pieces.Count); var droppedUnresolved = 0;
+                foreach (var piece in original.Pieces)
+                    if (piece.SolvedClass != LineClass.Hidden || settings?.Hidden != false) drawn.Add((piece, Crossings(piece)));
+                    else if (piece.Class == LineClass.Unresolved) droppedUnresolved++;
                 if (droppedUnresolved != 0) result.Report = result.Report with { UncertainCount = original.Report.UncertainCount - droppedUnresolved };
+                phase.Next("output construction");
+                var parts = new List<DrawingPiece>[drawn.Count]; var collapsed = 0;
+                try { Each(parts.Length, i => Cut(drawn[i].Piece, drawn[i].Crossings, parts[i] = new(1))); }
+                finally { foreach (var part in parts) if (part is not null) result.Pieces.AddRange(part); }
+                result.ProjectingSegments += collapsed;
                 if (minVisible > 0)
                 {
                     phase.Next("min visible");
                     result.MinVisible = minVisible;
+                    var lines = result.Pieces.Where(p => p.Geometry is Curve).ToArray();
                     // A cut object is never ignored: its cut is never ignored, so neither are its lines.
                     var cut = original.Regions.SelectMany(r => r.Region.SourceIds).ToHashSet(StringComparer.Ordinal);
-                    var ignored = MinVisibleRule.Evaluate(rule.Select(r => r.Line), minVisible, settings!.Tolerance, cut).Ignored;
-                    foreach (var (index, _) in rule)
+                    var ignored = MinVisibleRule.Evaluate(lines.Select(Line), minVisible, settings!.Tolerance, cut).Ignored;
+                    foreach (var piece in lines)
                     {
-                        if (index < 0) continue;
-                        var piece = result.Pieces[index];
                         if (piece.Class is not (LineClass.Visible or LineClass.Beyond or LineClass.FarClip) || !ignored.Contains(piece.SourceIdentity)) continue;
                         piece.Class = LineClass.Ignored; result.IgnoredPieces++;
                     }
                     result.IgnoredObjects = ignored.Count;
+                    phase.Next("output construction");
                 }
+                Each(result.Pieces.Count, i => { if (!result.Pieces[i].Geometry.Transform(transform)) throw new InvalidOperationException("Placement failed."); });
                 phase.Next("section restyle and output");
                 SectionRegion Restyled(DrawingRegion r, bool diagnose)
                 {
@@ -293,18 +235,59 @@ public static class DrawingPresentation
                     }
                     finally { copy?.Dispose(); hatch?.Dispose(); }
                 }
+                // Where a visible piece passes Beyond. Rhino's intersections only repeat when they run one after the other, in the order of the pieces.
+                double[] Crossings(DrawingPiece piece)
+                {
+                    if (range?.Beyond is not double beyond || piece.Class != LineClass.Visible || piece.Geometry is not Curve ||
+                        (piece.DepthGeometry ?? piece.Geometry) is not Curve depth) return [];
+                    using var hits = Intersection.CurvePlane(depth, new Plane(plane.Origin - plane.Normal * beyond, plane.Normal), settings!.Tolerance);
+                    return hits is null ? [] : hits.SelectMany(h => h.IsOverlap ? new[] { h.OverlapA.Min, h.OverlapA.Max } : [h.ParameterA]).ToArray();
+                }
+                // The parts of a solved piece, not placed yet.
+                void Cut(DrawingPiece piece, double[] crossings, List<DrawingPiece> parts)
+                {
+                    var depth = piece.DepthGeometry ?? piece.Geometry;
+                    if (piece.Geometry is not Curve curve) { Add(piece.Geometry.Duplicate(), depth.Duplicate()); return; }
+                    var domain = curve.Domain;
+                    var ends = crossings.Length == 0 ? [domain.Min, domain.Max] :
+                        new[] { domain.Min, domain.Max }.Concat(crossings).Where(t => domain.IncludesParameter(t)).Distinct().Order().ToArray();
+                    for (var j = 1; j < ends.Length; j++)
+                    {
+                        var interval = new Interval(ends[j - 1], ends[j]);
+                        if (CurveIntervals.Trim(curve, interval) is { } part) Add(part, (depth as Curve)?.Trim(interval) ?? depth.Duplicate());
+                        // Floating-point interpolation can collapse an interval of an
+                        // already sub-tolerance projected candidate to one point.
+                        // It has no drawable extent; retain failures on real curves.
+                        else if (curve.GetBoundingBox(true).Diagonal.Length <= original.Tolerance) Interlocked.Increment(ref collapsed);
+                        else throw new InvalidOperationException(FormattableString.Invariant($"Range split failed: {curve.GetType().Name} domain={curve.Domain}; interval={interval}; endpoints={curve.PointAt(interval.Min)}/{curve.PointAt(interval.Max)}; len={curve.GetLength():R}"));
+                    }
+
+                    void Add(GeometryBase part, GeometryBase depthPart)
+                    {
+                        try
+                        {
+                            var box = depthPart.GetBoundingBox(toPlane);
+                            var span = new DepthInterval(-box.Max.Z, -box.Min.Z);
+                            var kind = piece.Class;
+                            if (range?.Beyond is not null && part is Curve && kind == LineClass.Visible &&
+                                range.Classify(depthPart is Curve c ? -plane.DistanceTo(c.PointAt(c.Domain.Mid)) : span.Representative, false) == RangeClassification.Beyond) kind = LineClass.Beyond;
+                            parts.Add(new(piece, part, depthPart, kind, metadata?.GetValueOrDefault(piece.SourceIdentity) ?? piece.Source, Item(piece.SourceIdentity, piece.SourceItem))
+                            { Depths = span, Intensity = range?.Intensity(span, kind) ?? 1 });
+                        }
+                        catch { part.Dispose(); depthPart.Dispose(); throw; }
+                    }
+                }
                 // One rule line per curve piece, in drawing-plane coordinates. Drawn pieces at least as long as the
                 // threshold keep their object and need no outline; hidden ones only need their 2D extent.
-                void Note(int index, GeometryBase part, LineClass kind, string source)
+                MinVisiblePiece Line(DrawingPiece piece)
                 {
-                    if (part is not Curve c) return;
-                    var role = kind switch { LineClass.Visible or LineClass.Profile or LineClass.Beyond or LineClass.FarClip => MinVisibleRole.Drawn,
+                    var c = (Curve)piece.Geometry; var source = piece.SourceIdentity;
+                    var role = piece.Class switch { LineClass.Visible or LineClass.Profile or LineClass.Beyond or LineClass.FarClip => MinVisibleRole.Drawn,
                         LineClass.Hidden => MinVisibleRole.Hidden, _ => MinVisibleRole.Unresolved };
                     if (role != MinVisibleRole.Drawn)
                     {
-                        var box = c.GetBoundingBox(toPlane2d); // drawing-plane coordinates, as for depths above
-                        rule.Add((index, new(source, role, [new(box.Min.X, box.Min.Y), new(box.Max.X, box.Max.Y)], 0)));
-                        return;
+                        var box = c.GetBoundingBox(toPlane);
+                        return new(source, role, [new(box.Min.X, box.Min.Y), new(box.Max.X, box.Max.Y)], 0);
                     }
                     var length = c.GetLength();
                     IReadOnlyList<Point2> points;
@@ -316,14 +299,27 @@ public static class DrawingPresentation
                         points = approximation is not null && approximation.TryGetPolyline(out var sampled) && sampled.Count >= 2
                             ? sampled.Select(At).ToArray() : [At(c.PointAtStart), At(c.PointAtEnd)];
                     }
-                    rule.Add((index, new(source, role, points, length)));
+                    return new(source, role, points, length);
                 }
-                Point2 At(Point3d p) { plane2d.ClosestParameter(p, out var u, out var v); return new(u, v); }
+                Point2 At(Point3d p) { plane.ClosestParameter(p, out var u, out var v); return new(u, v); }
                 Curve Move(Curve c) { var copy = c.DuplicateCurve(); if (!copy.Transform(transform)) { copy.Dispose(); throw new InvalidOperationException("Region placement failed."); } return copy; }
                 if (!presentationReuse.Reusable) result.Reuse = DrawingReuse.NonReusable;
             }
             return new DrawingBatch(identity, results);
         }
         catch { foreach (var view in results) view.Dispose(); throw; }
+    }
+
+    /// <summary>Runs a step for every index on several threads. A step may only touch geometry that no other step touches.
+    /// When some fail, the first in order is thrown, however the threads ran.</summary>
+    internal static void Each(int count, Action<int> step)
+    {
+        var gate = new object(); var first = count; Exception? failure = null;
+        Parallel.For(0, count, i =>
+        {
+            try { step(i); }
+            catch (Exception error) { lock (gate) if (i < first) { first = i; failure = error; } }
+        });
+        if (failure is not null) ExceptionDispatchInfo.Throw(failure);
     }
 }

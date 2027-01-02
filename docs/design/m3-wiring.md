@@ -49,6 +49,8 @@ The cache owns the raw batch; presentation holds a lease. Clear retires owners
 and prevents a running solve from repopulating the cleared cache. A per-component
 gate serializes its cache access, and the process-wide scheduler still serializes
 HLD. Both cache misses **and hits** run presentation work away from the UI thread.
+The same job makes the output trees with their own copies of the geometry, and the
+UI thread only hands them to Grasshopper.
 The component's existing generation gate publishes only complete current batches.
 GH outputs and placed results own independent geometry.
 

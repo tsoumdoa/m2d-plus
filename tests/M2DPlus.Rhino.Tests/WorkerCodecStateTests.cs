@@ -20,7 +20,7 @@ public sealed class WorkerCodecStateTests(RhinoHost host)
     [RhinoFact] public void EveryStoredMemberHasAProtocolRepresentationAndRoundTrips()=>host.Run(()=>
     {
         var pieceWire=typeof(WorkerCodec.Piece).GetProperties().Select(p=>p.Name).ToHashSet();
-        var pieceMap=new Dictionary<string,string>{{"_geometry","Geometry"},{"_path","SourcePath"},{"DepthGeometry","Depth"},{"GeometricKey","Geometry"}};
+        var pieceMap=new Dictionary<string,string>{{"_path","SourcePath"},{"DepthGeometry","Depth"}};
         foreach(var name in State(typeof(DrawingPiece)))Assert.True(pieceWire.Contains(pieceMap.GetValueOrDefault(name)??name),"Missing DrawingPiece wire state: "+name);
         var viewWire=typeof(WorkerCodec.Values).GetProperties().Select(p=>p.Name).Concat(new[]{"Pieces","Regions","OverlapOnlyRegions","Phases","_diagnostics"}).Order(StringComparer.Ordinal).ToArray();
         Assert.Equal(State(typeof(ViewDrawing)),viewWire);
@@ -59,7 +59,7 @@ public sealed class WorkerCodecStateTests(RhinoHost host)
     {
         object? Read(object instance)=>instance.GetType().GetProperty(name,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)?.GetValue(instance)??
             instance.GetType().GetField(name,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic)?.GetValue(instance);
-        if(name=="_geometry" || name=="DepthGeometry")
+        if(name is "Geometry" or "DepthGeometry")
         {
             var a=(GeometryBase?)Read(original);var b=(GeometryBase?)Read(restored);
             Assert.Equal(a is null?null:WorkerCodec.Archive(a),b is null?null:WorkerCodec.Archive(b));return;
